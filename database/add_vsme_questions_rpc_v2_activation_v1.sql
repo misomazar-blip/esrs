@@ -1,0 +1,199 @@
+-- ============================================================================
+-- VSME Questions RPC v2 - Activation Map v1
+-- ============================================================================
+-- Purpose:
+-- - Keep product scope based on vsme_datapoint.level (core/core_plus/comprehensive)
+-- - Exclude technical datapoints from normal rendering/progress dataset
+-- - Apply cautious activation overrides without schema changes
+-- - Preserve RPC return shape
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.get_vsme_questions_for_report_v2(
+  p_report_id UUID
+)
+RETURNS TABLE (
+  question_id UUID,
+  code TEXT,
+  question_text TEXT,
+  guidance_text TEXT,
+  example_answer TEXT,
+  answer_type TEXT,
+  order_index INTEGER,
+  section_code TEXT,
+  vsme_level TEXT,
+  vsme_datapoint_id TEXT,
+  config_jsonb JSONB,
+  value_boolean BOOLEAN,
+  value_text TEXT,
+  value_numeric NUMERIC,
+  value_integer INTEGER,
+  value_date DATE,
+  value_jsonb JSONB,
+  unit TEXT,
+  updated_at TIMESTAMPTZ
+)
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  RETURN QUERY
+  WITH report_cfg AS (
+    SELECT
+      r.id AS report_id,
+      LOWER(COALESCE(r.vsme_mode, 'core')) AS vsme_mode,
+      COALESCE(r.vsme_pack_codes, '{}'::TEXT[]) AS vsme_pack_codes
+    FROM report r
+    WHERE r.id = p_report_id
+  ),
+  activation_overrides AS (
+    SELECT *
+    FROM (VALUES
+      -- B3 market-based branch => if_applicable
+      ('GrossMarketBasedScope2GreenhouseGasEmissions'::TEXT, 'if_applicable'::TEXT),
+      ('TotalGrossMarketBasedScope1AndScope2GHGEmissions'::TEXT, 'if_applicable'::TEXT),
+      ('Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased'::TEXT, 'if_applicable'::TEXT),
+
+      -- B3 Scope 3 branch => if_parent_yes
+      ('GrossScope3GreenhouseGasEmissions'::TEXT, 'if_parent_yes'::TEXT),
+      ('TotalGrossLocationBasedGHGEmissions'::TEXT, 'if_parent_yes'::TEXT),
+      ('TotalGrossMarketBasedGHGEmissions'::TEXT, 'if_parent_yes'::TEXT),
+      ('TotalLocationBasedGreenhouseGasEmissionsIntensityValue'::TEXT, 'if_parent_yes'::TEXT),
+      ('TotalMarketBasedGreenhouseGasEmissionsIntensityValue'::TEXT, 'if_parent_yes'::TEXT),
+
+      -- B4 pollution => if_applicable
+      ('AmountOfEmissionToAir'::TEXT, 'if_applicable'::TEXT),
+      ('AmountOfEmissionToSoil'::TEXT, 'if_applicable'::TEXT),
+      ('AmountOfEmissionToWater'::TEXT, 'if_applicable'::TEXT),
+
+      -- B5 biodiversity always
+      ('SiteLocatedInABiodiversitySensitiveArea'::TEXT, 'always_active'::TEXT),
+      ('SiteLocatedNearABiodiversitySensitiveArea'::TEXT, 'always_active'::TEXT),
+      ('AreaOfSiteInBiodiversitySensitiveArea'::TEXT, 'always_active'::TEXT),
+
+      -- B5 biodiversity if_applicable
+      ('TotalUseOfLand'::TEXT, 'if_applicable'::TEXT),
+      ('TotalSealedArea'::TEXT, 'if_applicable'::TEXT),
+      ('TotalNatureOrientedAreaOnSite'::TEXT, 'if_applicable'::TEXT),
+      ('TotalNatureOrientedAreaOffSite'::TEXT, 'if_applicable'::TEXT),
+
+      -- B6 water always
+      ('TotalAmountOfWaterWithdrawnFromAllSites'::TEXT, 'always_active'::TEXT),
+
+      -- B6 water if_applicable
+      ('AmountOfWaterWithdrawnAtSitesLocatedInAreasOfHighWaterStress'::TEXT, 'if_applicable'::TEXT),
+      ('TotalWaterConsumption'::TEXT, 'if_applicable'::TEXT),
+      ('WaterDischargeFromUndertakingProductionProcesses'::TEXT, 'if_applicable'::TEXT),
+
+      -- Entity-specific narrative layer => manual_optional
+      ('DisclosureOfAnyOtherGeneralAndOrEntitySpecificInformation'::TEXT, 'manual_optional'::TEXT),
+      ('DisclosureOfAnyOtherEnvironmentalAndOrEntitySpecificEnvironmentalDisclosures'::TEXT, 'manual_optional'::TEXT),
+      ('DisclosureOfAnyOtherSocialAndOrEntitySpecificSocialDisclosures'::TEXT, 'manual_optional'::TEXT),
+      ('DisclosureOfAnyOtherGovernanceAndOrEntitySpecificGovernanceDisclosures'::TEXT, 'manual_optional'::TEXT)
+    ) AS t(vsme_datapoint_id, activation_rule)
+  ),
+  scoped_questions AS (
+    SELECT
+      q.id AS question_id,
+      q.code,
+      q.question_text,
+      q.guidance_text,
+      q.example_answer,
+      COALESCE(NULLIF(q.answer_type, ''), NULLIF(q.data_type, '')) AS answer_type,
+      q.order_index,
+      q.section_code,
+      q.vsme_datapoint_id,
+      q.config_jsonb,
+      COALESCE(dp.level, q.vsme_level, 'core') AS vsme_level,
+      dp.kind AS datapoint_kind,
+      a.value_boolean,
+      a.value_text,
+      a.value_numeric,
+      a.value_integer,
+      a.value_date,
+      a.value_jsonb,
+      COALESCE(a.unit, dp.unit, q.unit) AS unit,
+      a.updated_at
+    FROM report_cfg rc
+    JOIN disclosure_question q
+      ON COALESCE(q.framework, 'VSME') = 'VSME'
+    LEFT JOIN vsme_datapoint dp
+      ON dp.id = q.vsme_datapoint_id
+    LEFT JOIN disclosure_answer a
+      ON a.question_id = q.id
+      AND a.report_id = rc.report_id
+    WHERE
+      q.vsme_datapoint_id IS NOT NULL
+      AND NOT (
+        UPPER(COALESCE(q.section_code, '')) = 'B3'
+        AND UPPER(COALESCE(q.vsme_datapoint_id, '')) IN (
+          'ENERGYCONSUMPTIONFROMELECTRICITY',
+          'ENERGYCONSUMPTIONFROMFUELS',
+          'ENERGYCONSUMPTIONFROMSELFGENERATEDELECTRICITY',
+          'TOTALENERGYCONSUMPTION',
+          'GREENHOUSEGASEMISSIONREDUCTIONTARGETBASEYEAR',
+          'GREENHOUSEGASEMISSIONREDUCTIONTARGETYEAR'
+        )
+      )
+      AND (
+        (rc.vsme_mode = 'core' AND COALESCE(dp.level, q.vsme_level, 'core') = 'core')
+        OR
+        (
+          rc.vsme_mode = 'core_plus'
+          AND (
+            COALESCE(dp.level, q.vsme_level, 'core') = 'core'
+            OR EXISTS (
+              SELECT 1
+              FROM vsme_datapoint_pack vdp
+              WHERE vdp.datapoint_id = q.vsme_datapoint_id
+                AND vdp.pack_code = ANY(rc.vsme_pack_codes)
+            )
+          )
+        )
+        OR
+        (
+          rc.vsme_mode = 'comprehensive'
+          AND COALESCE(dp.level, q.vsme_level, 'core') IN ('core', 'comprehensive')
+        )
+      )
+  ),
+  classified AS (
+    SELECT
+      sq.*,
+      COALESCE(
+        ao.activation_rule,
+        CASE
+          WHEN LOWER(COALESCE(sq.datapoint_kind, '')) = 'xbrl_technical' THEN 'never_render'
+          ELSE 'always_active'
+        END
+      ) AS activation_rule
+    FROM scoped_questions sq
+    LEFT JOIN activation_overrides ao
+      ON ao.vsme_datapoint_id = sq.vsme_datapoint_id
+  )
+  SELECT
+    c.question_id,
+    c.code,
+    c.question_text,
+    c.guidance_text,
+    c.example_answer,
+    c.answer_type,
+    c.order_index,
+    c.section_code,
+    c.vsme_level,
+    c.vsme_datapoint_id,
+    c.config_jsonb,
+    c.value_boolean,
+    c.value_text,
+    c.value_numeric,
+    c.value_integer,
+    c.value_date,
+    COALESCE(c.value_jsonb, '{}'::JSONB) AS value_jsonb,
+    c.unit,
+    c.updated_at
+  FROM classified c
+  WHERE c.activation_rule = 'always_active'
+  ORDER BY c.order_index, c.code;
+END;
+$$;
+
+COMMENT ON FUNCTION public.get_vsme_questions_for_report_v2(UUID) IS
+  'Returns deterministic in-scope VSME questions with activation-map v1 applied; excludes xbrl_technical and non-default branches by default.';

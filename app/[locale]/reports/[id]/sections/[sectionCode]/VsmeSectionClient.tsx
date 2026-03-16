@@ -519,39 +519,71 @@ export default function VsmeSectionClient() {
   );
 
   const reportStats = useMemo(() => {
-    const total = factQuestions.length;
-    let naCount = 0;
-    let completedCount = 0;
+    // NA count sourced from allQuestions directly (value_jsonb.na) — independent of datapoint_kind.
+    const naCount = (allQuestions as any[]).filter((q: any) => q?.value_jsonb?.na === true).length;
 
+    const ctaSections: Array<{ section_code: string; total: number; answered: number }> =
+      Array.isArray((cta as any)?.sections) ? (cta as any).sections : [];
+
+    if (ctaSections.length > 0) {
+      // CTA is loaded — use its counted-scope totals as authoritative source.
+      const total = ctaSections.reduce((s, sec) => s + (Number(sec.total) || 0), 0);
+      const answeredCta = ctaSections.reduce((s, sec) => s + (Number(sec.answered) || 0), 0);
+      const completedCount = answeredCta + naCount;
+      const progressPct = total > 0 ? Math.round((completedCount / total) * 100) : 0;
+      return { total, naCount, completedCount, progressPct };
+    }
+
+    // Fallback while CTA is still loading.
+    const total = factQuestions.length;
+    let completedCount = 0;
+    let fallbackNaCount = 0;
     for (const q of factQuestions) {
       const isNA = q?.value_jsonb?.na === true;
       const hasValue = hasAnyValue(q);
-      if (isNA) naCount += 1;
+      if (isNA) fallbackNaCount += 1;
       if (isNA || hasValue) completedCount += 1;
     }
-
     const progressPct = total > 0 ? Math.round((completedCount / total) * 100) : 0;
-    return { total, naCount, completedCount, progressPct };
-  }, [factQuestions]);
+    return { total, naCount: fallbackNaCount, completedCount, progressPct };
+  }, [cta, allQuestions, factQuestions]);
 
-  // Section aggregates for Sections panel
+  // CTA section map — authoritative source for section totals once loaded.
+  const ctaSectionMap = useMemo(() => {
+    const sections: Array<{ section_code: string; total: number; answered: number }> =
+      Array.isArray(cta?.sections) ? cta.sections : [];
+    const map: Record<string, { total: number; answered: number }> = {};
+    for (const s of sections) {
+      const code = String(s.section_code ?? '').toUpperCase();
+      if (code) map[code] = { total: Number(s.total) || 0, answered: Number(s.answered) || 0 };
+    }
+    return map;
+  }, [cta]);
+
+  // Section aggregates for Sections panel — CTA is source of truth when loaded.
   const sectionAggregates = useMemo(() => {
     const totalBySection: Record<string, number> = {};
     const completedBySection: Record<string, number> = {};
 
-    for (const q of factQuestions) {
-      const sc = String(q.section_code ?? q.sectionCode ?? q.section ?? '').toUpperCase();
-      if (!sc) continue;
-
-      totalBySection[sc] = (totalBySection[sc] || 0) + 1;
-
-      if (q.value_jsonb?.na === true || hasAnyValue(q)) {
-        completedBySection[sc] = (completedBySection[sc] || 0) + 1;
+    if (Object.keys(ctaSectionMap).length > 0) {
+      for (const [sc, stats] of Object.entries(ctaSectionMap)) {
+        totalBySection[sc] = stats.total;
+        completedBySection[sc] = stats.answered;
+      }
+    } else {
+      // Fallback while CTA loads
+      for (const q of factQuestions) {
+        const sc = String(q.section_code ?? q.sectionCode ?? q.section ?? '').toUpperCase();
+        if (!sc) continue;
+        totalBySection[sc] = (totalBySection[sc] || 0) + 1;
+        if (q.value_jsonb?.na === true || hasAnyValue(q)) {
+          completedBySection[sc] = (completedBySection[sc] || 0) + 1;
+        }
       }
     }
 
     return { totalBySection, completedBySection };
-  }, [factQuestions]);
+  }, [ctaSectionMap, factQuestions]);
 
   const groupAggregates = useMemo(() => {
     const totalByGroup: Record<SectionGroup, number> = {
@@ -567,20 +599,27 @@ export default function VsmeSectionClient() {
       Governance: 0,
     };
 
-    for (const q of factQuestions) {
-      const sc = String(q.section_code ?? q.sectionCode ?? q.section ?? '').toUpperCase();
-      if (!sc) continue;
-
-      const group = resolveSectionGroup(sc);
-      totalByGroup[group] += 1;
-
-      if (q.value_jsonb?.na === true || hasAnyValue(q)) {
-        completedByGroup[group] += 1;
+    if (Object.keys(ctaSectionMap).length > 0) {
+      for (const [sc, stats] of Object.entries(ctaSectionMap)) {
+        const group = resolveSectionGroup(sc);
+        totalByGroup[group] += stats.total;
+        completedByGroup[group] += stats.answered;
+      }
+    } else {
+      // Fallback while CTA loads
+      for (const q of factQuestions) {
+        const sc = String(q.section_code ?? q.sectionCode ?? q.section ?? '').toUpperCase();
+        if (!sc) continue;
+        const group = resolveSectionGroup(sc);
+        totalByGroup[group] += 1;
+        if (q.value_jsonb?.na === true || hasAnyValue(q)) {
+          completedByGroup[group] += 1;
+        }
       }
     }
 
     return { totalByGroup, completedByGroup };
-  }, [factQuestions]);
+  }, [ctaSectionMap, factQuestions]);
 
   const groupedSections = useMemo(() => {
     const groups: Record<
@@ -710,24 +749,24 @@ export default function VsmeSectionClient() {
   }, [normalizedSectionCode, sectionQuestions, allQuestions]);
 
   const sectionCompleteness = useMemo(() => {
-    const inSection = factQuestions.filter((q: any) => {
-      const sc = String(q.section_code ?? q.sectionCode ?? q.section ?? '').toUpperCase();
-      return sc === normalizedSectionCode;
-    });
+    // Use CTA total for this section when available; fall back to factQuestions count.
+    const ctaSec = ctaSectionMap[normalizedSectionCode];
+    const total = ctaSec
+      ? ctaSec.total
+      : factQuestions.filter((q: any) => {
+          const sc = String(q.section_code ?? q.sectionCode ?? q.section ?? '').toUpperCase();
+          return sc === normalizedSectionCode;
+        }).length;
 
-    const total = inSection.length;
+    // answered/na derived from live answersById — reflects user saves without a full refetch.
     let answered = 0;
     let na = 0;
-
-    for (const q of inSection) {
-      const isNa = q?.value_jsonb?.na === true;
-      const hasValue = hasAnyValue(q);
-
-      if (isNa) {
-        na += 1;
-      } else if (hasValue) {
-        answered += 1;
-      }
+    for (const q of sectionQuestions as any[]) {
+      const id = String(q?.question_id ?? '');
+      if (!id) continue;
+      const a = answersById[id];
+      if (a?.na === true) na += 1;
+      else if (hasAnyValue(a)) answered += 1;
     }
 
     const missing = Math.max(0, total - answered - na);
@@ -735,7 +774,7 @@ export default function VsmeSectionClient() {
     const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
 
     return { total, answered, na, missing, pct };
-  }, [factQuestions, normalizedSectionCode]);
+  }, [ctaSectionMap, normalizedSectionCode, factQuestions, sectionQuestions, answersById]);
 
   const b1GroupedRenderModel = useMemo(() => {
     if (!isBSection) return null;

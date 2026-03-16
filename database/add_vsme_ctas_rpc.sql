@@ -16,7 +16,7 @@ DECLARE
   v_suggested_section TEXT;
   v_result JSONB;
 BEGIN
-  -- Get all sections with their progress
+  -- Get all sections from the same effective dataset as questions RPC.
   SELECT jsonb_agg(
     jsonb_build_object(
       'section_code', section_code,
@@ -38,36 +38,26 @@ BEGIN
       END
   ) INTO v_sections
   FROM (
-    SELECT 
+    SELECT
       q.section_code,
       COUNT(*) AS total,
-      COUNT(a.value_text) + COUNT(a.value_numeric) + COUNT(a.value_date) AS answered,
-      MAX(a.updated_at) AS last_updated_at
-    FROM disclosure_question q
-    LEFT JOIN disclosure_answer a 
-      ON a.question_id = q.id 
-      AND a.report_id = p_report_id
-    WHERE q.framework = 'VSME'
-      OR q.applies_to_vsme_year IS NOT NULL
+      COUNT(q.value_text) + COUNT(q.value_numeric) + COUNT(q.value_date) AS answered,
+      MAX(q.updated_at) AS last_updated_at
+    FROM public.get_vsme_questions_for_report_v2(p_report_id) q
     GROUP BY q.section_code
   ) sub;
   
   -- Find continue section (last section with activity, incomplete)
   SELECT section_code INTO v_continue_section
   FROM (
-    SELECT 
+    SELECT
       q.section_code,
       COUNT(*) AS total,
-      COUNT(a.value_text) + COUNT(a.value_numeric) + COUNT(a.value_date) AS answered,
-      MAX(a.updated_at) AS last_updated
-    FROM disclosure_question q
-    LEFT JOIN disclosure_answer a 
-      ON a.question_id = q.id 
-      AND a.report_id = p_report_id
-    WHERE q.framework = 'VSME'
-      OR q.applies_to_vsme_year IS NOT NULL
+      COUNT(q.value_text) + COUNT(q.value_numeric) + COUNT(q.value_date) AS answered,
+      MAX(q.updated_at) AS last_updated
+    FROM public.get_vsme_questions_for_report_v2(p_report_id) q
     GROUP BY q.section_code
-    HAVING COUNT(a.value_text) + COUNT(a.value_numeric) + COUNT(a.value_date) < COUNT(*)
+    HAVING COUNT(q.value_text) + COUNT(q.value_numeric) + COUNT(q.value_date) < COUNT(*)
   ) sub
   WHERE last_updated IS NOT NULL
   ORDER BY last_updated DESC NULLS LAST
@@ -76,10 +66,10 @@ BEGIN
   -- Find suggested section (first incomplete in priority order)
   SELECT section_code INTO v_suggested_section
   FROM (
-    SELECT 
+    SELECT
       q.section_code,
       COUNT(*) AS total,
-      COUNT(a.value_text) + COUNT(a.value_numeric) + COUNT(a.value_date) AS answered,
+      COUNT(q.value_text) + COUNT(q.value_numeric) + COUNT(q.value_date) AS answered,
       CASE q.section_code
         WHEN 'B1' THEN 1
         WHEN 'B2' THEN 2
@@ -91,14 +81,9 @@ BEGIN
         WHEN 'B7' THEN 8
         ELSE 99
       END AS priority
-    FROM disclosure_question q
-    LEFT JOIN disclosure_answer a 
-      ON a.question_id = q.id 
-      AND a.report_id = p_report_id
-    WHERE q.framework = 'VSME'
-      OR q.applies_to_vsme_year IS NOT NULL
+    FROM public.get_vsme_questions_for_report_v2(p_report_id) q
     GROUP BY q.section_code
-    HAVING COUNT(a.value_text) + COUNT(a.value_numeric) + COUNT(a.value_date) < COUNT(*)
+    HAVING COUNT(q.value_text) + COUNT(q.value_numeric) + COUNT(q.value_date) < COUNT(*)
   ) sub
   ORDER BY priority
   LIMIT 1;
