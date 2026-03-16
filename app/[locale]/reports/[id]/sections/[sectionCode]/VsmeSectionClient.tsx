@@ -207,7 +207,7 @@ export default function VsmeSectionClient() {
 
    const supabase = createSupabaseBrowserClient();
 
-   const { data, error } = await supabase.rpc('get_vsme_ctas_for_report', {
+   const { data, error } = await supabase.rpc('get_vsme_ctas_for_report_v2', {
     p_report_id: reportId,
   });
 
@@ -522,14 +522,14 @@ export default function VsmeSectionClient() {
     // NA count sourced from allQuestions directly (value_jsonb.na) — independent of datapoint_kind.
     const naCount = (allQuestions as any[]).filter((q: any) => q?.value_jsonb?.na === true).length;
 
-    const ctaSections: Array<{ section_code: string; total: number; answered: number }> =
+    const ctaSections: Array<{ section_code: string; total: number; completed: number; na_count: number }> =
       Array.isArray((cta as any)?.sections) ? (cta as any).sections : [];
 
     if (ctaSections.length > 0) {
-      // CTA is loaded — use its counted-scope totals as authoritative source.
+      // CTA v2 is loaded — completed = answered_count + na_count per section.
       const total = ctaSections.reduce((s, sec) => s + (Number(sec.total) || 0), 0);
-      const answeredCta = ctaSections.reduce((s, sec) => s + (Number(sec.answered) || 0), 0);
-      const completedCount = answeredCta + naCount;
+      const completedCount = ctaSections.reduce((s, sec) => s + (Number(sec.completed) || 0), 0);
+      const naCount = ctaSections.reduce((s, sec) => s + (Number(sec.na_count) || 0), 0);
       const progressPct = total > 0 ? Math.round((completedCount / total) * 100) : 0;
       return { total, naCount, completedCount, progressPct };
     }
@@ -550,12 +550,33 @@ export default function VsmeSectionClient() {
 
   // CTA section map — authoritative source for section totals once loaded.
   const ctaSectionMap = useMemo(() => {
-    const sections: Array<{ section_code: string; total: number; answered: number }> =
-      Array.isArray(cta?.sections) ? cta.sections : [];
-    const map: Record<string, { total: number; answered: number }> = {};
+    const sections: Array<{
+      section_code: string;
+      total: number;
+      completed: number;
+      answered_count: number;
+      na_count: number;
+      missing_count: number;
+      progress_ratio: number;
+    }> = Array.isArray(cta?.sections) ? cta.sections : [];
+    const map: Record<string, {
+      total: number;
+      completed: number;
+      answered_count: number;
+      na_count: number;
+      missing_count: number;
+      progress_ratio: number;
+    }> = {};
     for (const s of sections) {
       const code = String(s.section_code ?? '').toUpperCase();
-      if (code) map[code] = { total: Number(s.total) || 0, answered: Number(s.answered) || 0 };
+      if (code) map[code] = {
+        total: Number(s.total) || 0,
+        completed: Number(s.completed) || 0,
+        answered_count: Number(s.answered_count) || 0,
+        na_count: Number(s.na_count) || 0,
+        missing_count: Number(s.missing_count) || 0,
+        progress_ratio: Number(s.progress_ratio) || 0,
+      };
     }
     return map;
   }, [cta]);
@@ -568,7 +589,7 @@ export default function VsmeSectionClient() {
     if (Object.keys(ctaSectionMap).length > 0) {
       for (const [sc, stats] of Object.entries(ctaSectionMap)) {
         totalBySection[sc] = stats.total;
-        completedBySection[sc] = stats.answered;
+        completedBySection[sc] = stats.completed;
       }
     } else {
       // Fallback while CTA loads
@@ -603,7 +624,7 @@ export default function VsmeSectionClient() {
       for (const [sc, stats] of Object.entries(ctaSectionMap)) {
         const group = resolveSectionGroup(sc);
         totalByGroup[group] += stats.total;
-        completedByGroup[group] += stats.answered;
+        completedByGroup[group] += stats.completed;
       }
     } else {
       // Fallback while CTA loads
@@ -749,32 +770,20 @@ export default function VsmeSectionClient() {
   }, [normalizedSectionCode, sectionQuestions, allQuestions]);
 
   const sectionCompleteness = useMemo(() => {
-    // Use CTA total for this section when available; fall back to factQuestions count.
+    // CTA v2 is the sole completion authority for the current section.
     const ctaSec = ctaSectionMap[normalizedSectionCode];
-    const total = ctaSec
-      ? ctaSec.total
-      : factQuestions.filter((q: any) => {
-          const sc = String(q.section_code ?? q.sectionCode ?? q.section ?? '').toUpperCase();
-          return sc === normalizedSectionCode;
-        }).length;
-
-    // answered/na derived from live answersById — reflects user saves without a full refetch.
-    let answered = 0;
-    let na = 0;
-    for (const q of sectionQuestions as any[]) {
-      const id = String(q?.question_id ?? '');
-      if (!id) continue;
-      const a = answersById[id];
-      if (a?.na === true) na += 1;
-      else if (hasAnyValue(a)) answered += 1;
+    if (ctaSec) {
+      const answered = ctaSec.answered_count ?? 0;
+      const na = ctaSec.na_count ?? 0;
+      const total = ctaSec.total ?? 0;
+      const missing = ctaSec.missing_count ?? Math.max(0, total - answered - na);
+      const pct = total > 0 ? Math.round((ctaSec.progress_ratio ?? 0) * 100) : 0;
+      return { total, answered, na, missing, pct };
     }
 
-    const missing = Math.max(0, total - answered - na);
-    const completed = answered + na;
-    const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
-
-    return { total, answered, na, missing, pct };
-  }, [ctaSectionMap, normalizedSectionCode, factQuestions, sectionQuestions, answersById]);
+    // CTA not yet loaded — show zeros rather than deriving from render rows.
+    return { total: 0, answered: 0, na: 0, missing: 0, pct: 0 };
+  }, [ctaSectionMap, normalizedSectionCode]);
 
   const b1GroupedRenderModel = useMemo(() => {
     if (!isBSection) return null;
