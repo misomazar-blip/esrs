@@ -20,32 +20,12 @@ function isFactDatapoint(q: any) {
   return String(q?.datapoint_kind ?? '').toLowerCase() === 'fact';
 }
 
-// ─── B3 GHG composite card constants ────────────────────────────────────────
-// Single source of truth for all B3 GHG datapoint codes. Referenced by
-// b3ComputedTotalsModel, b3DerivedPersistModel, b3IntensityModel, and
-// b3IntensityPersistModel so the strings are never repeated inline.
-const B3_GHG_SOURCE_CODES = {
-  scope1: 'GROSSSCOPE1GREENHOUSEGASEMISSIONS',
-  scope2Location: 'GROSSLOCATIONBASEDSCOPE2GREENHOUSEGASEMISSIONS',
-  scope2Market: 'GROSSMARKETBASEDSCOPE2GREENHOUSEGASEMISSIONS',
-} as const;
-
-const B3_GHG_TOTAL_CODES = {
-  location: 'TOTALGROSSLOCATIONBASEDSCOPE1ANDSCOPE2GHGEMISSIONS',
-  market: 'TOTALGROSSMARKETBASEDSCOPE1ANDSCOPE2GHGEMISSIONS',
-} as const;
-
-const B3_GHG_INTENSITY_DP = {
-  location: 'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUELOCATIONBASED',
-  market: 'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUEMARKETBASED',
-} as const;
-
-const B3_GHG_TURNOVER_DP = 'TURNOVER';
-// ─────────────────────────────────────────────────────────────────────────────
-
 function isB3IntensityQuestionCode(value: unknown) {
   const normalized = String(value ?? '').trim().toUpperCase();
-  return normalized === B3_GHG_INTENSITY_DP.location || normalized === B3_GHG_INTENSITY_DP.market;
+  return (
+    normalized === 'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUELOCATIONBASED' ||
+    normalized === 'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUEMARKETBASED'
+  );
 }
 
 function normalizeExample(exampleAnswer: unknown) {
@@ -187,6 +167,7 @@ export default function VsmeSectionClient() {
   const sectionCode = typeof params.sectionCode === 'string' ? params.sectionCode : '';
   const normalizedSectionCode = sectionCode.toUpperCase();
   const isB1Section = normalizedSectionCode === 'B1';
+  const isB2Section = normalizedSectionCode === 'B2';
   const isBSection = normalizedSectionCode.startsWith('B');
 
   const currentGroup: SectionGroup = useMemo(() => {
@@ -207,7 +188,7 @@ export default function VsmeSectionClient() {
 
    const supabase = createSupabaseBrowserClient();
 
-   const { data, error } = await supabase.rpc('get_vsme_ctas_for_report_v2', {
+   const { data, error } = await supabase.rpc('get_vsme_ctas_for_report', {
     p_report_id: reportId,
   });
 
@@ -253,7 +234,6 @@ export default function VsmeSectionClient() {
     fuels: null,
   });
   const b3HydrationDoneRef = useRef(false);
-  const b3RecomputeTriggerRef = useRef<'source' | 'turnover' | 'other'>('other');
   const [reportCurrency, setReportCurrency] = useState<string | null>(null);
   const [scrolledPastThreshold, setScrolledPastThreshold] = useState(false);
   const [footerNavVisible, setFooterNavVisible] = useState(false);
@@ -519,92 +499,39 @@ export default function VsmeSectionClient() {
   );
 
   const reportStats = useMemo(() => {
-    // NA count sourced from allQuestions directly (value_jsonb.na) — independent of datapoint_kind.
-    const naCount = (allQuestions as any[]).filter((q: any) => q?.value_jsonb?.na === true).length;
-
-    const ctaSections: Array<{ section_code: string; total: number; completed: number; na_count: number }> =
-      Array.isArray((cta as any)?.sections) ? (cta as any).sections : [];
-
-    if (ctaSections.length > 0) {
-      // CTA v2 is loaded — completed = answered_count + na_count per section.
-      const total = ctaSections.reduce((s, sec) => s + (Number(sec.total) || 0), 0);
-      const completedCount = ctaSections.reduce((s, sec) => s + (Number(sec.completed) || 0), 0);
-      const naCount = ctaSections.reduce((s, sec) => s + (Number(sec.na_count) || 0), 0);
-      const progressPct = total > 0 ? Math.round((completedCount / total) * 100) : 0;
-      return { total, naCount, completedCount, progressPct };
-    }
-
-    // Fallback while CTA is still loading.
     const total = factQuestions.length;
+    let naCount = 0;
     let completedCount = 0;
-    let fallbackNaCount = 0;
+
     for (const q of factQuestions) {
       const isNA = q?.value_jsonb?.na === true;
       const hasValue = hasAnyValue(q);
-      if (isNA) fallbackNaCount += 1;
+      if (isNA) naCount += 1;
       if (isNA || hasValue) completedCount += 1;
     }
+
     const progressPct = total > 0 ? Math.round((completedCount / total) * 100) : 0;
-    return { total, naCount: fallbackNaCount, completedCount, progressPct };
-  }, [cta, allQuestions, factQuestions]);
+    return { total, naCount, completedCount, progressPct };
+  }, [factQuestions]);
 
-  // CTA section map — authoritative source for section totals once loaded.
-  const ctaSectionMap = useMemo(() => {
-    const sections: Array<{
-      section_code: string;
-      total: number;
-      completed: number;
-      answered_count: number;
-      na_count: number;
-      missing_count: number;
-      progress_ratio: number;
-    }> = Array.isArray(cta?.sections) ? cta.sections : [];
-    const map: Record<string, {
-      total: number;
-      completed: number;
-      answered_count: number;
-      na_count: number;
-      missing_count: number;
-      progress_ratio: number;
-    }> = {};
-    for (const s of sections) {
-      const code = String(s.section_code ?? '').toUpperCase();
-      if (code) map[code] = {
-        total: Number(s.total) || 0,
-        completed: Number(s.completed) || 0,
-        answered_count: Number(s.answered_count) || 0,
-        na_count: Number(s.na_count) || 0,
-        missing_count: Number(s.missing_count) || 0,
-        progress_ratio: Number(s.progress_ratio) || 0,
-      };
-    }
-    return map;
-  }, [cta]);
-
-  // Section aggregates for Sections panel — CTA is source of truth when loaded.
+  // Section aggregates for Sections panel
   const sectionAggregates = useMemo(() => {
     const totalBySection: Record<string, number> = {};
     const completedBySection: Record<string, number> = {};
 
-    if (Object.keys(ctaSectionMap).length > 0) {
-      for (const [sc, stats] of Object.entries(ctaSectionMap)) {
-        totalBySection[sc] = stats.total;
-        completedBySection[sc] = stats.completed;
-      }
-    } else {
-      // Fallback while CTA loads
-      for (const q of factQuestions) {
-        const sc = String(q.section_code ?? q.sectionCode ?? q.section ?? '').toUpperCase();
-        if (!sc) continue;
-        totalBySection[sc] = (totalBySection[sc] || 0) + 1;
-        if (q.value_jsonb?.na === true || hasAnyValue(q)) {
-          completedBySection[sc] = (completedBySection[sc] || 0) + 1;
-        }
+    for (const q of factQuestions) {
+      const sc = String(q.section_code ?? q.sectionCode ?? q.section ?? '').toUpperCase();
+      if (!sc) continue;
+
+      totalBySection[sc] = (totalBySection[sc] || 0) + 1;
+
+      if (q.value_jsonb?.na === true || hasAnyValue(q)) {
+        completedBySection[sc] = (completedBySection[sc] || 0) + 1;
       }
     }
 
     return { totalBySection, completedBySection };
-  }, [ctaSectionMap, factQuestions]);
+  }, [factQuestions]);
 
   const groupAggregates = useMemo(() => {
     const totalByGroup: Record<SectionGroup, number> = {
@@ -620,27 +547,20 @@ export default function VsmeSectionClient() {
       Governance: 0,
     };
 
-    if (Object.keys(ctaSectionMap).length > 0) {
-      for (const [sc, stats] of Object.entries(ctaSectionMap)) {
-        const group = resolveSectionGroup(sc);
-        totalByGroup[group] += stats.total;
-        completedByGroup[group] += stats.completed;
-      }
-    } else {
-      // Fallback while CTA loads
-      for (const q of factQuestions) {
-        const sc = String(q.section_code ?? q.sectionCode ?? q.section ?? '').toUpperCase();
-        if (!sc) continue;
-        const group = resolveSectionGroup(sc);
-        totalByGroup[group] += 1;
-        if (q.value_jsonb?.na === true || hasAnyValue(q)) {
-          completedByGroup[group] += 1;
-        }
+    for (const q of factQuestions) {
+      const sc = String(q.section_code ?? q.sectionCode ?? q.section ?? '').toUpperCase();
+      if (!sc) continue;
+
+      const group = resolveSectionGroup(sc);
+      totalByGroup[group] += 1;
+
+      if (q.value_jsonb?.na === true || hasAnyValue(q)) {
+        completedByGroup[group] += 1;
       }
     }
 
     return { totalByGroup, completedByGroup };
-  }, [ctaSectionMap, factQuestions]);
+  }, [factQuestions]);
 
   const groupedSections = useMemo(() => {
     const groups: Record<
@@ -770,20 +690,32 @@ export default function VsmeSectionClient() {
   }, [normalizedSectionCode, sectionQuestions, allQuestions]);
 
   const sectionCompleteness = useMemo(() => {
-    // CTA v2 is the sole completion authority for the current section.
-    const ctaSec = ctaSectionMap[normalizedSectionCode];
-    if (ctaSec) {
-      const answered = ctaSec.answered_count ?? 0;
-      const na = ctaSec.na_count ?? 0;
-      const total = ctaSec.total ?? 0;
-      const missing = ctaSec.missing_count ?? Math.max(0, total - answered - na);
-      const pct = total > 0 ? Math.round((ctaSec.progress_ratio ?? 0) * 100) : 0;
-      return { total, answered, na, missing, pct };
+    const inSection = factQuestions.filter((q: any) => {
+      const sc = String(q.section_code ?? q.sectionCode ?? q.section ?? '').toUpperCase();
+      return sc === normalizedSectionCode;
+    });
+
+    const total = inSection.length;
+    let answered = 0;
+    let na = 0;
+
+    for (const q of inSection) {
+      const isNa = q?.value_jsonb?.na === true;
+      const hasValue = hasAnyValue(q);
+
+      if (isNa) {
+        na += 1;
+      } else if (hasValue) {
+        answered += 1;
+      }
     }
 
-    // CTA not yet loaded — show zeros rather than deriving from render rows.
-    return { total: 0, answered: 0, na: 0, missing: 0, pct: 0 };
-  }, [ctaSectionMap, normalizedSectionCode]);
+    const missing = Math.max(0, total - answered - na);
+    const completed = answered + na;
+    const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
+
+    return { total, answered, na, missing, pct };
+  }, [factQuestions, normalizedSectionCode]);
 
   const b1GroupedRenderModel = useMemo(() => {
     if (!isBSection) return null;
@@ -1107,6 +1039,17 @@ export default function VsmeSectionClient() {
       if (code) byCode.set(code, q);
     }
 
+    const sourceCodes = {
+      scope1: 'GROSSSCOPE1GREENHOUSEGASEMISSIONS',
+      scope2Location: 'GROSSLOCATIONBASEDSCOPE2GREENHOUSEGASEMISSIONS',
+      scope2Market: 'GROSSMARKETBASEDSCOPE2GREENHOUSEGASEMISSIONS',
+    } as const;
+
+    const totalCodes = {
+      location: 'TOTALGROSSLOCATIONBASEDSCOPE1ANDSCOPE2GHGEMISSIONS',
+      market: 'TOTALGROSSMARKETBASEDSCOPE1ANDSCOPE2GHGEMISSIONS',
+    } as const;
+
     const getSourceState = (q: any) => {
       if (!q) return null;
       const questionId = String(q?.question_id ?? '').trim();
@@ -1162,12 +1105,12 @@ export default function VsmeSectionClient() {
       return CURRENCY_UNITS.includes(unit as (typeof CURRENCY_UNITS)[number]) ? reportCurrency ?? unit : unit;
     };
 
-    const scope1Question = byCode.get(B3_GHG_SOURCE_CODES.scope1);
-    const scope2LocationQuestion = byCode.get(B3_GHG_SOURCE_CODES.scope2Location);
-    const scope2MarketQuestion = byCode.get(B3_GHG_SOURCE_CODES.scope2Market);
+    const scope1Question = byCode.get(sourceCodes.scope1);
+    const scope2LocationQuestion = byCode.get(sourceCodes.scope2Location);
+    const scope2MarketQuestion = byCode.get(sourceCodes.scope2Market);
 
-    const locationTotalQuestion = byCode.get(B3_GHG_TOTAL_CODES.location);
-    const marketTotalQuestion = byCode.get(B3_GHG_TOTAL_CODES.market);
+    const locationTotalQuestion = byCode.get(totalCodes.location);
+    const marketTotalQuestion = byCode.get(totalCodes.market);
 
     const hiddenQuestionIds = new Set<string>();
 
@@ -1209,28 +1152,21 @@ export default function VsmeSectionClient() {
     if (normalizedSectionCode !== 'B3') return empty;
 
     const normalizeDp = (v: unknown) => String(v ?? '').trim().toUpperCase();
-    const normalizeCode = (v: unknown) => String(v ?? '').trim().toUpperCase();
 
     let locationIntQ: any = null;
     let marketIntQ: any = null;
     let turnoverQ: any = null;
-    let locationTotalQ: any = null;
-    let marketTotalQ: any = null;
 
     for (const q of allQuestions as any[]) {
       const dp = normalizeDp(q?.vsme_datapoint_id);
-      const section = String(q?.section_code ?? q?.sectionCode ?? q?.section ?? '').trim().toUpperCase();
-      const code = normalizeCode(q?.code);
-      if (dp === B3_GHG_INTENSITY_DP.location && !locationIntQ) locationIntQ = q;
-      if (dp === B3_GHG_INTENSITY_DP.market && !marketIntQ) marketIntQ = q;
-      if (dp === B3_GHG_TURNOVER_DP && !turnoverQ) turnoverQ = q;
-      if (section === 'B3' && code === B3_GHG_TOTAL_CODES.location && !locationTotalQ) locationTotalQ = q;
-      if (section === 'B3' && code === B3_GHG_TOTAL_CODES.market && !marketTotalQ) marketTotalQ = q;
+      if (dp === 'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUELOCATIONBASED' && !locationIntQ) locationIntQ = q;
+      if (dp === 'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUEMARKETBASED' && !marketIntQ) marketIntQ = q;
+      if (dp === 'TURNOVER' && !turnoverQ) turnoverQ = q;
     }
     for (const q of sectionQuestions as any[]) {
       const dp = normalizeDp(q?.vsme_datapoint_id);
-      if (dp === B3_GHG_INTENSITY_DP.location && !locationIntQ) locationIntQ = q;
-      if (dp === B3_GHG_INTENSITY_DP.market && !marketIntQ) marketIntQ = q;
+      if (dp === 'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUELOCATIONBASED' && !locationIntQ) locationIntQ = q;
+      if (dp === 'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUEMARKETBASED' && !marketIntQ) marketIntQ = q;
     }
 
     if (!locationIntQ && !marketIntQ) return empty;
@@ -1277,54 +1213,32 @@ export default function VsmeSectionClient() {
     };
   }, [normalizedSectionCode, allQuestions, sectionQuestions, answersById, b3ComputedTotalsModel]);
 
-  // ── B3 source fingerprint ─────────────────────────────────────────────────
-  // A stable string primitive derived from ONLY the three B3 GHG source
-  // question values. Because React compares primitive deps by value (Object.is),
-  // b3DerivedPersistModel won't re-run when Turnover or any other non-source
-  // question changes — even though allQuestions gets a new reference on every
-  // saveAnswer call. The effect for totals therefore stays quiescent on
-  // Turnover-only changes, preventing total rows from being incorrectly
-  // re-persisted with stale/empty source values.
-  const b3SourceKey = useMemo((): string => {
-    const sourceCodeSet = new Set([
-      B3_GHG_SOURCE_CODES.scope1,
-      B3_GHG_SOURCE_CODES.scope2Location,
-      B3_GHG_SOURCE_CODES.scope2Market,
-    ]);
-    const parts: string[] = [];
-    for (const q of allQuestions as any[]) {
-      const section = String(q?.section_code ?? q?.sectionCode ?? q?.section ?? '').trim().toUpperCase();
-      if (section !== 'B3') continue;
-      const code = String(q?.code ?? '').trim().toUpperCase();
-      if (!sourceCodeSet.has(code as (typeof B3_GHG_SOURCE_CODES)[keyof typeof B3_GHG_SOURCE_CODES])) continue;
-      const na = q?.value_jsonb?.na === true ? '1' : '0';
-      const num = q?.value_numeric != null ? String(q.value_numeric) : '';
-      parts.push(`${code}|${na}|${num}`);
+  const b3DerivedPersistModel = useMemo(() => {
+    if (normalizedSectionCode !== 'B3') {
+      return {
+        location: null as null | { questionId: string; state: 'numeric' | 'na' | 'missing'; value: number | null },
+        market: null as null | { questionId: string; state: 'numeric' | 'na' | 'missing'; value: number | null },
+      };
     }
-    return parts.sort().join('~');
-  }, [allQuestions]);
 
-  // Keep a ref so b3DerivedPersistModel can read the full allQuestions array
-  // without listing it as a dep (it only needs fresh data when b3SourceKey changes).
-  const allQuestionsRef = useRef<VsmeQuestion[]>(allQuestions);
-  allQuestionsRef.current = allQuestions;
-  // ─────────────────────────────────────────────────────────────────────────
-
-  const b3DerivedPersistModel = useMemo((): {
-    location: { questionId: string; state: 'numeric' | 'na' | 'missing'; value: number | null } | null;
-    market: { questionId: string; state: 'numeric' | 'na' | 'missing'; value: number | null } | null;
-  } => {
-    // Depends on b3SourceKey (not allQuestions directly) so this memo only
-    // re-runs when a B3 GHG source value actually changes.  Turnover changes
-    // do NOT change b3SourceKey, so totals are never recomputed for them.
-    const aq = allQuestionsRef.current;
     const byCode = new Map<string, any>();
-    for (const q of aq as any[]) {
+    for (const q of allQuestions as any[]) {
       const section = String(q?.section_code ?? q?.sectionCode ?? q?.section ?? '').trim().toUpperCase();
       if (section !== 'B3') continue;
       const code = String(q?.code ?? '').trim().toUpperCase();
       if (code) byCode.set(code, q);
     }
+
+    const sourceCodes = {
+      scope1: 'GROSSSCOPE1GREENHOUSEGASEMISSIONS',
+      scope2Location: 'GROSSLOCATIONBASEDSCOPE2GREENHOUSEGASEMISSIONS',
+      scope2Market: 'GROSSMARKETBASEDSCOPE2GREENHOUSEGASEMISSIONS',
+    } as const;
+
+    const totalCodes = {
+      location: 'TOTALGROSSLOCATIONBASEDSCOPE1ANDSCOPE2GHGEMISSIONS',
+      market: 'TOTALGROSSMARKETBASEDSCOPE1ANDSCOPE2GHGEMISSIONS',
+    } as const;
 
     const getPersistedSourceState = (q: any) => {
       if (!q) return null;
@@ -1367,12 +1281,12 @@ export default function VsmeSectionClient() {
       return { state: 'missing' as const, value: null as number | null };
     };
 
-    const scope1Question = byCode.get(B3_GHG_SOURCE_CODES.scope1);
-    const scope2LocationQuestion = byCode.get(B3_GHG_SOURCE_CODES.scope2Location);
-    const scope2MarketQuestion = byCode.get(B3_GHG_SOURCE_CODES.scope2Market);
+    const scope1Question = byCode.get(sourceCodes.scope1);
+    const scope2LocationQuestion = byCode.get(sourceCodes.scope2Location);
+    const scope2MarketQuestion = byCode.get(sourceCodes.scope2Market);
 
-    const locationTotalQuestion = byCode.get(B3_GHG_TOTAL_CODES.location);
-    const marketTotalQuestion = byCode.get(B3_GHG_TOTAL_CODES.market);
+    const locationTotalQuestion = byCode.get(totalCodes.location);
+    const marketTotalQuestion = byCode.get(totalCodes.market);
 
     const location = locationTotalQuestion
       ? {
@@ -1389,13 +1303,15 @@ export default function VsmeSectionClient() {
       : null;
 
     return { location, market };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [b3SourceKey]);
+  }, [normalizedSectionCode, allQuestions]);
 
   const b3DerivedPersistSignatureRef = useRef<string>('');
 
   useEffect(() => {
-    if (!reportId) return;
+    if (normalizedSectionCode !== 'B3' || !reportId) {
+      b3DerivedPersistSignatureRef.current = '';
+      return;
+    }
 
     const branches = [b3DerivedPersistModel.location, b3DerivedPersistModel.market]
       .filter((b): b is { questionId: string; state: 'numeric' | 'na' | 'missing'; value: number | null } => Boolean(b?.questionId));
@@ -1521,16 +1437,13 @@ export default function VsmeSectionClient() {
     return () => {
       cancelled = true;
     };
-  }, [reportId, b3DerivedPersistModel]);
+  }, [normalizedSectionCode, reportId, b3DerivedPersistModel]);
 
-  // Persist-time intensity model. Reads allQuestions for intensity Q metadata and Turnover.
-  // GHG total inputs are selected by trigger type:
-  // - source save: use freshly derived totals from b3DerivedPersistModel
-  // - turnover/other save: use persisted B3 total rows from allQuestions
+  // Persist-time intensity model (reads allQuestions only — no local overrides)
   const b3IntensityPersistModel = useMemo(() => {
     type IntensityPersistBranch = { questionId: string; state: 'numeric' | 'na' | 'missing'; value: number | null };
     const empty = { location: null as IntensityPersistBranch | null, market: null as IntensityPersistBranch | null };
-    // No section guard — must fire from any section (Turnover lives in B1).
+    if (normalizedSectionCode !== 'B3') return empty;
 
     const normalizeDp = (v: unknown) => String(v ?? '').trim().toUpperCase();
     const normalizeCode = (v: unknown) => String(v ?? '').trim().toUpperCase();
@@ -1543,25 +1456,17 @@ export default function VsmeSectionClient() {
 
     for (const q of allQuestions as any[]) {
       const dp = normalizeDp(q?.vsme_datapoint_id);
-      const section = String(q?.section_code ?? q?.sectionCode ?? q?.section ?? '').trim().toUpperCase();
+      const sc = String(q?.section_code ?? q?.sectionCode ?? q?.section ?? '').trim().toUpperCase();
       const code = normalizeCode(q?.code);
-      if (dp === B3_GHG_INTENSITY_DP.location && !locationIntQ) locationIntQ = q;
-      if (dp === B3_GHG_INTENSITY_DP.market && !marketIntQ) marketIntQ = q;
-      if (dp === B3_GHG_TURNOVER_DP && !turnoverQ) turnoverQ = q;
-      if (section === 'B3' && code === B3_GHG_TOTAL_CODES.location && !locationTotalQ) locationTotalQ = q;
-      if (section === 'B3' && code === B3_GHG_TOTAL_CODES.market && !marketTotalQ) marketTotalQ = q;
+      if (dp === 'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUELOCATIONBASED' && !locationIntQ) locationIntQ = q;
+      if (dp === 'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUEMARKETBASED' && !marketIntQ) marketIntQ = q;
+      if (dp === 'TURNOVER' && !turnoverQ) turnoverQ = q;
+      if (sc === 'B3' && code === 'TOTALGROSSLOCATIONBASEDSCOPE1ANDSCOPE2GHGEMISSIONS' && !locationTotalQ) locationTotalQ = q;
+      if (sc === 'B3' && code === 'TOTALGROSSMARKETBASEDSCOPE1ANDSCOPE2GHGEMISSIONS' && !marketTotalQ) marketTotalQ = q;
     }
 
     if (!locationIntQ && !marketIntQ) return empty;
 
-    const derivedLocState: { isNa: boolean; numeric: number | null } | null = b3DerivedPersistModel.location
-      ? { isNa: b3DerivedPersistModel.location.state === 'na', numeric: b3DerivedPersistModel.location.state === 'numeric' ? b3DerivedPersistModel.location.value : null }
-      : null;
-    const derivedMktState: { isNa: boolean; numeric: number | null } | null = b3DerivedPersistModel.market
-      ? { isNa: b3DerivedPersistModel.market.state === 'na', numeric: b3DerivedPersistModel.market.state === 'numeric' ? b3DerivedPersistModel.market.value : null }
-      : null;
-
-    // Turnover: read from allQuestions (persisted state, no local-override awareness needed here)
     const getPersistedState = (q: any): { isNa: boolean; numeric: number | null } | null => {
       if (!q) return null;
       const isNa = q?.value_jsonb?.na === true;
@@ -1569,16 +1474,10 @@ export default function VsmeSectionClient() {
       const n = raw === undefined || raw === null || String(raw).trim() === '' ? null : Number(raw);
       return { isNa, numeric: Number.isFinite(n) ? n : null };
     };
-    const persistedLocState = getPersistedState(locationTotalQ);
-    const persistedMktState = getPersistedState(marketTotalQ);
-    const tvState = getPersistedState(turnoverQ);
 
-    // Trigger split:
-    // - source change => intensities use freshly derived totals
-    // - turnover change => intensities use persisted total rows (totals don't depend on turnover)
-    const trigger = b3RecomputeTriggerRef.current;
-    const ghgLocState = trigger === 'source' ? (derivedLocState ?? persistedLocState) : persistedLocState;
-    const ghgMktState = trigger === 'source' ? (derivedMktState ?? persistedMktState) : persistedMktState;
+    const ghgLocState = getPersistedState(locationTotalQ);
+    const ghgMktState = getPersistedState(marketTotalQ);
+    const tvState = getPersistedState(turnoverQ);
 
     const computePersistBranch = (
       intQ: any,
@@ -1596,12 +1495,15 @@ export default function VsmeSectionClient() {
       location: computePersistBranch(locationIntQ, ghgLocState),
       market: computePersistBranch(marketIntQ, ghgMktState),
     };
-  }, [allQuestions, b3DerivedPersistModel]);
+  }, [normalizedSectionCode, allQuestions]);
 
   const b3IntensityPersistSignatureRef = useRef<string>('');
 
   useEffect(() => {
-    if (!reportId) return;
+    if (normalizedSectionCode !== 'B3' || !reportId) {
+      b3IntensityPersistSignatureRef.current = '';
+      return;
+    }
 
     const branches = [b3IntensityPersistModel.location, b3IntensityPersistModel.market]
       .filter((b): b is { questionId: string; state: 'numeric' | 'na' | 'missing'; value: number | null } => Boolean(b?.questionId));
@@ -1728,7 +1630,7 @@ export default function VsmeSectionClient() {
 
     void run();
     return () => { cancelled = true; };
-  }, [reportId, b3IntensityPersistModel]);
+  }, [normalizedSectionCode, reportId, b3IntensityPersistModel]);
 
   const displayedQuestionCount = useMemo(() => {
     if (!isBSection) return sectionQuestions.length;
@@ -2122,32 +2024,15 @@ export default function VsmeSectionClient() {
       value === undefined ||
       value === null ||
       (typeof value === 'string' && value.trim() === '');
-    const currentQuestion = (allQuestions as any[]).find(
-      (q: any) => String(q?.question_id ?? '') === questionId,
-    );
-    const currentCode = String((currentQuestion as any)?.code ?? '').trim().toUpperCase();
-    const currentDp = String((currentQuestion as any)?.vsme_datapoint_id ?? '').trim().toUpperCase();
-    const isB3SourceQuestion =
-      currentCode === B3_GHG_SOURCE_CODES.scope1 ||
-      currentCode === B3_GHG_SOURCE_CODES.scope2Location ||
-      currentCode === B3_GHG_SOURCE_CODES.scope2Market;
-    const isTurnoverQuestion = currentDp === B3_GHG_TURNOVER_DP;
-    const nextB3Trigger: 'source' | 'turnover' | 'other' = isB3SourceQuestion
-      ? 'source'
-      : isTurnoverQuestion
-        ? 'turnover'
-        : 'other';
 
     try {
-      if ((isNumericType && isEmptyNumericValue) || (!isNumericType && (value === undefined || value === ''))) {
+      if (!isNumericType && (value === undefined || value === '')) {
         const { error: deleteError } = await supabase
           .from('disclosure_answer')
           .delete()
           .eq('report_id', reportId)
           .eq('question_id', questionId);
         if (deleteError) throw deleteError;
-
-        b3RecomputeTriggerRef.current = nextB3Trigger;
 
         setAnswersById((prev) => ({
           ...prev,
@@ -2190,6 +2075,9 @@ export default function VsmeSectionClient() {
         return;
       }
 
+      const currentQuestion = (allQuestions as any[]).find(
+        (q: any) => String(q?.question_id ?? '') === questionId,
+      );
       const currentJson = (((currentQuestion as any)?.value_jsonb ?? {}) as any) || {};
       const nextValueJsonb = { ...currentJson };
       delete nextValueJsonb.na;
@@ -2219,8 +2107,6 @@ export default function VsmeSectionClient() {
         .from('disclosure_answer')
         .upsert(payload, { onConflict: 'report_id,question_id' });
       if (upsertError) throw upsertError;
-
-      b3RecomputeTriggerRef.current = nextB3Trigger;
 
       setAnswersById((prev) => {
         const current = prev[questionId] ?? {};
@@ -2582,7 +2468,14 @@ export default function VsmeSectionClient() {
     idx: number,
     total: number,
     mode: 'full' | 'compact' = 'full',
-    options?: { hideTopRow?: boolean; hideQuestionTitle?: boolean; hideGuidanceText?: boolean; customHeader?: any; compactShellClassName?: string },
+    options?: {
+      hideTopRow?: boolean;
+      hideQuestionTitle?: boolean;
+      hideGuidanceText?: boolean;
+      customHeader?: any;
+      compactShellClassName?: string;
+      noLeftAccent?: boolean;
+    },
   ) => {
     const isCompact = mode === 'compact';
     const hideTopRow = options?.hideTopRow === true;
@@ -2590,6 +2483,7 @@ export default function VsmeSectionClient() {
     const hideGuidanceText = options?.hideGuidanceText === true;
     const customHeader = options?.customHeader ?? null;
     const compactShellClassName = options?.compactShellClassName ?? null;
+    const noLeftAccent = options?.noLeftAccent === true;
     const questionId = String(q.question_id ?? '');
     const t = String(q.answer_type ?? '').toLowerCase();
     const a = answersById[questionId] ?? {};
@@ -2635,23 +2529,26 @@ export default function VsmeSectionClient() {
       <li
         key={questionId}
         className={[
-          isCompact
-            ? (compactShellClassName ?? 'h-full flex flex-col p-2 transition-colors')
-            : 'rounded-lg shadow border border-gray-200 border-l-4 p-4 transition-colors',
+          isCompact ? (compactShellClassName ?? 'h-full flex flex-col p-2 transition-colors') : (noLeftAccent ? (normalizedSectionCode === 'B1' ? 'rounded-lg border border-gray-200 p-4 transition-colors' : 'rounded-lg shadow border border-gray-200 p-4 transition-colors') : 'rounded-lg shadow border border-gray-200 border-l-4 p-4 transition-colors'),
           isCompact
             ? (isNa ? 'text-slate-500' : 'text-gray-900')
-            : (isNa ? 'border-l-slate-300 bg-slate-50 text-slate-500' : 'border-l-blue-500 bg-white text-gray-900'),
+            : (noLeftAccent ? (isNa ? 'bg-slate-50 text-slate-500' : 'bg-white text-gray-900') : (isNa ? 'border-l-slate-300 bg-slate-50 text-slate-500' : 'border-l-blue-500 bg-white text-gray-900')),
         ].join(' ')}
       >
         {customHeader}
 
         {!hideTopRow ? (
-          <div className={isCompact ? 'flex items-center justify-between gap-4' : 'flex items-center justify-between gap-4 pb-2 border-b border-slate-100'}>
-            {isCompact ? <div /> : (
-              <div className="text-[11px] text-gray-400">
-                {idx + 1} / {total}
-              </div>
-            )}
+          <div className={isCompact ? 'flex items-center justify-between gap-4' : 'flex items-start justify-between gap-3 pb-2 border-b border-slate-100'}>
+            <div className="flex items-baseline flex-1 min-w-0">
+              {!isCompact && (
+                <span className="mr-2 min-w-[3rem] shrink-0 text-xs font-medium leading-none text-gray-500">{idx + 1}/{total}</span>
+              )}
+              {!hideQuestionTitle && (
+                <span className={[isCompact ? 'text-sm font-semibold' : 'text-base font-semibold', isNa ? 'text-slate-600' : 'text-gray-900'].join(' ')}>
+                  {renderedQuestionText}
+                </span>
+              )}
+            </div>
             <label className="flex items-center gap-3 shrink-0 select-none cursor-pointer bg-slate-50 rounded-full px-3 py-1">
               <span className="text-xs text-slate-600">Not applicable</span>
               <div className="relative">
@@ -2667,14 +2564,8 @@ export default function VsmeSectionClient() {
             </label>
           </div>
         ) : null}
-
-        {!hideQuestionTitle ? (
-          <div className={[isCompact ? 'mt-2 text-sm font-semibold' : 'mt-2 text-base font-semibold', isNa ? 'text-slate-600' : 'text-gray-900'].join(' ')}>
-            {renderedQuestionText}
-          </div>
-        ) : null}
         {guidanceText && !hideGuidanceText ? (
-          <div className={["mt-1 text-sm leading-relaxed", isNa ? 'text-slate-500' : 'text-slate-600'].join(' ')}>{guidanceText}</div>
+          <div className={["mt-2 text-sm leading-relaxed max-w-[80%]", isNa ? 'text-slate-500' : 'text-slate-600'].join(' ')}>{guidanceText}</div>
         ) : null}
 
         {isNa ? (
@@ -2824,7 +2715,7 @@ export default function VsmeSectionClient() {
               <div className="mt-1 text-xs text-gray-400">Prefilled from company profile</div>
             ) : null}
 
-            <div className="mt-1 min-h-[1rem] text-xs">
+            <div className="mt-1 text-xs">
               {isSaving ? <span className="text-gray-500">Saving…</span> : null}
               {!isSaving && saveError ? <span className="text-red-600">Not saved</span> : null}
               {!isSaving && !saveError && recentlySaved ? <span className="text-emerald-600">Saved</span> : null}
@@ -3035,9 +2926,15 @@ export default function VsmeSectionClient() {
                   const renderGroup = (group: any, startIndex: number, total: number) => {
                     const isPairGroup = group.kind === 'pair';
                     const shouldRenderPairLayout = isPairGroup && group.visibleQuestions.length >= 2;
+                    const groupCode = String(group?.code ?? '').trim().toUpperCase();
+                    const groupTitle = String(group?.title ?? '').trim().toUpperCase();
+                    const isCompanySizeGroup = normalizedSectionCode === 'B1' && (groupCode === 'COMPANY_SIZE' || groupTitle === 'COMPANY SIZE');
 
                     return (
-                      <div key={group.key} className="space-y-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+                      <div key={group.key} className={[
+                        'space-y-3 rounded-xl border bg-white p-4 shadow-sm',
+                        isCompanySizeGroup ? 'border-gray-200 border-l-4 border-l-blue-500' : 'border-gray-200',
+                      ].join(' ')}>
                         <div className="px-1 pb-2 text-base font-semibold text-gray-900 border-b border-gray-100">{group.title}</div>
                         {shouldRenderPairLayout ? (
                           <ul className="grid grid-cols-1 md:grid-cols-2 gap-2 items-stretch">
@@ -3056,7 +2953,7 @@ export default function VsmeSectionClient() {
                               const questionId = String((q as any)?.question_id ?? '').trim();
                               return (
                                 <div key={`${questionId || idx}-wrap`}>
-                                  {renderQuestionCard(q, startIndex + idx, total)}
+                                  {renderQuestionCard(q, startIndex + idx, total, 'full', { noLeftAccent: isCompanySizeGroup })}
                                 </div>
                               );
                             })}
@@ -3704,34 +3601,10 @@ export default function VsmeSectionClient() {
                                 <ul className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-2 items-stretch">
                                   {scope2Questions.map((q: any, idx: number) => {
                                     const questionId = String((q as any)?.question_id ?? '').trim();
-                                    const headline = String((q as any)?.question_text ?? (q as any)?.title ?? 'Untitled question');
-                                    const isNa = questionId ? answersById[questionId]?.na === true : false;
                                     return (
-                                      renderQuestionCard(q, sectionStart + (scope1Question ? 1 : 0) + idx, total, 'compact', {
-                                        hideTopRow: true,
-                                        hideQuestionTitle: true,
-                                        compactShellClassName: 'h-full flex flex-col rounded-md border border-gray-200 bg-gray-50 p-3 transition-colors',
-                                        customHeader: (
-                                          <div className="flex items-center justify-between gap-3 pb-2 border-b border-gray-100">
-                                            <div className="text-sm font-medium text-gray-700">{headline}</div>
-                                            {questionId ? (
-                                              <label className="flex items-center gap-3 shrink-0 select-none cursor-pointer bg-white rounded-full px-3 py-1">
-                                                <span className="text-xs text-slate-600">Not applicable</span>
-                                                <div className="relative">
-                                                  <input
-                                                    type="checkbox"
-                                                    checked={isNa}
-                                                    onChange={(e) => void toggleNA(questionId, e.target.checked)}
-                                                    className="sr-only peer"
-                                                  />
-                                                  <div className="w-10 h-5 bg-gray-300 peer-checked:bg-gray-400 rounded-full transition-colors" />
-                                                  <div className="absolute left-0.5 top-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform peer-checked:translate-x-5" />
-                                                </div>
-                                              </label>
-                                            ) : null}
-                                          </div>
-                                        ),
-                                      })
+                                      <div key={`${questionId || idx}-scope2`} className="h-full">
+                                        {renderQuestionCard(q, sectionStart + (scope1Question ? 1 : 0) + idx, total, 'compact')}
+                                      </div>
                                     );
                                   })}
                                 </ul>
@@ -3798,8 +3671,8 @@ export default function VsmeSectionClient() {
                                           <>
                                             <div className="mt-2 flex items-end gap-2">
                                               <div className={item.state === 'numeric' && item.value !== null
-                                                ? 'text-base font-semibold leading-none text-gray-900'
-                                                : 'text-base font-semibold leading-none text-gray-400'
+                                                ? 'text-lg font-semibold leading-none text-slate-900'
+                                                : 'text-lg font-semibold leading-none text-slate-400'
                                               }>
                                                 {item.state === 'numeric' && item.value !== null ? fmtIntensity(item.value) : '—'}
                                               </div>
@@ -3917,6 +3790,265 @@ export default function VsmeSectionClient() {
 
                   const total = visibleGroups.reduce((acc, group) => acc + group.visibleQuestions.length, 0) + standaloneQuestions.length;
 
+                  if (normalizedSectionCode === 'B1') {
+                    const companyInfoDatapoints = new Set([
+                      'TEMPLATE_REPORTING_ENTITY_NAME',
+                      'UNDERTAKINGSLEGALFORM',
+                      'OTHERUNDERTAKINGSLEGALFORM',
+                      'TEMPLATE_REPORTING_ENTITY_IDENTIFIER_SCHEME',
+                      'TEMPLATE_REPORTING_ENTITY_IDENTIFIER',
+                      'NACESECTORCLASSIFICATIONCODES',
+                      'TEMPLATE_CURRENCY',
+                    ]);
+
+                    const isCompanyInfoQuestion = (q: any) => {
+                      const dp = String(q?.vsme_datapoint_id ?? '').trim().toUpperCase();
+                      const code = String(q?.code ?? '').trim().toUpperCase();
+                      return companyInfoDatapoints.has(dp) || companyInfoDatapoints.has(code);
+                    };
+
+                    const companyInfoQuestions: any[] = [];
+                    const seenCompanyInfoIds = new Set<string>();
+
+                    for (const group of visibleGroups) {
+                      for (const q of group.visibleQuestions as any[]) {
+                        const questionId = String((q as any)?.question_id ?? '').trim();
+                        if (!questionId || seenCompanyInfoIds.has(questionId) || !isCompanyInfoQuestion(q)) continue;
+                        seenCompanyInfoIds.add(questionId);
+                        companyInfoQuestions.push(q);
+                      }
+                    }
+                    for (const q of standaloneQuestions as any[]) {
+                      const questionId = String((q as any)?.question_id ?? '').trim();
+                      if (!questionId || seenCompanyInfoIds.has(questionId) || !isCompanyInfoQuestion(q)) continue;
+                      seenCompanyInfoIds.add(questionId);
+                      companyInfoQuestions.push(q);
+                    }
+
+                    const visibleGroupsWithoutCompanyInfo = visibleGroups
+                      .map((group) => ({
+                        ...group,
+                        visibleQuestions: group.visibleQuestions.filter((q: any) => !isCompanyInfoQuestion(q)),
+                      }))
+                      .filter((group) => group.visibleQuestions.length > 0);
+
+                    const standaloneWithoutCompanyInfo = standaloneQuestions.filter((q: any) => !isCompanyInfoQuestion(q));
+
+                    let runningIndex = 0;
+
+                    const companyInfoBlock = companyInfoQuestions.length > 0 ? (
+                      <div className="space-y-3 rounded-xl border border-gray-200 border-l-4 border-l-blue-500 bg-white py-4 pr-4 pl-4 shadow-sm">
+                        <div className="mb-4 border-b border-gray-100 pb-2">
+                          <div className="text-base font-semibold text-gray-900">Company information</div>
+                          <div className="mt-1 text-xs text-gray-500">Please provide basic information about your company below.</div>
+                        </div>
+                        <ul>
+                          {companyInfoQuestions.map((q: any, idx: number) => {
+                            const questionId = String((q as any)?.question_id ?? '').trim();
+                            const isNa = questionId ? answersById[questionId]?.na === true : false;
+                            const t = String(q?.answer_type ?? '').toLowerCase();
+                            const a = answersById[questionId] ?? {};
+                            const allowed = (q?.config_jsonb?.allowed_values ?? []) as string[];
+                            const isEnumText = (t === 'text' || t === 'string') && Array.isArray(allowed) && allowed.length > 0;
+                            const isPrefilledFromCompanyProfile = String(q?.value_jsonb?.source ?? '') === 'company_profile';
+                            const isSaving = savingById[questionId] === true;
+                            const saveError = errorById[questionId];
+                            const recentlySaved = Date.now() - (savedAtById[questionId] ?? 0) < 1500;
+                            const unit = String(q?.unit ?? '').trim().toUpperCase();
+                            const isNumeric = t === 'number' || t === 'integer' || t === 'numeric';
+                            const rawDisplayUnit = isNumeric
+                              ? (CURRENCY_UNITS.includes(unit as (typeof CURRENCY_UNITS)[number]) ? reportCurrency ?? unit : unit)
+                              : '';
+                            const displayUnit = rawDisplayUnit.toUpperCase() === 'MWH' ? 'MWh' : rawDisplayUnit;
+
+                            return (
+                              <div key={`b1-company-info-${questionId || idx}`} className="grid grid-cols-[minmax(270px,390px)_1fr] items-center gap-x-4 py-2 border-b border-gray-200">
+                                  <div className={["pl-4 flex items-baseline text-sm font-semibold", isNa ? 'text-slate-500' : 'text-gray-900'].join(' ')}>
+                                    <span className="mr-2 min-w-[3rem] shrink-0 text-xs font-medium leading-none text-gray-500">{runningIndex + idx + 1}/{total}</span>
+                                    <span>{String((q as any)?.question_text ?? (q as any)?.title ?? 'Untitled question')}</span>
+                                  </div>
+
+                                  <div className="max-w-md flex flex-col">
+                                    <div className="flex items-center">
+                                    {isNa ? (
+                                      <div className="text-xs text-slate-500">Marked as Not applicable (answer preserved)</div>
+                                    ) : (
+                                      <>
+                                        {(t === 'text' || t === 'string') && !isEnumText && (
+                                          <input
+                                            type="text"
+                                            value={a.value_text ?? ''}
+                                            onChange={(e) => {
+                                              const v = e.target.value;
+                                              setAnswersById((prev) => ({
+                                                ...prev,
+                                                [questionId]: { ...(prev[questionId] ?? {}), value_text: v },
+                                              }));
+                                              if (String(q.vsme_datapoint_id ?? '') === 'template_currency') {
+                                                setReportCurrency(normalizeCurrency(v));
+                                              }
+                                            }}
+                                            onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
+                                            className="w-full px-3 py-2 border border-gray-200 rounded placeholder:text-slate-400 placeholder:italic"
+                                            autoComplete="off"
+                                            placeholder={getPlaceholder(q, a)}
+                                          />
+                                        )}
+
+                                        {t === 'boolean' && (
+                                          <select
+                                            value={a.value_boolean === true ? 'true' : a.value_boolean === false ? 'false' : ''}
+                                            onChange={(e) => {
+                                              const v = e.target.value;
+                                              setAnswersById((prev) => ({
+                                                ...prev,
+                                                [questionId]: {
+                                                  ...(prev[questionId] ?? {}),
+                                                  value_boolean: v === 'true' ? true : v === 'false' ? false : null,
+                                                },
+                                              }));
+                                            }}
+                                            onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
+                                            className="w-full px-3 py-2 border border-gray-200 rounded bg-white"
+                                          >
+                                            <option value="">— Select —</option>
+                                            <option value="true">Yes</option>
+                                            <option value="false">No</option>
+                                          </select>
+                                        )}
+
+                                        {(t === 'number' || t === 'integer' || t === 'numeric') && (
+                                          <div className="flex items-center gap-2">
+                                            <input
+                                              type="number"
+                                              value={a.value_numeric ?? ''}
+                                              onChange={(e) => {
+                                                const v = e.target.value;
+                                                setAnswersById((prev) => ({
+                                                  ...prev,
+                                                  [questionId]: { ...(prev[questionId] ?? {}), value_numeric: v },
+                                                }));
+                                              }}
+                                              onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
+                                              className="flex-1 w-full px-3 py-2 border border-gray-200 rounded placeholder:text-slate-400 placeholder:italic"
+                                              placeholder={getPlaceholder(q, a)}
+                                            />
+                                            {displayUnit ? <span className="text-xs text-gray-500 shrink-0">{displayUnit}</span> : null}
+                                          </div>
+                                        )}
+
+                                        {t === 'date' && (
+                                          <input
+                                            type="date"
+                                            value={a.value_date ?? ''}
+                                            onChange={(e) => {
+                                              const v = e.target.value;
+                                              setAnswersById((prev) => ({
+                                                ...prev,
+                                                [questionId]: { ...(prev[questionId] ?? {}), value_date: v },
+                                              }));
+                                            }}
+                                            onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
+                                            className="w-full px-3 py-2 border border-gray-200 rounded"
+                                          />
+                                        )}
+
+                                        {(t === 'select' || isEnumText) && (
+                                          <>
+                                            {!Array.isArray(allowed) || allowed.length === 0 ? (
+                                              <input
+                                                type="text"
+                                                value={a.value_text ?? ''}
+                                                onChange={(e) => {
+                                                  const v = e.target.value;
+                                                  setAnswersById((prev) => ({
+                                                    ...prev,
+                                                    [questionId]: { ...(prev[questionId] ?? {}), value_text: v },
+                                                  }));
+                                                  if (String(q.vsme_datapoint_id ?? '') === 'template_currency') {
+                                                    setReportCurrency(normalizeCurrency(v));
+                                                  }
+                                                }}
+                                                onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
+                                                className="w-full px-3 py-2 border border-gray-200 rounded"
+                                                autoComplete="off"
+                                                placeholder="Type…"
+                                              />
+                                            ) : (
+                                              <select
+                                                value={a.value_text ?? ''}
+                                                onChange={(e) => {
+                                                  const v = e.target.value;
+                                                  setAnswersById((prev) => ({
+                                                    ...prev,
+                                                    [questionId]: { ...(prev[questionId] ?? {}), value_text: v },
+                                                  }));
+                                                  if (String(q.vsme_datapoint_id ?? '') === 'template_currency') {
+                                                    setReportCurrency(normalizeCurrency(v));
+                                                  }
+                                                }}
+                                                onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
+                                                className="w-full px-3 py-2 border border-gray-200 rounded bg-white"
+                                              >
+                                                <option value="">— Select —</option>
+                                                {allowed.map((v) => (
+                                                  <option key={v} value={v}>
+                                                    {v}
+                                                  </option>
+                                                ))}
+                                              </select>
+                                            )}
+                                          </>
+                                        )}
+                                      </>
+                                    )}
+                                    </div>
+
+                                    {isPrefilledFromCompanyProfile ? (
+                                      <div className="mt-1 text-xs text-gray-400">Prefilled from company profile</div>
+                                    ) : null}
+
+                                    {(isSaving || saveError || recentlySaved) ? (
+                                    <div className="mt-0.5 text-xs">
+                                      {isSaving ? <span className="text-gray-500">Saving…</span> : null}
+                                      {!isSaving && saveError ? <span className="text-red-600">Not saved</span> : null}
+                                      {!isSaving && !saveError && recentlySaved ? <span className="text-emerald-600">Saved</span> : null}
+                                    </div>
+                                    ) : null}
+                                  </div>
+                              </div>
+                            );
+                          })}
+                        </ul>
+                      </div>
+                    ) : null;
+
+                    runningIndex += companyInfoQuestions.length;
+
+                    const renderedGroups = visibleGroupsWithoutCompanyInfo.map((group) => {
+                      const startIndex = runningIndex;
+                      runningIndex += group.visibleQuestions.length;
+                      return renderGroup(group, startIndex, total);
+                    });
+
+                    const standaloneStartIndex = runningIndex;
+                    const renderedStandalone = standaloneWithoutCompanyInfo.length > 0 ? (
+                      <ul className="space-y-2">
+                        {standaloneWithoutCompanyInfo.map((q: any, idx: number) =>
+                          renderQuestionCard(q, standaloneStartIndex + idx, total),
+                        )}
+                      </ul>
+                    ) : null;
+
+                    return (
+                      <>
+                        {companyInfoBlock}
+                        {renderedGroups}
+                        {renderedStandalone}
+                      </>
+                    );
+                  }
+
                   const renderedGroups = visibleGroups.map((group) => {
                     const startIndex = runningIndex;
                     runningIndex += group.visibleQuestions.length;
@@ -3925,11 +4057,21 @@ export default function VsmeSectionClient() {
 
                   const standaloneStartIndex = runningIndex;
                   const renderedStandalone = standaloneQuestions.length > 0 ? (
-                    <ul className="space-y-2">
-                      {standaloneQuestions.map((q: any, idx: number) =>
-                        renderQuestionCard(q, standaloneStartIndex + idx, total),
-                      )}
-                    </ul>
+                    isB2Section ? (
+                      <div className="rounded-xl border border-gray-200 border-l-4 border-l-blue-500 bg-white p-4 shadow-sm">
+                        <ul className="space-y-2">
+                          {standaloneQuestions.map((q: any, idx: number) =>
+                            renderQuestionCard(q, standaloneStartIndex + idx, total, 'full', { noLeftAccent: true }),
+                          )}
+                        </ul>
+                      </div>
+                    ) : (
+                      <ul className="space-y-2">
+                        {standaloneQuestions.map((q: any, idx: number) =>
+                          renderQuestionCard(q, standaloneStartIndex + idx, total),
+                        )}
+                      </ul>
+                    )
                   ) : null;
 
                   return (
