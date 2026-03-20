@@ -2770,10 +2770,10 @@ export default function VsmeSectionClient() {
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 p-8 pb-24">
+    <div className="min-h-screen bg-gray-100 p-8 pb-24">
       <div className="max-w-3xl mx-auto">
         {/* REPORT BOX (must be on top) */}
-        <div className="mx-auto max-w-[640px] bg-white rounded-xl border border-gray-200 shadow-sm p-3 mb-6">
+        <div className="mx-auto max-w-[640px] bg-white rounded-xl border border-gray-200 shadow p-3 mb-6">
           <div className="flex items-center justify-between gap-3">
             <div className="text-base font-semibold text-gray-900">Report status</div>
             <Link
@@ -2847,7 +2847,7 @@ export default function VsmeSectionClient() {
         ) : null}
 
         {/* SECTIONS PANEL */}
-        <div className="mx-auto max-w-[640px] mb-6 bg-white rounded-xl border border-gray-200 shadow-sm p-3">
+        <div className="mx-auto max-w-[640px] mb-6 bg-white rounded-xl border border-gray-200 shadow p-3">
           <div className="flex items-center justify-between gap-3 mb-2.5">
             <div className="text-base font-semibold text-gray-900">Sections</div>
             <div className="grid grid-cols-[64px_40px] gap-x-2 shrink-0 text-right">
@@ -2869,7 +2869,7 @@ export default function VsmeSectionClient() {
                 className={[
                   'w-full flex items-center justify-between px-4 py-2 rounded-lg cursor-pointer transition-colors hover:bg-gray-50 border',
                   'focus:outline-none',
-                  group === openGroup ? 'bg-blue-50/40 border-blue-100' : 'bg-gray-50 border-gray-200',
+                  group === openGroup ? 'bg-blue-50/40 border-blue-100' : 'bg-gray-50 border-gray-300',
                 ].join(' ')}
                 onClick={() => setOpenGroup(group as SectionGroup)}
               >
@@ -2933,7 +2933,7 @@ export default function VsmeSectionClient() {
           </div>
         </div>
 
-        <div className="sticky top-16 z-50 mb-4 mx-auto max-w-[640px] bg-white backdrop-blur-sm border-b border-gray-200">
+        <div className="sticky top-16 z-50 mb-4 mx-auto max-w-[640px] bg-white backdrop-blur-sm border-b border-gray-300">
           <div className="flex items-center justify-between px-3 py-2">
             <div className="min-w-0 text-base font-semibold text-gray-900 truncate">
               {sectionCode} — {sectionTitle}
@@ -2978,7 +2978,7 @@ export default function VsmeSectionClient() {
                     return (
                       <div key={group.key} className={[
                         normalizedSectionCode === 'B1' ? 'space-y-1.5 rounded-lg border bg-white px-3 py-2' : 'space-y-3 rounded-xl border bg-white p-4 shadow-sm',
-                        normalizedSectionCode === 'B1' ? 'border-gray-200 border-l-[3px] border-l-blue-400' : 'border-gray-200',
+                        normalizedSectionCode === 'B1' ? 'border-gray-300 border-l-[3px] border-l-blue-400' : 'border-gray-300',
                         isCompanySizeGroup ? 'mx-auto max-w-[640px]' : '',
                       ].join(' ')}>
                         <div className="px-1 pb-2 text-base font-semibold text-gray-900 border-b border-gray-100">{group.title}</div>
@@ -3336,7 +3336,7 @@ export default function VsmeSectionClient() {
 
                         return (
                           <div key={block.key} className="space-y-4 rounded-lg shadow border border-gray-200 border-l-4 border-l-blue-500 bg-white p-4">
-                            {/* Card header with shared N/A toggle */}
+                            {/* Card header with shared N/A toggle */
                             <div className="px-1 pb-2 border-b border-gray-100 flex items-center justify-between gap-3">
                               <span className="text-base font-semibold text-gray-900">Energy consumption</span>
                               <label className="flex items-center gap-3 shrink-0 select-none cursor-pointer bg-slate-50 rounded-full px-3 py-1">
@@ -3785,7 +3785,7 @@ export default function VsmeSectionClient() {
 
                         runningIndex += 2;
                         return (
-                          <div key={block.key} className="space-y-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+                          <div key={block.key} className="space-y-3 rounded-xl border border-gray-300 bg-white p-4 shadow-sm">
                             <div className="px-1 pb-2 text-base font-semibold text-gray-900 border-b border-gray-100">{block.title}</div>
                             <ul className="grid grid-cols-1 md:grid-cols-2 gap-2 items-stretch">
                               {totalItems.map((item, idx) => (
@@ -3883,7 +3883,7 @@ export default function VsmeSectionClient() {
                     let runningIndex = 0;
 
                     const companyInfoBlock = companyInfoQuestions.length > 0 ? (
-                      <div className="space-y-1.5 rounded-lg border border-gray-200 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
+                      <div className="space-y-1.5 rounded-lg border border-gray-200 border-l-[3px] border-l-blue-400 bg-white px-3 py-2 shadow">
                         <div className="mb-2.5 border-b border-gray-100 pb-2">
                           <div className="text-base font-semibold text-gray-900">Company information</div>
                           <div className="mt-1 text-xs text-gray-500">Please provide basic information about your company below.</div>
@@ -4104,7 +4104,7 @@ export default function VsmeSectionClient() {
                   const standaloneStartIndex = runningIndex;
                   const renderedStandalone = standaloneQuestions.length > 0 ? (
                     isB2Section ? (
-                      <div className="rounded-xl border border-gray-200 border-l-4 border-l-blue-500 bg-white p-4 shadow-sm">
+                      <div className="rounded-xl border border-gray-200 border-l-4 border-l-blue-500 bg-white p-4 shadow">
                         <ul className="space-y-2">
                           {standaloneQuestions.map((q: any, idx: number) =>
                             renderQuestionCard(q, standaloneStartIndex + idx, total, 'full', { noLeftAccent: true }),

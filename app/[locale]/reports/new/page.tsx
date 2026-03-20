@@ -115,7 +115,7 @@ export default function CreateVSMEReportPage() {
 
   if (!companyId) {
     return (
-      <div className="min-h-screen bg-gray-50 p-8">
+      <div className="min-h-screen bg-gray-100 p-8">
         <div className="max-w-4xl mx-auto">
           <h1 className="text-3xl font-bold text-gray-900 mb-6">Create VSME Report</h1>
           <div className="bg-red-50 border border-red-200 rounded-lg p-4 mb-6">
@@ -133,7 +133,7 @@ export default function CreateVSMEReportPage() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 p-8">
+    <div className="min-h-screen bg-gray-100 p-8">
       <div className="max-w-2xl mx-auto">
         <h1 className="text-3xl font-bold text-gray-900 mb-2">Create VSME Report</h1>
         <p className="text-gray-600 mb-6">Step {step} of 2</p>

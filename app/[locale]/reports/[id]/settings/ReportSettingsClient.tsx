@@ -289,9 +289,9 @@ export default function ReportSettingsClient() {
   }, [allQuestions, qSearch, onlyState]);
 
   return (
-    <div className="min-h-screen bg-gray-50 p-8 pb-24">
+    <div className="min-h-screen bg-gray-100 p-8 pb-24">
       <div className="max-w-4xl mx-auto">
-        <div className="bg-white rounded-lg border border-gray-200 border-t-4 border-t-blue-500 shadow-sm p-4 mb-6">
+        <div className="bg-white rounded-lg border border-gray-200 border-t-4 border-t-blue-500 shadow p-4 mb-6">
           <div className="flex items-center justify-between gap-3">
             <div className="text-lg font-semibold text-gray-900">Report status</div>
 
@@ -489,15 +489,15 @@ export default function ReportSettingsClient() {
           ) : null}
         </div>
 
-        <div className="mb-6 bg-white rounded-xl border border-gray-200 shadow-sm p-3">
+        <div className="mb-6 bg-white rounded-xl border border-gray-200 shadow p-3">
           <div className="text-lg font-bold text-gray-900 mb-2">Sections</div>
 
           <div className="space-y-3">
             {GROUP_ORDER.map((group) => {
               const sections = groupedSections[group] ?? [];
               return (
-                <div key={group} className="border border-gray-200 rounded-lg overflow-hidden">
-                  <div className="px-3 py-2 bg-gray-50 border-b border-gray-200 text-sm font-semibold text-gray-900">
+                <div key={group} className="border border-gray-300 rounded-lg overflow-hidden">
+                  <div className="px-3 py-2 bg-gray-50 border-b border-gray-300 text-sm font-semibold text-gray-900">
                     {group}
                   </div>
 
