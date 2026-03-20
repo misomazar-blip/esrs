@@ -2538,11 +2538,11 @@ export default function VsmeSectionClient() {
       <li
         key={questionId}
         className={[
-          isCompact ? (compactShellClassName ?? 'h-full flex flex-col p-2 transition-colors') : (noLeftAccent ? (normalizedSectionCode === 'B1' ? 'rounded-lg border border-gray-200 bg-white px-3 pt-3 pb-2' : 'rounded-lg border border-gray-200 p-4 transition-colors') : 'rounded-lg border border-gray-200 border-l-4 p-4 transition-colors'),
+          isCompact ? (compactShellClassName ?? 'h-full flex flex-col p-2 transition-colors') : (noLeftAccent ? (normalizedSectionCode === 'B1' ? 'rounded-lg border border-gray-200 bg-gray-50 px-3 pt-3 pb-2' : 'rounded-lg border border-gray-200 p-4 transition-colors') : 'rounded-lg border border-gray-200 border-l-4 p-4 transition-colors'),
           'shadow-[0_1px_2px_rgba(0,0,0,0.04)]',
           isCompact
             ? (isNa ? 'text-slate-500' : 'text-gray-900')
-            : (noLeftAccent ? (isNa ? 'bg-slate-50 text-slate-500' : 'bg-white text-gray-900') : (isNa ? 'border-l-slate-300 bg-slate-50 text-slate-500' : 'border-l-blue-500 bg-white text-gray-900')),
+            : (noLeftAccent ? (isNa ? 'bg-slate-50 text-slate-500' : 'bg-gray-50 text-gray-900') : (isNa ? 'border-l-slate-300 bg-slate-50 text-slate-500' : 'border-l-blue-500 bg-gray-50 text-gray-900')),
         ].join(' ')}
       >
         {customHeader}
