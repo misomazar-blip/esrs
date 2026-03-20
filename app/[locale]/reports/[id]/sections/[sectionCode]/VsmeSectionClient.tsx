@@ -2538,7 +2538,8 @@ export default function VsmeSectionClient() {
       <li
         key={questionId}
         className={[
-          isCompact ? (compactShellClassName ?? 'h-full flex flex-col p-2 transition-colors') : (noLeftAccent ? (normalizedSectionCode === 'B1' ? 'rounded-lg border border-gray-200 bg-white px-3 pt-3 pb-2' : 'rounded-lg shadow border border-gray-200 p-4 transition-colors') : 'rounded-lg shadow border border-gray-200 border-l-4 p-4 transition-colors'),
+          isCompact ? (compactShellClassName ?? 'h-full flex flex-col p-2 transition-colors') : (noLeftAccent ? (normalizedSectionCode === 'B1' ? 'rounded-lg border border-gray-200 bg-white px-3 pt-3 pb-2' : 'rounded-lg border border-gray-200 p-4 transition-colors') : 'rounded-lg border border-gray-200 border-l-4 p-4 transition-colors'),
+          'shadow-[0_1px_0_rgba(0,0,0,0.04)]',
           isCompact
             ? (isNa ? 'text-slate-500' : 'text-gray-900')
             : (noLeftAccent ? (isNa ? 'bg-slate-50 text-slate-500' : 'bg-white text-gray-900') : (isNa ? 'border-l-slate-300 bg-slate-50 text-slate-500' : 'border-l-blue-500 bg-white text-gray-900')),
@@ -2556,7 +2557,7 @@ export default function VsmeSectionClient() {
                       <span className={numberTextClass}>{idx + 1}/{total}</span>
                     )}
                     {!hideQuestionTitle && (
-                      <span className={[questionTextClass, isNa ? 'text-slate-600' : 'text-gray-900'].join(' ')}>
+                      <span className={[questionTextClass, isNa ? 'text-slate-600' : 'text-gray-800'].join(' ')}>
                         {renderedQuestionText}
                       </span>
                     )}
@@ -2564,7 +2565,7 @@ export default function VsmeSectionClient() {
                 </div>
                 <div className="mb-2.5 pb-0.5 border-b border-slate-100">
                   <label className="flex items-center gap-1.5 px-2 py-0.5 shrink-0 select-none cursor-pointer bg-slate-50 rounded-full">
-                    <span className="text-[10px] font-normal text-gray-400">Not applicable</span>
+                    <span className="text-[10px] font-normal text-gray-700">Not applicable</span>
                     <div className="relative">
                       <input
                         type="checkbox"
@@ -2572,7 +2573,7 @@ export default function VsmeSectionClient() {
                         onChange={(e) => void toggleNA(questionId, e.target.checked)}
                         className="sr-only peer"
                       />
-                      <div className="w-8 h-4 bg-gray-300 peer-checked:bg-gray-400 rounded-full transition-colors" />
+                      <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
                       <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
                     </div>
                   </label>
@@ -2585,13 +2586,13 @@ export default function VsmeSectionClient() {
                     <span className={numberTextClass}>{idx + 1}/{total}</span>
                   )}
                   {!hideQuestionTitle && (
-                    <span className={[questionTextClass, isNa ? 'text-slate-600' : 'text-gray-900'].join(' ')}>
+                    <span className={[questionTextClass, isNa ? 'text-slate-600' : 'text-gray-800'].join(' ')}>
                       {renderedQuestionText}
                     </span>
                   )}
                 </div>
                 <label className="flex items-center gap-3 px-3 py-1 shrink-0 select-none cursor-pointer bg-slate-50 rounded-full">
-                  <span className="text-xs text-slate-600">Not applicable</span>
+                  <span className="text-xs text-gray-700">Not applicable</span>
                   <div className="relative">
                     <input
                       type="checkbox"
@@ -2599,7 +2600,7 @@ export default function VsmeSectionClient() {
                       onChange={(e) => void toggleNA(questionId, e.target.checked)}
                       className="sr-only peer"
                     />
-                    <div className="w-10 h-5 bg-gray-300 peer-checked:bg-gray-400 rounded-full transition-colors" />
+                    <div className="w-10 h-5 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
                     <div className="absolute left-0.5 top-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform peer-checked:translate-x-5" />
                   </div>
                 </label>
@@ -2611,7 +2612,7 @@ export default function VsmeSectionClient() {
           ) : null}
 
           {isNa ? (
-            <div className={`${isB1CompanySizeCard ? 'col-span-2 mt-1' : 'mt-2'} text-xs text-slate-500`}>Marked as Not applicable (answer preserved)</div>
+            <div className={`${isB1CompanySizeCard ? 'col-span-2 mt-1' : 'mt-2'} text-xs text-gray-700 font-medium`}>Marked as Not applicable (answer preserved)</div>
           ) : (
             <div className={[isCompact ? 'mt-auto' : '', isB1CompanySizeCard ? 'col-span-2' : ''].join(' ').trim()}>
             {(t === 'text' || t === 'string') && !isEnumText && (
@@ -2877,7 +2878,7 @@ export default function VsmeSectionClient() {
                   <span className={[
                     'leading-tight',
                      'text-sm font-semibold',
-                    'text-gray-800',
+                    'text-gray-900',
                   ].join(' ')}>{group}</span>
                   <span className="text-gray-400 text-xs">{group === openGroup ? '▾' : '▸'}</span>
                 </div>
@@ -2914,7 +2915,7 @@ export default function VsmeSectionClient() {
                           >
                             <span className={[
                               'leading-tight',
-                               'text-sm font-normal text-gray-700',
+                               'text-sm font-normal text-gray-900',
                             ].join(' ')}>{section.code} — {section.title}</span>
                           </Link>
                           <div className="grid grid-cols-[64px_40px] gap-x-2 shrink-0 text-right tabular-nums">
@@ -3336,11 +3337,11 @@ export default function VsmeSectionClient() {
 
                         return (
                           <div key={block.key} className="space-y-4 rounded-lg shadow border border-gray-200 border-l-4 border-l-blue-500 bg-white p-4">
-                            {/* Card header with shared N/A toggle */
+                            {/* Card header with shared N/A toggle */}
                             <div className="px-1 pb-2 border-b border-gray-100 flex items-center justify-between gap-3">
                               <span className="text-base font-semibold text-gray-900">Energy consumption</span>
                               <label className="flex items-center gap-3 shrink-0 select-none cursor-pointer bg-slate-50 rounded-full px-3 py-1">
-                                <span className="text-xs text-slate-600">Not applicable</span>
+                                <span className="text-xs text-gray-700">Not applicable</span>
                                 <div className="relative">
                                   <input
                                     type="checkbox"
@@ -3366,22 +3367,22 @@ export default function VsmeSectionClient() {
                                     }}
                                     className="sr-only peer"
                                   />
-                                  <div className="w-10 h-5 bg-gray-300 peer-checked:bg-gray-400 rounded-full transition-colors" />
+                                  <div className="w-10 h-5 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
                                   <div className="absolute left-0.5 top-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform peer-checked:translate-x-5" />
                                 </div>
                               </label>
                             </div>
-                            <div className="text-sm font-medium text-gray-900">What was your total energy consumption during the reporting year?</div>
+                            <div className="text-sm font-medium text-gray-800">What was your total energy consumption during the reporting year?</div>
                             <div className="text-sm text-gray-500">Include all energy used by your company during the reporting year (electricity, gas, district heating, fuels used on-site, etc.). If you have multiple sites, include all of them. If exact data are not available, a reasonable estimate based on utility bills or invoices is acceptable.</div>
                             <div className="text-sm text-gray-500">If you know the detailed energy breakdown, enter it here. Otherwise, you may provide only total energy consumption below.</div>
                             {b3EnergyBreakdownNa ? (
-                              <div className="text-xs text-slate-500">Marked as Not applicable (answer preserved)</div>
+                              <div className="text-xs text-gray-700 font-medium">Marked as Not applicable (answer preserved)</div>
                             ) : null}
 
                             {!b3EnergyBreakdownNa ? (
                               <>
                                 <div className="pt-1">
-                                  <div className="text-sm font-medium text-gray-700">1. Energy consumption breakdown (MWh)</div>
+                                  <div className="text-sm font-medium text-gray-800">1. Energy consumption breakdown (MWh)</div>
                                   {isTotalOnlyMode ? (
                                     <div className="mt-2 text-xs text-slate-500">
                                       To edit detailed breakdown values, clear the total value first.
@@ -3524,7 +3525,7 @@ export default function VsmeSectionClient() {
 
                                 {totalEnergyQuestion ? (
                                   <div className="mt-6 pt-4 border-t border-gray-100">
-                                    <div className="text-sm font-medium text-gray-700">2. Total energy consumption (MWh)</div>
+                                    <div className="text-sm font-medium text-gray-800">2. Total energy consumption (MWh)</div>
                                     <div className="mt-1">
                                       {isDetailDrivenMode ? (
                                         <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-gray-900">
@@ -3614,13 +3615,13 @@ export default function VsmeSectionClient() {
                             {scope1Question ? (
                               <div className="pt-1">
                                 <div className="flex items-center justify-between gap-3">
-                                  <div className="text-sm font-medium text-gray-700">1. Scope 1 GHG emissions</div>
+                                  <div className="text-sm font-medium text-gray-800">1. Scope 1 GHG emissions</div>
                                   {(() => {
                                     const questionId = String(scope1Question?.question_id ?? '').trim();
                                     const isNa = questionId ? answersById[questionId]?.na === true : false;
                                     return questionId ? (
                                       <label className="flex items-center gap-3 shrink-0 select-none cursor-pointer bg-slate-50 rounded-full px-3 py-1">
-                                        <span className="text-xs text-slate-600">Not applicable</span>
+                                        <span className="text-xs text-gray-700">Not applicable</span>
                                         <div className="relative">
                                           <input
                                             type="checkbox"
@@ -3628,7 +3629,7 @@ export default function VsmeSectionClient() {
                                             onChange={(e) => void toggleNA(questionId, e.target.checked)}
                                             className="sr-only peer"
                                           />
-                                          <div className="w-10 h-5 bg-gray-300 peer-checked:bg-gray-400 rounded-full transition-colors" />
+                                          <div className="w-10 h-5 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
                                           <div className="absolute left-0.5 top-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform peer-checked:translate-x-5" />
                                         </div>
                                       </label>
@@ -3643,7 +3644,7 @@ export default function VsmeSectionClient() {
 
                             {scope2Questions.length > 0 ? (
                               <div className="mt-6 pt-4 border-t border-gray-100">
-                                <div className="text-sm font-medium text-gray-700">2. Scope 2 GHG emissions</div>
+                                <div className="text-sm font-medium text-gray-800">2. Scope 2 GHG emissions</div>
                                 <ul className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-2 items-stretch">
                                   {scope2Questions.map((q: any, idx: number) => {
                                     const questionId = String((q as any)?.question_id ?? '').trim();
@@ -3659,11 +3660,11 @@ export default function VsmeSectionClient() {
 
                             {totalItems.length > 0 ? (
                               <div className="mt-6 pt-4 border-t border-gray-100">
-                                <div className="text-sm font-medium text-gray-700">3. Total Scope 1 + Scope 2 GHG emissions</div>
+                                <div className="text-sm font-medium text-gray-800">3. Total Scope 1 + Scope 2 GHG emissions</div>
                                 <ul className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-2 items-stretch">
                                   {totalItems.map((item, idx) => (
                                     <li key={`${block.key}-${idx}`} className="h-full rounded-md border border-gray-200 bg-gray-50 p-3 text-gray-900">
-                                      <div className="text-sm font-medium text-gray-700">{formatB3ComputedLabel(item.title)}</div>
+                                      <div className="text-sm font-medium text-gray-800">{formatB3ComputedLabel(item.title)}</div>
                                       <div className="mt-2 flex items-center gap-2">
                                         <div className="flex-1 text-base font-semibold text-gray-900">
                                           {item.value !== null ? item.value : '—'}
@@ -3687,17 +3688,17 @@ export default function VsmeSectionClient() {
 
                             {intensityBranches.length > 0 ? (
                               <div className="mt-6 pt-4 border-t border-gray-100">
-                                <div className="text-sm font-medium text-gray-700">4. GHG emissions intensity</div>
+                                <div className="text-sm font-medium text-gray-800">4. GHG emissions intensity</div>
                                 <ul className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-2 items-stretch">
                                   {intensityBranches.map((item, idx) => {
                                     const isNa = item.questionId ? answersById[item.questionId]?.na === true : false;
                                     return (
                                       <li key={`${block.key}-intensity-${idx}`} className="h-full rounded-md border border-gray-200 bg-gray-50 p-3">
                                         <div className="flex items-center justify-between gap-3 pb-2 border-b border-gray-100">
-                                          <div className="text-sm font-medium text-gray-700">{item.title}</div>
+                                          <div className="text-sm font-medium text-gray-800">{item.title}</div>
                                           {item.questionId ? (
                                             <label className="flex items-center gap-3 shrink-0 select-none cursor-pointer bg-white rounded-full px-3 py-1">
-                                              <span className="text-xs text-slate-600">Not applicable</span>
+                                              <span className="text-xs text-gray-700">Not applicable</span>
                                               <div className="relative">
                                                 <input
                                                   type="checkbox"
@@ -3705,14 +3706,14 @@ export default function VsmeSectionClient() {
                                                   onChange={(e) => void toggleNA(item.questionId, e.target.checked)}
                                                   className="sr-only peer"
                                                 />
-                                                <div className="w-10 h-5 bg-gray-300 peer-checked:bg-gray-400 rounded-full transition-colors" />
+                                                <div className="w-10 h-5 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
                                                 <div className="absolute left-0.5 top-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform peer-checked:translate-x-5" />
                                               </div>
                                             </label>
                                           ) : null}
                                         </div>
                                         {isNa ? (
-                                          <div className="mt-2 text-xs text-slate-500 leading-relaxed">Marked as Not applicable (answer preserved)</div>
+                                          <div className="mt-2 text-xs text-gray-700 font-medium leading-relaxed">Marked as Not applicable (answer preserved)</div>
                                         ) : (
                                           <>
                                             <div className="mt-2 flex items-end gap-2">
