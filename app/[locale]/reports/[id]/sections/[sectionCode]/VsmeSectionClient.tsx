@@ -2485,10 +2485,10 @@ export default function VsmeSectionClient() {
     const compactShellClassName = options?.compactShellClassName ?? null;
     const noLeftAccent = options?.noLeftAccent === true;
     const isB1CompanySizeCard = normalizedSectionCode === 'B1' && noLeftAccent && !isCompact;
-    const inputBlockSpacingClass = isB1CompanySizeCard ? 'col-span-2 mt-1.5' : 'mt-1.5';
+    const inputBlockSpacingClass = 'mt-1.5';
     const questionTextClass = isCompact ? 'text-sm font-semibold' : (isB1CompanySizeCard ? 'text-sm font-medium' : 'text-base font-semibold');
     const numberTextClass = isB1CompanySizeCard ? 'mr-2 min-w-[3rem] shrink-0 text-[11px] font-medium leading-none text-gray-500' : 'mr-2 min-w-[3rem] shrink-0 text-xs font-medium leading-none text-gray-500';
-    const guidanceTextClass = isB1CompanySizeCard ? 'block w-full pr-2 text-xs leading-5 text-gray-500' : 'text-sm';
+    const guidanceTextClass = isB1CompanySizeCard ? 'block w-full text-xs leading-5 text-gray-500' : 'text-sm';
     const textInputClass = isB1CompanySizeCard ? 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400' : 'w-full px-3 py-2 border border-gray-300 rounded placeholder:text-slate-400 placeholder:italic';
     const selectInputClass = isB1CompanySizeCard ? 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded bg-white' : 'w-full px-3 py-2 border border-gray-300 rounded bg-white';
     const numberInputClass = isB1CompanySizeCard ? 'h-8 flex-1 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400' : 'flex-1 w-full px-3 py-2 border border-gray-300 rounded placeholder:text-slate-400 placeholder:italic';
@@ -2538,60 +2538,28 @@ export default function VsmeSectionClient() {
       <li
         key={questionId}
         className={[
-          isCompact ? (compactShellClassName ?? 'h-full flex flex-col p-2 transition-colors') : (noLeftAccent ? (normalizedSectionCode === 'B1' ? 'rounded-lg border border-gray-200 bg-gray-50 px-3 pt-3 pb-2' : 'rounded-lg border border-gray-200 p-4 transition-colors') : 'rounded-lg border border-gray-200 border-l-4 p-4 transition-colors'),
+          isCompact ? (compactShellClassName ?? 'h-full flex flex-col p-2 transition-colors') : (noLeftAccent ? (normalizedSectionCode === 'B1' ? 'rounded-lg border border-gray-200 bg-white px-3 pt-3 pb-2' : 'rounded-lg border border-gray-200 p-4 transition-colors') : 'rounded-lg border border-gray-200 border-l-4 p-4 transition-colors'),
           'shadow-[0_1px_2px_rgba(0,0,0,0.04)]',
           isCompact
             ? (isNa ? 'text-slate-500' : 'text-gray-900')
-            : (noLeftAccent ? (isNa ? 'bg-slate-50 text-slate-500' : 'bg-gray-50 text-gray-900') : (isNa ? 'border-l-slate-300 bg-slate-50 text-slate-500' : 'border-l-blue-500 bg-gray-50 text-gray-900')),
+            : (noLeftAccent ? (isNa ? 'bg-slate-50 text-slate-500' : 'bg-white text-gray-900') : (isNa ? 'border-l-slate-300 bg-slate-50 text-slate-500' : 'border-l-blue-500 bg-white text-gray-900')),
         ].join(' ')}
       >
         {customHeader}
 
-        <div className={isB1CompanySizeCard ? 'grid grid-cols-[1fr_auto] gap-x-3' : ''}>
+        <div className={isCompact ? '' : 'space-y-1.5'}>
           {!hideTopRow ? (
-            isB1CompanySizeCard ? (
-              <>
-                <div className="min-w-0 mb-2 pb-2 border-b border-gray-100">
-                  <div className="flex items-baseline min-w-0">
-                    {!isCompact && (
-                      <span className={numberTextClass}>{idx + 1}/{total}</span>
-                    )}
-                    {!hideQuestionTitle && (
-                      <span className={[questionTextClass, isNa ? 'text-slate-600' : 'text-gray-800'].join(' ')}>
-                        {renderedQuestionText}
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <div className="mb-2 pb-2 border-b border-gray-100">
-                  <label className="flex items-center gap-1.5 px-2 py-0.5 shrink-0 select-none cursor-pointer bg-slate-50 rounded-full">
-                    <span className="text-[10px] font-normal text-gray-700">Not applicable</span>
-                    <div className="relative">
-                      <input
-                        type="checkbox"
-                        checked={isNa}
-                        onChange={(e) => void toggleNA(questionId, e.target.checked)}
-                        className="sr-only peer"
-                      />
-                      <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
-                      <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
-                    </div>
-                  </label>
-                </div>
-              </>
-            ) : (
-              <div className={isCompact ? 'flex items-center justify-between gap-4' : 'flex items-start justify-between gap-2 pb-2 mb-2 border-b border-gray-100'}>
+            isCompact ? (
+              <div className="flex items-center justify-between gap-4">
                 <div className="flex items-baseline flex-1 min-w-0">
-                  {!isCompact && (
-                    <span className={numberTextClass}>{idx + 1}/{total}</span>
-                  )}
+                  <span className={numberTextClass}>{idx + 1}/{total}</span>
                   {!hideQuestionTitle && (
                     <span className={[questionTextClass, isNa ? 'text-slate-600' : 'text-gray-800'].join(' ')}>
                       {renderedQuestionText}
                     </span>
                   )}
                 </div>
-                <label className="flex items-center gap-3 px-3 py-1 shrink-0 select-none cursor-pointer bg-slate-50 rounded-full">
+                <label className="inline-flex items-center gap-3 px-3 py-1 shrink-0 whitespace-nowrap select-none cursor-pointer bg-slate-50 rounded-full">
                   <span className="text-xs text-gray-700">Not applicable</span>
                   <div className="relative">
                     <input
@@ -2605,16 +2573,57 @@ export default function VsmeSectionClient() {
                   </div>
                 </label>
               </div>
+            ) : (
+              <div className={isB1CompanySizeCard ? 'grid grid-cols-[50px_minmax(0,1fr)_140px] gap-x-2 items-start' : 'grid grid-cols-[56px_minmax(0,1fr)_140px] gap-x-3 items-start'}>
+                <div className="col-start-1 row-start-1 pt-0.5">
+                  <span className={numberTextClass}>{idx + 1}/{total}</span>
+                </div>
+                <div className="col-start-2 row-start-1 min-w-0">
+                  {!hideQuestionTitle && (
+                    <span className={[questionTextClass, isNa ? 'text-slate-600' : 'text-gray-800'].join(' ')}>
+                      {renderedQuestionText}
+                    </span>
+                  )}
+                </div>
+                <div className={isB1CompanySizeCard ? 'col-start-3 row-start-1 flex items-center justify-end -translate-y-px' : 'col-start-3 row-start-1 flex items-center justify-end'}>
+                  <label className={[
+                    isB1CompanySizeCard
+                      ? 'inline-flex items-center gap-1.5 px-2 py-0.5'
+                      : 'inline-flex items-center gap-3 px-3 py-1',
+                    'shrink-0 whitespace-nowrap select-none cursor-pointer bg-slate-50 rounded-full',
+                  ].join(' ')}>
+                    <span className={isB1CompanySizeCard ? 'text-[10px] font-normal text-gray-700' : 'text-xs text-gray-700'}>Not applicable</span>
+                    <div className="relative">
+                      <input
+                        type="checkbox"
+                        checked={isNa}
+                        onChange={(e) => void toggleNA(questionId, e.target.checked)}
+                        className="sr-only peer"
+                      />
+                      <div className={isB1CompanySizeCard ? 'w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors' : 'w-10 h-5 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors'} />
+                      <div className={isB1CompanySizeCard ? 'absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4' : 'absolute left-0.5 top-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform peer-checked:translate-x-5'} />
+                    </div>
+                  </label>
+                </div>
+              </div>
             )
           ) : null}
-          {guidanceText && !hideGuidanceText ? (
-            <div className={[`${isB1CompanySizeCard ? 'col-start-1 mt-0' : 'mt-2 leading-relaxed max-w-[80%]'} ${guidanceTextClass}`, isB1CompanySizeCard ? (isNa ? 'text-slate-500' : '') : (isNa ? 'text-slate-500' : 'text-gray-600')].join(' ')}>{guidanceText}</div>
-          ) : null}
+          <div className={[
+            'w-full',
+            !isCompact && !hideTopRow ? 'border-t border-gray-100 pt-2' : '',
+            !isCompact ? (isB1CompanySizeCard ? 'pl-[52px]' : 'pl-[59px]') : '',
+          ].join(' ').trim()}>
+            {guidanceText && !hideGuidanceText ? (
+              <div className={[
+                `${isCompact ? 'mt-2 leading-relaxed' : `${isB1CompanySizeCard ? 'mt-1' : 'mt-2 leading-relaxed'}`} ${guidanceTextClass}`,
+                isB1CompanySizeCard ? (isNa ? 'text-slate-500' : '') : (isNa ? 'text-slate-500' : 'text-gray-600'),
+              ].join(' ')}>{guidanceText}</div>
+            ) : null}
 
-          {isNa ? (
-            <div className={`${isB1CompanySizeCard ? 'col-span-2 mt-1' : 'mt-2'} text-xs text-gray-700 font-medium`}>Marked as Not applicable (answer preserved)</div>
-          ) : (
-            <div className={[isCompact ? 'mt-auto' : '', isB1CompanySizeCard ? 'col-span-2' : ''].join(' ').trim()}>
+            {isNa ? (
+              <div className={`${isCompact ? 'mt-2' : `${isB1CompanySizeCard ? 'mt-1' : 'mt-2'}`} text-xs text-gray-700 font-medium`}>Marked as Not applicable (answer preserved)</div>
+            ) : (
+              <div className={isCompact ? 'mt-auto' : ''}>
             {(t === 'text' || t === 'string') && !isEnumText && (
               <div className={inputBlockSpacingClass}>
                 <input
@@ -2763,8 +2772,9 @@ export default function VsmeSectionClient() {
               {!isSaving && saveError ? <span className="text-red-600">Not saved</span> : null}
               {!isSaving && !saveError && recentlySaved ? <span className="text-emerald-600">Saved</span> : null}
             </div>
-            </div>
-          )}
+              </div>
+            )}
+          </div>
         </div>
       </li>
     );
