@@ -2539,7 +2539,7 @@ export default function VsmeSectionClient() {
         key={questionId}
         className={[
           isCompact ? (compactShellClassName ?? 'h-full flex flex-col p-2 transition-colors') : (noLeftAccent ? (normalizedSectionCode === 'B1' ? 'rounded-lg border border-gray-200 bg-white px-3 pt-3 pb-2' : 'rounded-lg border border-gray-200 p-4 transition-colors') : 'rounded-lg border border-gray-200 border-l-4 p-4 transition-colors'),
-          'shadow-[0_1px_0_rgba(0,0,0,0.04)]',
+          'shadow-[0_1px_2px_rgba(0,0,0,0.04)]',
           isCompact
             ? (isNa ? 'text-slate-500' : 'text-gray-900')
             : (noLeftAccent ? (isNa ? 'bg-slate-50 text-slate-500' : 'bg-white text-gray-900') : (isNa ? 'border-l-slate-300 bg-slate-50 text-slate-500' : 'border-l-blue-500 bg-white text-gray-900')),
@@ -2551,7 +2551,7 @@ export default function VsmeSectionClient() {
           {!hideTopRow ? (
             isB1CompanySizeCard ? (
               <>
-                <div className="min-w-0 mb-2.5 pb-0.5 border-b border-slate-100">
+                <div className="min-w-0 mb-2 pb-2 border-b border-gray-100">
                   <div className="flex items-baseline min-w-0">
                     {!isCompact && (
                       <span className={numberTextClass}>{idx + 1}/{total}</span>
@@ -2563,7 +2563,7 @@ export default function VsmeSectionClient() {
                     )}
                   </div>
                 </div>
-                <div className="mb-2.5 pb-0.5 border-b border-slate-100">
+                <div className="mb-2 pb-2 border-b border-gray-100">
                   <label className="flex items-center gap-1.5 px-2 py-0.5 shrink-0 select-none cursor-pointer bg-slate-50 rounded-full">
                     <span className="text-[10px] font-normal text-gray-700">Not applicable</span>
                     <div className="relative">
@@ -2580,7 +2580,7 @@ export default function VsmeSectionClient() {
                 </div>
               </>
             ) : (
-              <div className={isCompact ? 'flex items-center justify-between gap-4' : 'flex items-start justify-between gap-2 pb-2 border-b border-slate-100'}>
+              <div className={isCompact ? 'flex items-center justify-between gap-4' : 'flex items-start justify-between gap-2 pb-2 mb-2 border-b border-gray-100'}>
                 <div className="flex items-baseline flex-1 min-w-0">
                   {!isCompact && (
                     <span className={numberTextClass}>{idx + 1}/{total}</span>
