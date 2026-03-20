@@ -1,5 +1,3 @@
-PATCH — docs/12_multi_member_datapoint_pattern.md
-
 # MULTI-MEMBER DATAPOINT PATTERN
 
 ## Purpose
@@ -22,7 +20,7 @@ This pattern appears in multiple ESG areas:
 - water
 - revenue segmentation
 
-The system implements this using **member datapoints + fact datapoints**.
+The system implements this using **member datapoints + aggregate datapoints**.
 
 This document defines the architecture pattern used across the platform.
 
@@ -33,11 +31,11 @@ This document defines the architecture pattern used across the platform.
 A breakdown consists of:
 
 1) member datapoints  
-2) fact datapoint
+2) aggregate datapoint
 
-Members represent **dimension values**.
+Member datapoints represent **specific qualified facts**.
 
-Fact represents the **aggregated numeric value**.
+Aggregate datapoint represents the **combined value**.
 
 Example:
 
@@ -48,7 +46,7 @@ Member datapoints:
 EnergyConsumptionFromElectricity_RenewableEnergyMember  
 EnergyConsumptionFromElectricity_NonRenewableEnergyMember
 
-Fact datapoint:
+Aggregate datapoint:
 
 EnergyConsumptionFromElectricity
 
@@ -58,9 +56,9 @@ EnergyConsumptionFromElectricity
 
 Two datapoint categories exist.
 
-## 2.1 Fact datapoint
+## 2.1 Aggregate datapoint
 
-Represents a numeric ESG metric.
+Represents the total metric for a category.
 
 Example:
 
@@ -76,19 +74,20 @@ MWh
 
 Answer type:
 
-number
+numeric
 
-Fact datapoints are:
+Aggregate datapoints:
 
-- exported
-- counted in metrics
-- used in totals
+- represent totals
+- are exported
+- may be computed from members
+- may also be entered directly depending on reporting mode
 
 ---
 
 ## 2.2 Member datapoint
 
-Represents a **dimension member**.
+Represents a **qualified numeric fact**.
 
 Example:
 
@@ -97,20 +96,24 @@ EnergyConsumptionFromElectricity_NonRenewableEnergyMember
 
 Stored as:
 
-value_text
+value_numeric
 
-Answer type:
+Unit example:
 
-text
+MWh
 
-Reason:
+Important clarification:
 
-Members represent **XBRL dimensional context**, not numeric facts.
+Despite the name "Member", these datapoints are **numeric facts**, not text dimension labels.
 
-Members:
+They correspond to specific values in the VSME taxonomy.
 
-- are not exported as standalone metrics
-- exist to represent breakdown structure
+Member datapoints:
+
+- contain numeric values
+- contribute to aggregates
+- are stored as standard answers
+- follow the same persistence rules as other datapoints
 
 ---
 
@@ -141,7 +144,7 @@ Member datapoints:
 EnergyConsumptionFromElectricity_RenewableEnergyMember  
 EnergyConsumptionFromElectricity_NonRenewableEnergyMember
 
-Fact datapoint:
+Aggregate datapoint:
 
 EnergyConsumptionFromElectricity
 
@@ -154,7 +157,7 @@ Member datapoints:
 EnergyConsumptionFromSelfGeneratedElectricity_RenewableEnergyMember  
 EnergyConsumptionFromSelfGeneratedElectricity_NonRenewableEnergyMember
 
-Fact datapoint:
+Aggregate datapoint:
 
 EnergyConsumptionFromSelfGeneratedElectricity
 
@@ -167,13 +170,13 @@ Member datapoints:
 EnergyConsumptionFromFuels_RenewableEnergyMember  
 EnergyConsumptionFromFuels_NonRenewableEnergyMember
 
-Fact datapoint:
+Aggregate datapoint:
 
 EnergyConsumptionFromFuels
 
 ---
 
-Grand total:
+Grand total datapoint:
 
 TotalEnergyConsumption
 
@@ -198,19 +201,19 @@ Example UI state model:
 
 {
   electricity: {
-    renewable: string,
-    nonRenewable: string,
-    total: string
+    renewable: number | null,
+    nonRenewable: number | null,
+    total: number | null
   },
-  self_generated: {
-    renewable: string,
-    nonRenewable: string,
-    total: string
+  selfGenerated: {
+    renewable: number | null,
+    nonRenewable: number | null,
+    total: number | null
   },
   fuels: {
-    renewable: string,
-    nonRenewable: string,
-    total: string
+    renewable: number | null,
+    nonRenewable: number | null,
+    total: number | null
   }
 }
 
@@ -218,15 +221,33 @@ Example UI state model:
 
 # 5. Calculation rules
 
-Row subtotal logic:
+Two interaction modes exist.
 
-Detail mode:
+### Detail mode
+
+Members drive totals.
 
 renewable + nonRenewable → subtotal
 
-Row total mode:
+Subtotal contributes to grand total.
 
-total → subtotal
+---
+
+### Total entry mode
+
+User may enter total directly.
+
+Member values may remain empty.
+
+This allows simplified reporting when detailed data is unavailable.
+
+---
+
+# 6. Aggregate calculation
+
+Row subtotal logic:
+
+subtotal = renewable + nonRenewable
 
 Grand total logic:
 
@@ -234,9 +255,13 @@ sum of all row subtotals
 
 Rows with NULL subtotal are ignored.
 
+If totals are entered directly, member sums are not enforced.
+
+The system prioritizes **user-entered values**.
+
 ---
 
-# 6. Persistence strategy
+# 7. Persistence strategy
 
 Persistence occurs per datapoint.
 
@@ -252,11 +277,13 @@ If value == ''
 If value != ''  
 → saveAnswer()
 
+All datapoints follow the same answer contract.
+
 ---
 
-# 7. Clear semantics
+# 8. Clear semantics
 
-Empty string represents **clear datapoint**.
+Empty string represents clear datapoint.
 
 Implementation:
 
@@ -268,7 +295,7 @@ This ensures deterministic DB state.
 
 ---
 
-# 8. Zero handling
+# 9. Zero handling
 
 Zero is a valid value.
 
@@ -284,7 +311,7 @@ Zero values must always be persisted.
 
 ---
 
-# 9. Deterministic DB states
+# 10. Deterministic DB states
 
 Valid states:
 
@@ -306,17 +333,19 @@ renewable = 0
 nonRenewable = 0  
 subtotal = 0
 
-Invalid state (must never occur):
+The system allows partial entry.
+
+Example:
 
 renewable = null  
 nonRenewable = 4  
-subtotal = 4
+subtotal = null
 
-The system prevents this via explicit clear logic.
+The UI handles subtotal calculation dynamically.
 
 ---
 
-# 10. Debounced persistence
+# 11. Debounced persistence
 
 Detail inputs use debounce persistence.
 
@@ -332,9 +361,9 @@ Reasons:
 
 ---
 
-# 11. Technical datapoints
+# 12. Technical datapoints
 
-Some datapoints represent structural XBRL elements:
+Some datapoints represent structural XBRL elements.
 
 Examples:
 
@@ -349,7 +378,7 @@ These may appear in RPC datasets but:
 
 ---
 
-# 12. Reusability
+# 13. Reusability
 
 This pattern is reusable for:
 
@@ -365,8 +394,8 @@ Future table-style questionnaire inputs should follow this pattern.
 
 # Final principle
 
-Breakdown structure is represented by **member datapoints**.
+Breakdown structure is represented by **qualified datapoints**.
 
-Numeric reporting values are represented by **fact datapoints**.
+Aggregate datapoints represent totals.
 
 The UI may present them as tables, but the database model remains **flat, deterministic, and datapoint-driven**.

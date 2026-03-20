@@ -6,6 +6,7 @@ export interface VsmeQuestion {
   code?: string;
   answer_type?: string;
   section_code?: string;
+  datapoint_kind?: string | null;
   value_numeric?: number | null;
   value_text?: string | null;
   value_date?: string | null;

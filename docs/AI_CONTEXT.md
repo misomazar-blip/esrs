@@ -1,6 +1,6 @@
 # AI CONTEXT — VSME Reporting SaaS
 
-You are helping build a guided ESG reporting tool for SMEs based on **EFRAG VSME**.
+You are helping build a guided ESG reporting tool for SMEs based on EFRAG VSME.
 
 Before proposing any solution, read and respect these docs (source of truth):
 
@@ -25,9 +25,9 @@ These documents define the authoritative system behaviour.
 
 # Core System Principles
 
-The platform is a **guided ESG reporting tool for SMEs** based on EFRAG VSME.
+The platform is a guided ESG reporting tool for SMEs based on EFRAG VSME.
 
-It is **not a compliance enforcement system**.
+It is not a compliance enforcement system.
 
 Design principles:
 
@@ -75,11 +75,11 @@ The following rules must never be violated.
 
 # Database Rules
 
-- DB schema is considered **stable**.
+- DB schema is considered stable.
 - No destructive schema changes unless explicitly requested.
 - Additive schema changes must be explicitly requested.
-- disclosure_question is shared **catalog metadata**.
-- disclosure_answer stores the **report snapshot**.
+- disclosure_question is shared catalog metadata.
+- disclosure_answer stores the report snapshot.
 
 Core tables must never be reinterpreted.
 
@@ -123,7 +123,47 @@ DB / RPC are the source of truth for:
 
 UI must never recompute these rules.
 
-UI is a **projection layer**, not a logic layer.
+UI is a projection layer, not a logic layer.
+
+---
+
+# RPC Dataset Separation (IMPORTANT)
+
+Two RPC datasets exist and must not be confused.
+
+Render dataset:
+
+get_vsme_questions_for_report_v2
+
+Used for:
+
+- loading questions
+- rendering questionnaire UI
+- delivering question metadata
+
+Completion dataset:
+
+get_vsme_ctas_for_report_v2
+
+Used for:
+
+- section completion metrics
+- report progress
+- readiness state
+
+These datasets may differ intentionally.
+
+Examples:
+
+- technical datapoints may appear in render dataset
+- optional datapoints may be excluded from completion
+- temporary exclusions may exist
+
+UI must always use CTA RPC for progress calculations.
+
+Legacy note:
+
+get_vsme_ctas_for_report remains only for backward compatibility and must not be used by new UI consumers.
 
 ---
 
@@ -136,9 +176,12 @@ Never silently change return shapes.
 Preferred RPC functions:
 
 - get_vsme_questions_for_report_v2
-- get_vsme_ctas_for_report
+- get_vsme_ctas_for_report_v2
 
-Legacy RPCs may remain temporarily for compatibility.
+Legacy RPCs may remain temporarily for compatibility:
+
+- get_vsme_questions_for_report
+- get_vsme_ctas_for_report
 
 Never remove legacy RPC without explicit migration.
 
@@ -156,7 +199,7 @@ disclosure_question contains:
 - scope metadata
 - vsme_datapoint_id
 
-These fields are **catalog metadata**.
+These fields are catalog metadata.
 
 They are:
 
@@ -170,7 +213,7 @@ UI must never attempt to modify them.
 
 ## Answer storage
 
-disclosure_answer represents the **report snapshot**.
+disclosure_answer represents the report snapshot.
 
 Answer values must be stored in the correct typed column.
 
@@ -201,7 +244,7 @@ Example metadata:
 
 # JSON Merge Rule (CRITICAL)
 
-value_jsonb must always be **merged**, never overwritten.
+value_jsonb must always be merged, never overwritten.
 
 Correct pattern:
 
@@ -229,24 +272,27 @@ value_jsonb.na = true
 
 Rules:
 
-- N/A counts as answered for progress
+- N/A counts as completed for progress
 - toggling N/A must preserve metadata
 - N/A toggle must not overwrite other metadata keys
 
 Important clarification:
 
-There are two valid N/A-producing flows:
+Two valid N/A-producing flows exist.
 
-1. Manual user-driven N/A  
-   - may preserve existing typed values
+Manual N/A:
 
-2. System-driven conditional child deactivation  
-   - clears typed values
-   - then sets value_jsonb.na = true
+User explicitly marks question as N/A.
 
-Both are valid under the contract.
+Conditional child deactivation:
 
-N/A is part of the **answer state model**, not scope control.
+System clears typed values and sets value_jsonb.na = true.
+
+Both states are valid.
+
+N/A is part of the answer state model.
+
+It must never be used to control reporting scope.
 
 ---
 
@@ -297,11 +343,11 @@ User answers always take precedence.
 
 # Report Snapshot Principle (CRITICAL)
 
-Reports represent immutable **snapshots of answers**.
+Reports represent immutable snapshots of answers.
 
 Changing company profile data must not modify existing report answers.
 
-Prefill only assists with **initial answer creation**.
+Prefill only assists with initial answer creation.
 
 Historical report data must remain stable.
 
@@ -321,7 +367,7 @@ coalesce(
   disclosure_question.unit
 )
 
-UI must always display the **RPC-returned unit**.
+UI must always display the RPC-returned unit.
 
 Never infer units from:
 
@@ -333,7 +379,59 @@ Currency clarification:
 
 - vsme_datapoint.unit remains the canonical unit contract
 - template_currency defines reporting currency context for display
-- template_currency does NOT override vsme_datapoint.unit
+- template_currency does not override vsme_datapoint.unit
+
+---
+
+# Multi-Member Datapoint Pattern
+
+Some ESG metrics require dimensional breakdowns.
+
+Example:
+
+Energy consumption split into:
+
+- renewable
+- non-renewable
+- total
+
+These are implemented using:
+
+member datapoints + aggregate datapoints.
+
+Member datapoints are numeric facts.
+
+They are not text dimensions.
+
+UI may render these datapoints as tables,
+but the database model remains flat and datapoint-driven.
+
+See:
+
+docs/12_multi_member_datapoint_pattern.md
+
+---
+
+# Derived Datapoints
+
+Some datapoints depend on values from other datapoints.
+
+Example:
+
+GHG emissions intensity metrics depend on:
+
+- emissions values
+- turnover
+
+Derived datapoints may:
+
+- be recomputed in UI
+- be persisted in disclosure_answer
+- be recalculated when source values change
+
+This creates cross-section coupling.
+
+Future improvements may introduce deterministic server-side recomputation.
 
 ---
 
@@ -354,11 +452,11 @@ These tables control:
 
 Important rule:
 
-These tables **do not define scope**.
+These tables do not define scope.
 
-They **do not define progress**.
+They do not define progress.
 
-They only influence **how in-scope questions are rendered**.
+They only influence how in-scope questions are rendered.
 
 Scope always comes from RPC.
 
@@ -376,21 +474,26 @@ Returns:
 - guidance_text
 - example_answer
 
-This RPC defines the authoritative **question dataset**.
+This RPC defines the authoritative question dataset.
 
 UI must rely entirely on this dataset for rendering.
 
 ---
 
-## get_vsme_ctas_for_report
+## get_vsme_ctas_for_report_v2
 
 Returns:
 
-- section progress
-- report progress
-- readiness metrics
+- section totals
+- completed counts
+- answered_count
+- na_count
+- missing_count
+- progress_ratio
+- continue_section_code
+- suggested_section_code
 
-This RPC defines the authoritative **completion state**.
+This RPC defines the authoritative completion state.
 
 UI may optimistically update local progress state,
 but must reconcile with RPC results.
@@ -441,7 +544,7 @@ Documentation must remain consistent with:
 - unit contract
 - RLS policies
 
-Docs act as the **single architectural reference** for the system.
+Docs act as the single architectural reference for the system.
 
 ---
 

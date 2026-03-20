@@ -81,8 +81,7 @@ export default function ReportSettingsClient() {
   }>({});
 
   const [allQuestions, setAllQuestions] = useState<VsmeQuestion[]>([]);
-  const [cta, setCta] = useState<any>(null);
-  const [packs, setPacks] = useState<Array<{ code: string; name: string; description: string | null }>>([]); 
+  const [packs, setPacks] = useState<Array<{ code: string; name: string; description: string | null }>>([]);
   const [selectedMode, setSelectedMode] = useState<ReportMode>('core');
   const [selectedPacks, setSelectedPacks] = useState<string[]>([]);
   const [savingScope, setSavingScope] = useState(false);
@@ -154,11 +153,6 @@ export default function ReportSettingsClient() {
       if (rpcError) throw rpcError;
 
       setAllQuestions((data as VsmeQuestion[]) || []);
-
-      const { data: ctaData } = await supabase.rpc('get_vsme_ctas_for_report', {
-        p_report_id: reportId,
-      });
-      setCta(ctaData ?? null);
     } catch (e: any) {
       setError(e?.message ?? 'Failed to load questions');
       setAllQuestions([]);
@@ -210,68 +204,39 @@ export default function ReportSettingsClient() {
     [allQuestions],
   );
 
-  // CTA section map — authoritative source for section totals once loaded.
-  const ctaSectionMap = useMemo(() => {
-    const sections: Array<{ section_code: string; total: number; answered: number }> =
-      Array.isArray(cta?.sections) ? cta.sections : [];
-    const map: Record<string, { total: number; answered: number }> = {};
-    for (const s of sections) {
-      const code = String(s.section_code ?? '').toUpperCase();
-      if (code) map[code] = { total: Number(s.total) || 0, answered: Number(s.answered) || 0 };
-    }
-    return map;
-  }, [cta]);
-
   const reportStats = useMemo(() => {
-    // NA count sourced from allQuestions directly (value_jsonb.na) — independent of datapoint_kind.
-    const naCount = (allQuestions as any[]).filter((q: any) => q?.value_jsonb?.na === true).length;
-
-    if (Object.keys(ctaSectionMap).length > 0) {
-      // CTA is loaded — use its counted-scope totals as authoritative source.
-      const total = Object.values(ctaSectionMap).reduce((s, sec) => s + sec.total, 0);
-      const answeredCta = Object.values(ctaSectionMap).reduce((s, sec) => s + sec.answered, 0);
-      const completedCount = answeredCta + naCount;
-      const progressPct = total > 0 ? Math.round((completedCount / total) * 100) : 0;
-      return { total, naCount, completedCount, progressPct };
-    }
-
-    // Fallback while CTA is still loading.
     const total = factQuestions.length;
+    let naCount = 0;
     let completedCount = 0;
-    let fallbackNaCount = 0;
+
     for (const q of factQuestions) {
       const isNA = q?.value_jsonb?.na === true;
       const hasValue = hasAnyValue(q);
-      if (isNA) fallbackNaCount += 1;
+      if (isNA) naCount += 1;
       if (isNA || hasValue) completedCount += 1;
     }
+
     const progressPct = total > 0 ? Math.round((completedCount / total) * 100) : 0;
-    return { total, naCount: fallbackNaCount, completedCount, progressPct };
-  }, [ctaSectionMap, allQuestions, factQuestions]);
+    return { total, naCount, completedCount, progressPct };
+  }, [factQuestions]);
 
   const sectionAggregates = useMemo(() => {
     const totalBySection: Record<string, number> = {};
     const completedBySection: Record<string, number> = {};
 
-    if (Object.keys(ctaSectionMap).length > 0) {
-      for (const [sc, stats] of Object.entries(ctaSectionMap)) {
-        totalBySection[sc] = stats.total;
-        completedBySection[sc] = stats.answered;
-      }
-    } else {
-      // Fallback while CTA loads
-      for (const q of factQuestions) {
-        const sc = String(q.section_code ?? q.sectionCode ?? q.section ?? '').toUpperCase();
-        if (!sc) continue;
-        totalBySection[sc] = (totalBySection[sc] || 0) + 1;
-        if (q.value_jsonb?.na === true || hasAnyValue(q)) {
-          completedBySection[sc] = (completedBySection[sc] || 0) + 1;
-        }
+    for (const q of factQuestions) {
+      const sc = String(q.section_code ?? q.sectionCode ?? q.section ?? '').toUpperCase();
+      if (!sc) continue;
+
+      totalBySection[sc] = (totalBySection[sc] || 0) + 1;
+
+      if (q.value_jsonb?.na === true || hasAnyValue(q)) {
+        completedBySection[sc] = (completedBySection[sc] || 0) + 1;
       }
     }
 
     return { totalBySection, completedBySection };
-  }, [ctaSectionMap, factQuestions]);
+  }, [factQuestions]);
 
   const groupedSections = useMemo(() => {
     const groups: Record<

@@ -4,8 +4,8 @@ This file defines how GPT should be used in this project.
 
 Always reference:
 
-- 00_CONTEXT.md
-- 01_ARCHITECTURE.md
+- 00_project_context.md
+- 01_architecture.md
 - 02_db_schema.sql
 - 02_schema_map.md
 - 03_rpc_contracts.md
@@ -14,10 +14,10 @@ Always reference:
 - 06_debug_playbook.md
 - 08_units_contract.md
 - 09_known_limits.md
-- 10_Product_logic.md
+- 10_product_logic.md
 - 11_prefill_contract.md
 - 12_multi_member_datapoint_pattern.md
-- AI_context_md
+- AI_CONTEXT.md
 
 Non-negotiables:
 
@@ -29,24 +29,37 @@ Non-negotiables:
 - UI must never compute reporting scope independently
 - UI must never infer units
 - UI must never bypass answer contract
+- UI must never treat render dataset as authoritative completion dataset
+- Technical / structural datapoints may exist in render dataset but must not automatically be treated as standalone user-facing question cards
+- Questionnaire metadata tables shape UX only
+- Cross-section derived datapoints remain part of disclosure_answer snapshot semantics if persisted
 
-Preferred RPC for question loading:
+Preferred RPC for render/question loading:
 
 get_vsme_questions_for_report_v2
 
-Legacy RPC get_vsme_questions_for_report must not be used for new functionality.
+Preferred RPC for completion/progress:
+
+get_vsme_ctas_for_report_v2
+
+Legacy RPCs kept only for backward compatibility:
+
+- get_vsme_questions_for_report
+- get_vsme_ctas_for_report
+
+These must not be used for new functionality unless explicitly required for backward compatibility.
 
 The following conceptual separations are critical:
 
-disclosure_question → metadata definition  
-disclosure_answer → report snapshot answers  
-vsme_datapoint → canonical datapoint semantics  
+disclosure_question → metadata definition
+disclosure_answer → report snapshot answers
+vsme_datapoint → canonical datapoint semantics
 report → scope configuration
 
 Questionnaire UX metadata:
 
-question_group  
-question_group_item  
+question_group
+question_group_item
 question_interaction_rule
 
 These tables shape questionnaire UX only.
@@ -58,6 +71,8 @@ They must never define:
 - export logic
 
 Scope authority always comes from RPC.
+
+Progress / completion totals always come from completion RPC, not raw question counting.
 
 ---
 
@@ -72,6 +87,7 @@ Before proposing any solution, read and respect the following docs:
 - Project context
 - Architecture
 - DB schema
+- Schema map
 - RPC contracts
 - Answer storage contract
 - RLS policies
@@ -82,12 +98,14 @@ Critical rules:
 - Do NOT propose destructive schema changes.
 - Do NOT bypass RLS.
 - Prefer deterministic RPC solutions.
-- Always use get_vsme_questions_for_report_v2.
+- Use get_vsme_questions_for_report_v2 for render/question dataset.
+- Use get_vsme_ctas_for_report_v2 for completion/progress dataset.
 - disclosure_question defines question metadata.
 - disclosure_answer defines report answers.
 - vsme_datapoint defines canonical datapoint semantics.
 - report.vsme_taxonomy_version defines taxonomy alignment.
 - questionnaire metadata tables shape UX only.
+- render dataset and completion dataset are not identical.
 
 Never mix these responsibilities.
 
@@ -121,6 +139,7 @@ Constraints:
 - Use existing RPC contracts
 - No client-side scope logic
 - No client-side unit logic
+- No client-side progress logic that overrides CTA
 - Minimal change limited to this file
 
 Goal:
@@ -134,6 +153,19 @@ Return:
 - verification steps
 
 Scope must always come from RPC.
+
+Progress / completion totals must always come from get_vsme_ctas_for_report_v2 when that dataset is available.
+
+Important CTA v2 semantics:
+
+- total = completion denominator
+- completed = authoritative completion numerator
+- answered_count = typed answers only
+- na_count = explicit N/A rows
+- missing_count = total - completed
+- progress_ratio = completed / total
+
+Do not confuse completed with answered_count.
 
 ---
 
@@ -174,6 +206,7 @@ Example use cases:
 - question_group_item
 - question_interaction_rule
 - new supporting indexes
+- new helper metadata tables explicitly approved
 
 ---
 
@@ -198,6 +231,8 @@ Constraints:
 - deterministic scope logic
 - explicit column selection
 - respect report.vsme_taxonomy_version
+- do not silently change render dataset into completion dataset
+- do not silently remove technical rows needed for deterministic rendering support
 
 Return:
 
@@ -208,6 +243,13 @@ Return:
 
 Never silently change RPC used by frontend.
 
+Important distinction:
+
+- get_vsme_questions_for_report_v2 = render/question dataset
+- get_vsme_ctas_for_report_v2 = completion/progress dataset
+
+Legacy RPCs remain for compatibility only.
+
 ---
 
 # 5 – Question Metadata Changes
@@ -216,18 +258,19 @@ We are modifying disclosure_question metadata.
 
 Possible fields:
 
-guidance_text  
-example_answer  
-question_text  
-config_jsonb  
-section_code  
+guidance_text
+example_answer
+question_text
+config_jsonb
+section_code
 vsme_level
+parent_question_id
 
 Constraints:
 
 - must not affect disclosure_answer
-- must not affect scope
-- must not affect progress
+- must not affect scope unless explicitly intended through DB/RPC logic
+- must not directly affect progress
 - must remain read-only in UI
 - must respect enforce_vsme_question_type_match trigger
 
@@ -244,8 +287,8 @@ Never store metadata in disclosure_answer.
 
 Tables involved:
 
-question_group  
-question_group_item  
+question_group
+question_group_item
 question_interaction_rule
 
 Goal:
@@ -258,6 +301,8 @@ Examples:
 - conditional child questions
 - conditional group visibility
 - pair layout rendering
+- technical helper row handling
+- composite block composition
 
 Constraints:
 
@@ -275,6 +320,8 @@ Return:
 - minimal frontend patch if required
 
 Never treat interaction metadata as scope authority.
+
+Never use interaction metadata as the authoritative completion denominator.
 
 ---
 
@@ -304,6 +351,10 @@ Return:
 
 Never weaken RLS for convenience.
 
+Remember:
+
+shared metadata readability is not the same as tenant data visibility.
+
 ---
 
 # 8 – RPC Version Migration
@@ -312,9 +363,10 @@ Goal:
 
 Safely migrate frontend to new RPC version.
 
-Example:
+Examples:
 
-get_vsme_questions_for_report → get_vsme_questions_for_report_v2
+- get_vsme_questions_for_report → get_vsme_questions_for_report_v2
+- get_vsme_ctas_for_report → get_vsme_ctas_for_report_v2
 
 Return:
 
@@ -323,6 +375,15 @@ Return:
 - rollback approach
 
 Never delete legacy RPC immediately.
+
+When migrating completion/progress UI:
+
+Prefer get_vsme_ctas_for_report_v2 as authoritative totals source.
+
+Map fields explicitly:
+
+- section/report progress → completed / total
+- sticky breakdown → answered_count / na_count / missing_count
 
 ---
 
@@ -342,6 +403,11 @@ alter function <function_name> set search_path = public;
 
 Re-audit after fix.
 
+Also verify:
+
+- no unintended RLS bypass
+- no unrestricted tenant data exposure
+
 ---
 
 # 10 – Performance Audit
@@ -358,6 +424,15 @@ Return:
 - tradeoffs
 
 Never propose indexes without evidence.
+
+If auditing progress bugs, first distinguish:
+
+- render RPC performance
+- CTA/progress RPC performance
+
+Preferred progress RPC for new audits:
+
+get_vsme_ctas_for_report_v2
 
 ---
 
@@ -390,6 +465,14 @@ Return:
 
 Avoid architectural rewrites.
 
+Always identify whether the bug is in:
+
+- render dataset
+- completion/progress dataset
+- UI source-of-truth mismatch
+- persistence logic
+- RLS / trigger layer
+
 ---
 
 # 12 – Contract Mismatch Diagnostic
@@ -415,6 +498,17 @@ supabase.rpc('get_vsme_questions_for_report_v2')
 Fix the layer where the mismatch occurs.
 
 Never patch UI blindly.
+
+Also verify:
+
+5. Completion UI is reading get_vsme_ctas_for_report_v2 rather than recomputing totals from raw questions.
+
+6. If using CTA v2, frontend maps fields correctly:
+
+- completed for progress numerator
+- answered_count only for typed-answer display
+- na_count for explicit N/A display
+- missing_count for missing display
 
 ---
 
@@ -463,6 +557,7 @@ Verify:
 3. ID-based matching used
 4. single source of truth visibility function
 5. render logic uses same visibility state
+6. answer-state updates still follow disclosure_answer contract
 
 Return:
 
@@ -472,11 +567,13 @@ Return:
 
 Never hardcode question-code mappings if DB metadata exists.
 
+Conditional rendering must not silently redefine scope/progress.
+
 ---
 
 # 15 – Table Style Section / Multi Member Datapoint Pattern
 
-Used for sections like B3 energy tables.
+Used for sections like B3 energy / emissions tables.
 
 Goal:
 
@@ -488,6 +585,8 @@ Examples:
 - grand total persistence
 - explicit zero support
 - deterministic clearing
+- member + aggregate synchronization
+- cross-section derived intensity handling
 
 Constraints:
 
@@ -496,6 +595,8 @@ Constraints:
 - must not introduce alternate storage model
 - disclosure_answer remains source of truth
 - zero must be handled explicitly
+- technical/member rows may exist in render dataset
+- completion totals still come from CTA/progress layer
 
 Return:
 
@@ -505,7 +606,73 @@ Return:
 
 ---
 
-# 16 – Safe Change Philosophy
+# 16 – Render vs Completion Mismatch Template
+
+Use this when UI counts do not match visible cards.
+
+Observed:
+
+- raw question count = <x>
+- CTA total = <y>
+- visible UI cards = <z>
+
+Goal:
+
+Identify whether mismatch is expected or a bug.
+
+Verify:
+
+1. render dataset from get_vsme_questions_for_report_v2
+2. completion dataset from get_vsme_ctas_for_report_v2
+3. xbrl_technical exclusions
+4. temporary optional-branch exclusions
+5. whether frontend is using CTA totals or local row counts
+
+Return:
+
+- root cause
+- smallest safe fix
+- whether the mismatch is intentional architecture or bug
+
+Never “fix” by forcing render and completion datasets to become identical unless that is explicitly intended.
+
+---
+
+# 17 – Safe RPC Rollback Template
+
+Use before changing any RPC.
+
+Task:
+
+Capture live RPC definition for rollback safety.
+
+Queries:
+
+select pg_get_functiondef(p.oid)
+from pg_proc p
+join pg_namespace n on n.oid = p.pronamespace
+where n.nspname = 'public'
+  and p.proname = '<function_name>';
+
+Recommended functions to snapshot:
+
+- get_vsme_questions_for_report
+- get_vsme_questions_for_report_v2
+- get_vsme_ctas_for_report
+- get_vsme_ctas_for_report_v2
+
+Return:
+
+- current live SQL
+- patch to apply
+- rollback SQL note
+- verification queries
+
+Never modify live RPC without capturing rollback definition first.
+
+---
+
+# 18 – Safe Change Philosophy
 
 Prefer:
 
@@ -515,6 +682,8 @@ Prefer:
 - minimal UI patches
 - explicit auditability
 - taxonomy version traceability
+- CTA as source of truth for displayed completion totals
+- separation of render and completion concerns
 
 Avoid:
 
@@ -524,5 +693,6 @@ Avoid:
 - bypassing RPC
 - weakening RLS
 - heuristic matching instead of ID matching
+- treating render rows as authoritative progress totals
 
 DB and RPC remain the single source of truth.

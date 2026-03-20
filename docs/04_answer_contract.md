@@ -54,7 +54,21 @@ Answered as N/A
 
 value_jsonb.na = true
 
-N/A counts as Answered for progress.
+N/A counts as completed for progress.
+
+Important completion semantics used by current CTA/progress RPC:
+
+answered_count
+→ typed answers only
+
+na_count
+→ explicit N/A rows
+
+completed
+→ answered_count + na_count
+
+missing_count
+→ total − completed
 
 ---
 
@@ -115,6 +129,11 @@ Rules:
 - Must merge JSON, not overwrite
 - Must not destroy existing metadata keys
 
+Important:
+
+When a question is set to N/A, typed value columns must not be treated as authoritative for progress.
+Current preferred behavior is to clear typed value columns when switching to N/A.
+
 ---
 
 ## NA OFF
@@ -128,6 +147,8 @@ Rules:
 
 - Must not delete row automatically
 - Must preserve metadata keys other than na
+
+If no typed value remains after NA OFF, the answer becomes Missing.
 
 ---
 
@@ -165,6 +186,13 @@ Important:
 
 This behavior is currently implemented at the UI layer but follows the same answer-state contract used by progress logic.
 
+For progress purposes:
+
+- inactive child with value_jsonb.na = true
+- manual user-selected N/A
+
+are treated identically.
+
 ---
 
 # 6. Save Rules (UI)
@@ -178,6 +206,11 @@ Write value to correct typed column.
 Recommended behavior:
 
 If value is entered → remove value_jsonb.na.
+
+If switching from N/A to typed answer:
+
+- typed value becomes authoritative
+- na flag should be removed in the same save flow
 
 ---
 
@@ -211,15 +244,30 @@ but must not be used as part of N/A toggle logic.
 
 Progress RPC treats:
 
-Answered = valid typed value OR value_jsonb.na = true
+typed Answered
+→ valid typed value in the correct storage column
 
-Missing = total_in_scope − answered
+N/A
+→ value_jsonb.na = true
 
-Completed = answered
+Completed
+→ typed Answered + N/A
+
+Missing
+→ total_in_scope − completed
 
 Progress is derived exclusively from DB state.
 
 UI must not recompute progress independently.
+
+Current authoritative progress RPC:
+
+get_vsme_ctas_for_report_v2
+
+Important note:
+
+Legacy get_vsme_ctas_for_report is retained for backward compatibility only.
+New UI consumers must use get_vsme_ctas_for_report_v2.
 
 ---
 
@@ -363,6 +411,15 @@ value_jsonb = '{...}'
 
 which destroys existing metadata.
 
+Important:
+
+NA toggle logic and provenance updates must preserve unrelated metadata keys.
+
+Examples:
+
+- setting na must not destroy source
+- changing source must not destroy na unless that is explicitly intended
+
 ---
 
 # 11. Company Profile Prefill Contract
@@ -462,6 +519,14 @@ Answer preview is derived from typed value columns or NA flag.
 
 This panel must be read-only and must never modify answers.
 
+Important:
+
+This panel may inspect render dataset rows and therefore must not be treated as authoritative progress/completion output.
+
+Authoritative completion values must come from:
+
+get_vsme_ctas_for_report_v2
+
 ---
 
 # 14. Known Risks / Footguns
@@ -504,6 +569,21 @@ Prefill overwrite risk
 Company prefill logic must never overwrite existing typed answers.
 
 Only missing answers may be prefilled.
+
+---
+
+Legacy progress field naming risk
+
+Legacy progress RPC used answered as a completion numerator name.
+
+Current authoritative semantics are explicit:
+
+- answered_count
+- na_count
+- completed
+- missing_count
+
+New UI must use get_vsme_ctas_for_report_v2 and must not assume that any field named answered automatically means typed answers only.
 
 ---
 

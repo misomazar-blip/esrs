@@ -28,14 +28,18 @@
 -- - RLS enabled; topic access enforced via policies + company_member_topic_access
 -- - Packs (add-ons) are driven by report.vsme_pack_codes + report_pack + vsme_datapoint_pack
 -- - Question UX guidance is stored in disclosure_question.guidance_text and disclosure_question.example_answer (read-only metadata)
--- - Preferred question-loading RPC for UI is get_vsme_questions_for_report_v2 (extended return shape; legacy RPC remains for compatibility)
+-- - Preferred render/question-loading RPC for UI is get_vsme_questions_for_report_v2
+-- - Preferred completion/progress RPC for UI is get_vsme_ctas_for_report
 -- - Reporting scope is controlled via report.vsme_mode and report.vsme_pack_codes (editable via Report Settings page)
 -- - Report taxonomy snapshot is stored on report.vsme_taxonomy_version
 -- - Company-profile prefill into open reports is performed via helper RPC prefill_company_profile_into_open_reports(company_id)
 -- - disclosure_answer.value_jsonb is NOT NULL and uses '{}' as the empty metadata state
 -- - Some UI layouts may render multiple related datapoints as one table/block, but the DB model remains flat and datapoint-driven
--- - Some datapoints may serve structural / technical XBRL purposes and should not automatically be assumed to be user-facing question cards
+-- - Some datapoints may serve structural / technical XBRL purposes and should not automatically be assumed to be user-facing standalone question cards
 -- - Multi-member reporting patterns may persist member values and aggregated facts separately, while keeping disclosure_answer as the report snapshot authority
+-- - Render dataset and completion dataset are intentionally not identical
+-- - xbrl_technical datapoints may exist in render dataset when needed by grouped/composite UI, but must never count toward completion/progress totals
+-- - Current CTA/progress logic temporarily excludes some Scope 3-dependent B3 datapoints from completion until full branch activation is implemented
 
 -- ============================================================
 -- 0) TABLE INVENTORY (public)
@@ -44,8 +48,9 @@
 -- company, company_member, company_member_topic_access, topic, report,
 -- disclosure_question, disclosure_answer, report_pack, vsme_datapoint, vsme_datapoint_pack
 --
--- Supporting (collaboration):
--- question_comment, question_attachment
+-- Supporting (collaboration / questionnaire UX):
+-- question_comment, question_attachment,
+-- question_group, question_group_item, question_interaction_rule
 --
 -- ESRS/XBRL/Future (exists, not required for VSME MVP):
 -- esrs_version, datapoint_version_mapping, report_topic, vsme_question,
@@ -153,7 +158,7 @@
 -- - vsme_taxonomy_version ('1.2.0' default)
 --
 -- These columns are editable from the Report Settings page and drive
--- deterministic scope computation in RPC functions.
+-- deterministic render-scope computation in RPC functions.
 
 -- Columns (confirmed)
 -- id uuid pk default gen_random_uuid()
@@ -223,6 +228,8 @@
 -- - They are read-only from UI perspective and must never be stored in disclosure_answer.
 -- - They do NOT affect scope, progress, readiness, or answer validity.
 -- - UI should load these via get_vsme_questions_for_report_v2.
+-- - disclosure_question remains the authoritative atomic question catalog even when UI renders grouped/composite cards.
+-- - Some disclosure_question rows represent helper / member / structural datapoints used by grouped UI flows.
 
 -- Constraints (confirmed subset)
 -- PRIMARY KEY (id)
@@ -279,6 +286,15 @@
 -- - value_jsonb metadata must be merged, not blindly replaced
 -- - NA toggle must not erase source or other unrelated keys
 -- - save flows must never write value_jsonb = null
+--
+-- Answer-state semantics:
+-- - Answered = any typed value present in:
+--   value_text, value_number, value_numeric, value_integer, value_date, value_boolean
+-- - value 0 and boolean false are valid answered states
+-- - N/A = value_jsonb.na = true
+-- - If na=true, the row is treated as N/A, not Answered
+-- - Missing = no typed value and na != true
+-- - Completed = Answered + N/A
 
 -- Uniqueness (schema debt)
 -- Two UNIQUE constraints exist on (report_id, question_id):
@@ -323,6 +339,19 @@
 -- --------------------------
 -- Columns (confirmed subset)
 -- id text pk
+--
+-- Important attributes used by RPC/UI logic:
+-- - level
+--   core / comprehensive classification
+-- - kind
+--   fact / xbrl_technical
+-- - unit
+--   canonical unit authority
+--
+-- Notes:
+-- - fact datapoints may count toward completion
+-- - xbrl_technical datapoints may still appear in render dataset when needed for grouped/composite UI
+-- - xbrl_technical datapoints never count toward completion/progress totals
 
 -- Constraints (confirmed)
 -- PRIMARY KEY (id)
@@ -341,14 +370,111 @@
 -- FOREIGN KEY (pack_code) REFERENCES report_pack(code) ON DELETE CASCADE
 
 -- ============================================================
--- 2) SUPPORTING TABLES (collaboration)
+-- 2) QUESTIONNAIRE UX TABLES
+-- ============================================================
+
+-- --------------------------
+-- question_group
+-- --------------------------
+-- Purpose:
+-- Logical UI grouping of atomic questions.
+--
+-- Used for:
+-- - grouped blocks
+-- - pair layouts
+-- - section sub-structures
+-- - composite render organization
+--
+-- Important rule:
+-- - question_group affects render structure only
+-- - question_group does NOT define authoritative completion scope
+
+-- --------------------------
+-- question_group_item
+-- --------------------------
+-- Purpose:
+-- Membership + render role mapping of questions inside a group.
+--
+-- Typical roles:
+-- - primary
+-- - secondary
+-- - parent
+-- - child
+-- - entry
+-- - technical
+--
+-- Important rule:
+-- - role affects rendering and conditional visibility
+-- - role does not by itself define progress inclusion
+
+-- --------------------------
+-- question_interaction_rule
+-- --------------------------
+-- Purpose:
+-- Structured conditional UI behavior between questions/groups.
+--
+-- Used for:
+-- - conditional_child
+-- - conditional_group
+-- - pair logic
+--
+-- Important rule:
+-- - this layer is client-evaluated UX metadata
+-- - it must not replace deterministic DB/RPC scope logic
+
+-- ============================================================
+-- 3) SUPPORTING TABLES (collaboration)
 -- ============================================================
 
 -- question_comment
 -- question_attachment
 
 -- ============================================================
--- 3) ESRS / XBRL / FUTURE TABLES (exist, not required for VSME MVP)
+-- 4) RPC / DATASET CONTRACTS (DOC NOTE)
+-- ============================================================
+
+-- get_vsme_questions_for_report_v2(report_id)
+-- --------------------------------------
+-- Purpose:
+-- Render/question dataset for UI.
+--
+-- Expected characteristics:
+-- - ordered
+-- - includes guidance_text / example_answer
+-- - includes resolved unit
+-- - includes datapoint_kind
+-- - may include selected xbrl_technical rows needed for grouped/composite rendering
+--
+-- Important:
+-- - render dataset is not identical to completion dataset
+-- - frontend should use this RPC for rendering/editing, not for authoritative progress totals
+
+-- get_vsme_ctas_for_report(report_id)
+-- -----------------------------------
+-- Purpose:
+-- Completion/progress dataset for:
+-- - report status
+-- - sections card
+-- - sticky header / section navigation
+-- - continue / suggested section logic
+--
+-- Current counted-scope behavior:
+-- - excludes datapoint_kind = 'xbrl_technical'
+-- - temporarily excludes some Scope 3-dependent B3 datapoints until branch activation is implemented
+--
+-- Temporary B3 Scope 3 exclusions:
+-- - GrossScope3GreenhouseGasEmissions
+-- - TotalGrossLocationBasedGHGEmissions
+-- - TotalGrossMarketBasedGHGEmissions
+-- - TotalLocationBasedGreenhouseGasEmissionsIntensityValue
+-- - TotalMarketBasedGreenhouseGasEmissionsIntensityValue
+--
+-- Important:
+-- - CTA/progress totals are authoritative for displayed section counts
+-- - frontend must not override them by recomputing totals from raw render rows
+
+-- ============================================================
+-- 5) ESRS / XBRL / FUTURE TABLES (exist, not required for VSME MVP)
 -- ============================================================
 -- esrs_version
 -- datapoint_version_mapping

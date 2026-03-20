@@ -179,7 +179,15 @@ Checklist:
 Test directly:
 
 select *
-from get_vsme_ctas_for_report('<report_id>');
+from get_vsme_ctas_for_report_v2('<report_id>');
+
+Important:
+
+New UI progress debugging must use:
+
+get_vsme_ctas_for_report_v2
+
+Legacy get_vsme_ctas_for_report is retained only for backward compatibility.
 
 ---
 
@@ -390,6 +398,7 @@ Verify expected fields exist:
 - example_answer  
 - unit  
 - vsme_datapoint_id  
+- datapoint_kind  
 
 If missing:
 
@@ -419,6 +428,20 @@ Preferred version:
 get_vsme_questions_for_report_v2
 
 Legacy version kept for compatibility.
+
+Also check CTA versions:
+
+select proname
+from pg_proc
+where proname like 'get_vsme_ctas_for_report%';
+
+Preferred progress/completion version:
+
+get_vsme_ctas_for_report_v2
+
+Legacy version kept for compatibility:
+
+get_vsme_ctas_for_report
 
 ---
 
@@ -531,6 +554,85 @@ Never silently add datapoints without updating mapping logic.
 
 ---
 
+## 6.7 CTA v1 vs CTA v2 mismatch
+
+Symptoms:
+
+- Sticky header correct but Sections panel wrong  
+- Report status totals much lower than expected  
+- Answered / N/A / Missing labels show zeros despite visible progress  
+- Section totals differ between UI surfaces  
+
+Most common cause:
+
+Frontend mixed legacy CTA v1 semantics with CTA v2 semantics.
+
+Important:
+
+CTA v2 fields are:
+
+- total
+- completed
+- answered_count
+- na_count
+- missing_count
+- progress_ratio
+
+Correct UI mapping:
+
+Sections panel:
+- numerator = completed
+- denominator = total
+
+Sticky header:
+- Answered = answered_count
+- N/A = na_count
+- Missing = missing_count
+- Progress = progress_ratio
+
+Report status card:
+- Questions = sum(total)
+- Completed = sum(completed)
+- Progress = sum(completed) / sum(total)
+
+If UI still expects section.answered from CTA v1, totals will be wrong.
+
+Fix:
+
+Use get_vsme_ctas_for_report_v2 and map fields explicitly.
+
+Never patch UI by mixing render row counts with CTA totals.
+
+---
+
+## 6.8 Temporary B3 completion exclusions
+
+Current completion logic intentionally excludes these B3 datapoints:
+
+- GrossScope3GreenhouseGasEmissions
+- TotalGrossLocationBasedGHGEmissions
+- TotalGrossMarketBasedGHGEmissions
+- TotalLocationBasedGreenhouseGasEmissionsIntensityValue
+- TotalMarketBasedGreenhouseGasEmissionsIntensityValue
+
+If B3 totals unexpectedly jump:
+
+- from 13 to 15
+- or from 13 to 21
+
+check whether:
+
+- xbrl_technical datapoints were accidentally counted
+- temporary Scope 3 exclusions were accidentally removed
+
+Diagnostic:
+
+select public.get_vsme_ctas_for_report_v2('<report_id>'::uuid);
+
+If B3 total does not match expected counted-scope logic, inspect CTA v2 SQL first, not the frontend.
+
+---
+
 # 7. ROLE-BASED TEST MATRIX
 
 Always test:
@@ -583,9 +685,9 @@ Do NOT bypass triggers to “make it work”
 
 Sections panel derived from:
 
-get_vsme_questions_for_report_v2
+get_vsme_ctas_for_report_v2
 
-Never compute scope in UI.
+Never compute section completion in UI from raw render/question rows.
 
 ---
 
@@ -593,11 +695,13 @@ Never compute scope in UI.
 
 Run:
 
-select section_code, count(*)
-from get_vsme_questions_for_report_v2('<report_id>')
-group by section_code;
+select *
+from public.get_vsme_ctas_for_report_v2('<report_id>'::uuid);
 
-Section must exist only if count > 0.
+Section must exist only if total > 0.
+
+If a section appears in render dataset but not in CTA dataset, this may be valid.
+Render dataset and completion dataset are intentionally different.
 
 ---
 
@@ -609,6 +713,8 @@ VSME_SECTION_META
 resolveSectionGroup()
 
 Never infer grouping dynamically.
+
+Layout/grouping bugs must not be “fixed” by changing completion totals.
 
 ---
 
@@ -627,6 +733,41 @@ core_plus → B + selected pack sections
 comprehensive → B + C sections  
 
 If mismatch → fix RPC, not UI.
+
+---
+
+## 10.4 Section totals wrong but sticky correct
+
+Likely cause:
+
+Sticky header uses CTA v2 semantics correctly, but Sections panel or Report status still uses:
+
+- legacy CTA v1 field mapping
+- section.answered instead of section.completed
+- raw question counts
+- local filters over render rows
+
+Fix:
+
+Use CTA v2 as the only displayed completion source.
+
+---
+
+## 10.5 Report status wrong but sections correct
+
+Likely cause:
+
+Report-level totals are being aggregated from the wrong field.
+
+Correct report-level aggregation under CTA v2:
+
+- Questions = sum(total)
+- Completed = sum(completed)
+- Missing = sum(missing_count)
+- N/A = sum(na_count)
+- Progress = sum(completed) / sum(total)
+
+Do not sum answered_count when you mean completion.
 
 ---
 

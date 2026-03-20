@@ -16,7 +16,7 @@ For RPC contracts see:
 
 # 1. DOMAIN OVERVIEW
 
-The system contains three primary data domains.
+The system contains four primary data domains.
 
 ### A) Tenant-owned operational data
 
@@ -84,6 +84,28 @@ They do not define progress.
 They do not define export logic.
 
 They exist to support a better answering UX while keeping scope/progress logic in DB/RPC.
+
+---
+
+### D) Derived / progress computation domain
+
+This is not a separate physical schema domain, but an important architectural domain.
+
+It combines:
+
+- render RPC dataset
+- completion/progress RPC dataset
+- derived datapoint calculations
+- cross-section dependencies
+
+Main RPCs:
+
+- `get_vsme_questions_for_report_v2`
+- `get_vsme_ctas_for_report_v2`
+
+Main principle:
+
+Render dataset and completion dataset are intentionally not identical.
 
 ---
 
@@ -174,6 +196,11 @@ These fields define the scope model of the report.
 
 Each report has its own independent scope configuration.
 
+Important note:
+
+Report configuration drives deterministic render scope through RPC.
+UI must never hardcode scope itself.
+
 ---
 
 ## disclosure_answer
@@ -199,6 +226,7 @@ Typed value columns include:
 - value_integer
 - value_date
 - value_boolean
+- value_number
 
 Optional metadata is stored in `value_jsonb`.
 
@@ -209,6 +237,14 @@ Empty metadata state is `{}`.
 Important note:
 
 For some advanced questionnaire/table patterns, multiple related datapoints may be rendered together in one visual block, but persistence still happens per `question_id` / `datapoint`.
+
+Additional answer-state rules:
+
+- `0` is a valid answered value
+- `false` is a valid answered value
+- `value_jsonb.na = true` means N/A
+- if `na = true`, the row is treated as N/A, not as Answered
+- Missing means no typed value and not N/A
 
 ---
 
@@ -267,7 +303,7 @@ This preserves compatibility with datapoint/value-type enforcement in DB trigger
 
 Additional note:
 
-Some `disclosure_question` rows may represent technical or structural datapoints connected to XBRL layout concepts. These rows may still exist in RPC datasets but should not automatically be treated as user-facing question cards.
+Some `disclosure_question` rows may represent technical or structural datapoints connected to XBRL layout concepts. These rows may still exist in render RPC datasets but should not automatically be treated as standalone user-facing question cards.
 
 ---
 
@@ -294,6 +330,8 @@ Each datapoint defines:
 - semantic meaning
 - value type
 - canonical unit
+- datapoint kind
+- level
 
 Units are defined in `vsme_datapoint.unit`.
 
@@ -317,6 +355,16 @@ Example:
 - total fact
 
 The catalog remains flat even when the UI renders a grouped table.
+
+Important datapoint classification:
+
+- `fact`
+- `xbrl_technical`
+
+Current rule:
+
+- `xbrl_technical` datapoints may still appear in render dataset when needed by grouped/composite UI
+- `xbrl_technical` datapoints never count toward completion/progress totals
 
 ---
 
@@ -425,6 +473,11 @@ Rows marked as `technical` may exist in metadata but are hidden from the main qu
 
 This is used for technical XBRL-oriented helper rows such as typed-axis fields, table anchors, or structural helper rows.
 
+Important clarification:
+
+This metadata-layer `technical` role is a render convention.
+It is not the same thing as `vsme_datapoint.kind = 'xbrl_technical'`, although they often overlap conceptually.
+
 ---
 
 ## question_interaction_rule
@@ -450,11 +503,13 @@ These rules affect rendering and answer-state UX only.
 
 They do not affect scope.
 
+They do not define authoritative progress.
+
 ---
 
 # 5. VSME SCOPE MODEL
 
-The scope of questions in a report is determined deterministically from:
+The scope of render questions in a report is determined deterministically from:
 
 - report.framework
 - report.vsme_mode
@@ -462,10 +517,18 @@ The scope of questions in a report is determined deterministically from:
 - report.vsme_taxonomy_version
 - vsme_datapoint_pack
 - disclosure_question.section_code
+- disclosure_question.vsme_datapoint_id
 
 Scope logic is implemented only in RPC functions.
 
 The UI must never compute scope itself.
+
+Important distinction:
+
+- render scope
+- completion/progress scope
+
+are related but not identical.
 
 ---
 
@@ -521,7 +584,30 @@ Questions link to datapoints via `disclosure_question.vsme_datapoint_id`.
 
 Scope expansion is always computed in database logic.
 
-UI must never compute scope.
+UI must never compute pack scope.
+
+---
+
+## 5.3 Conditional / optional scope branches
+
+Some datapoints are optional or conditional.
+
+These are product concepts such as:
+
+- always_active
+- if_applicable
+- if_parent_yes
+- manual_optional
+
+Important architectural rule:
+
+These activation concepts should first affect completion/progress dataset, not automatically reshape render dataset if doing so would break grouped/composite UI.
+
+Current important case:
+
+Scope 3 in B3 is treated as an optional branch.
+
+Until full branch activation is implemented, Scope 3-dependent datapoints are excluded from completion/progress counts.
 
 ---
 
@@ -535,19 +621,20 @@ Application logic relies on RPC functions for deterministic behavior.
 
 Responsible for:
 
-- computing scope
+- computing render scope
 - expanding datapoint packs
 - ordering questions
 - returning existing answers
 - resolving units
 - returning guidance_text
 - returning example_answer
+- returning datapoint_kind
 
 This RPC is the single source of truth for:
 
-- question list
-- section membership
-- in-scope questions
+- render question list
+- section membership in render dataset
+- in-scope render questions
 
 UI must not recompute scope.
 
@@ -560,22 +647,74 @@ The RPC may return both:
 
 The UI is responsible for rendering decisions based on metadata, but not for redefining scope.
 
+Important note:
+
+This is a render/question dataset.
+It is not the authoritative source for displayed completion totals.
+
 ---
 
-## get_vsme_ctas_for_report(report_id)
+## get_vsme_ctas_for_report_v2(report_id)
 
 Responsible for:
 
 - computing completion percentage
-- answered count
-- missing count
-- readiness signals
+- section totals
+- section answered/completed totals
+- section progress ratio
+- continue section
+- suggested section
+- readiness / progress signals
 
 Used by:
 
-- report dashboard
-- export modal
+- report status card
+- sections card
+- sticky header / section navigation
+- report settings sections overview
 - progress indicators
+
+Current architectural rule:
+
+This RPC defines the authoritative completion/progress dataset.
+
+Current counted-scope behavior excludes:
+
+- datapoints where `datapoint_kind = 'xbrl_technical'`
+- temporary Scope 3-dependent B3 datapoints until branch activation exists
+
+Temporary B3 exclusions:
+
+- `GrossScope3GreenhouseGasEmissions`
+- `TotalGrossLocationBasedGHGEmissions`
+- `TotalGrossMarketBasedGHGEmissions`
+- `TotalLocationBasedGreenhouseGasEmissionsIntensityValue`
+- `TotalMarketBasedGreenhouseGasEmissionsIntensityValue`
+
+Returned completion fields per section include:
+
+- total
+- completed
+- answered_count
+- na_count
+- missing_count
+- progress_ratio
+- last_updated_at
+
+Completion semantics:
+
+- `answered_count` = typed answers only
+- `na_count` = explicit N/A rows
+- `completed = answered_count + na_count`
+- `missing_count = total - completed`
+
+These exclusions are temporary and must be revisited when Scope 3 activation is implemented.
+
+Legacy RPC:
+
+- `get_vsme_ctas_for_report`
+
+is retained temporarily for backward compatibility only and must not be used by new UI consumers.
 
 ---
 
@@ -627,12 +766,15 @@ Typed value columns:
 - value_integer
 - value_date
 - value_boolean
+- value_number
 
 Optional metadata:
 
 - unit
 - notes
 - data_quality
+- source_document
+- confidence_level
 
 ## 7.1 Metadata storage
 
@@ -662,7 +804,9 @@ N/A is stored as:
 
 `value_jsonb -> { "na": true }`
 
-When `na = true`, typed value columns are ignored.
+When `na = true`, typed value columns do not count as Answered.
+
+The row is treated as N/A.
 
 ## 7.3 Conditional child auto-NA pattern
 
@@ -722,6 +866,25 @@ This pattern is documented in more detail in:
 
 - `12_multi_member_datapoint_pattern.md`
 
+## 7.6 Cross-section derived datapoints
+
+Some datapoints are derived from values stored in other sections.
+
+Example:
+
+- B1 turnover
+- B3 emissions
+- B3 intensity datapoints derived from emissions / turnover
+
+Important principles:
+
+- derived datapoints still persist in `disclosure_answer`
+- they remain part of report snapshot state
+- they are not automatically equivalent to technical rows
+- they may be updated by UI synchronization logic or DB-triggered logic depending on implementation phase
+
+This pattern is important for B3 GHG cards and future Scope 3 expansion.
+
 ---
 
 # 8. ANSWER STATE MODEL
@@ -732,13 +895,23 @@ Question state definitions.
 
 Valid typed value present.
 
+This includes:
+
+- non-empty text
+- numeric value
+- integer value
+- date value
+- boolean value
+- zero
+- false
+
 ### N/A
 
 `value_jsonb.na = true`
 
 ### Missing
 
-No value stored and not marked N/A.
+No typed value stored and not marked N/A.
 
 Operationally, Missing means:
 
@@ -752,7 +925,13 @@ Completion ratio:
 
 `(Answered + N/A) / total_in_scope`
 
-N/A counts as answered.
+### Completion formulas
+
+`Completed = Answered + N/A`
+
+`Missing = Total - Completed`
+
+N/A counts as completed.
 
 ---
 
@@ -766,8 +945,8 @@ Route:
 
 Uses:
 
-- get_vsme_questions_for_report_v2
-- get_vsme_ctas_for_report
+- `get_vsme_questions_for_report_v2`
+- `get_vsme_ctas_for_report_v2`
 
 Responsible for:
 
@@ -775,6 +954,7 @@ Responsible for:
 - saving answers
 - displaying progress
 - section navigation
+- sticky header completeness state
 
 For B1, it also uses:
 
@@ -784,17 +964,22 @@ For B1, it also uses:
 
 for grouped questionnaire rendering and conditional behavior.
 
-For table-style sections, the UI may also construct a local render model from:
+For B3 and similar richer sections, the UI may also construct a local render model from:
 
 - disclosure_question
 - question_group
 - question_group_item
 - interaction metadata
 - datapoint mappings
+- local composite-card helpers
 
 Important:
 
-These metadata tables shape the UX, not the scope.
+These metadata tables and local models shape the UX, not the authoritative completion totals.
+
+Displayed section totals must come from CTA/progress dataset, not local raw question counts.
+
+---
 
 ## Report Settings page
 
@@ -810,6 +995,10 @@ Allows user to change:
 Packs loaded from `report_pack`.
 
 After saving scope, questions are recalculated via `get_vsme_questions_for_report_v2`.
+
+Section overview / section counts should use `get_vsme_ctas_for_report_v2`.
+
+---
 
 ## Profile / Company page
 
@@ -841,11 +1030,25 @@ Shows:
 
 This panel is not part of the normal user flow.
 
+It may inspect render dataset rather than completion dataset.
+
+---
+
+## Report status card
+
+Top report status UI must use completion-aware totals.
+
+Expected source:
+
+- `get_vsme_ctas_for_report_v2`
+
+It must not compute totals from raw render/question rows.
+
 ---
 
 # 10. SECTION STRUCTURE
 
-Sections are derived entirely from the RPC dataset.
+Sections are derived from the active completion-aware section list.
 
 Rules:
 
@@ -863,10 +1066,11 @@ For rendering within a section, the UI may construct an internal render model th
 - standalone questions
 - hidden technical rows
 - conditionally hidden child rows
+- composite-card-consumed rows
 
 This affects presentation only.
 
-It must not affect scope.
+It must not redefine authoritative completion totals.
 
 ---
 
@@ -903,18 +1107,22 @@ Current B3 behavior establishes these principles:
 - final persistence remains per datapoint / per answer row
 - deterministic DB state remains the source of truth
 
-This pattern is intended for future reuse in sections such as:
+Current B3 pattern includes:
 
-- energy
-- water
-- waste
-- emissions
-- other dimensional breakdowns
+- Energy composite card
+- GHG composite card
+- cross-section dependency on B1 turnover for intensity calculations
+
+Temporary current limitation:
+
+Scope 3 branch is not yet fully activated in UI/progress logic.
+
+Therefore some Scope 3-dependent B3 datapoints are excluded from completion counts until activation flow is implemented.
 
 The table-style pattern does not change:
 
 - scope logic
-- progress logic
+- completion logic authority
 - unit resolution authority
 - report snapshot semantics
 
@@ -941,17 +1149,19 @@ Questionnaire UX metadata is shared metadata, not tenant data.
 
 # 14. DESIGN PRINCIPLES
 
-Application architecture follows four rules:
+Application architecture follows these rules:
 
 1. DB defines structure
-2. RPC defines scope/progress logic
+2. RPC defines scope and progress logic
 3. UI renders state
 4. Interaction metadata shapes UX only
+5. Render dataset and completion dataset are separate concepts
 
 UI must not redefine:
 
 - scope
 - progress
+- completion totals
 - unit resolution
 - taxonomy alignment
 
@@ -965,8 +1175,9 @@ Interaction metadata may shape:
 - table rendering
 - conditional child behavior
 - technical row hiding
+- composite-card layout
 
-but must never become a second source of truth for scope.
+but must never become a second source of truth for scope or progress.
 
 ---
 

@@ -6,8 +6,17 @@ This file defines the exact data contracts between:
 - UI (Next.js client components)
 - Progress / readiness logic
 
-DB/RPC are the source of truth.  
+DB/RPC are the source of truth.
 UI must not reinterpret scope, answer state, unit resolution, progress logic, company-profile prefill rules, Questionnaire Interaction Metadata as scope logic, or table-style interaction patterns as alternative reporting logic.
+
+Important architectural rule:
+
+Two RPC datasets exist and are intentionally different:
+
+- render/question dataset
+- completion/progress dataset
+
+UI must not conflate them.
 
 ---
 
@@ -26,11 +35,13 @@ UI must not reinterpret scope, answer state, unit resolution, progress logic, co
 - Avoid select * in RPC return shapes (explicit columns only).
 - RPC functions must not bypass RLS.
 - RPC contracts are versioned when return shape changes.
-- Deterministic edge cases must be handled explicitly (see Progress Edge Cases).
+- Deterministic edge cases must be handled explicitly.
 - Helper RPCs that write data must remain deterministic and must never overwrite user-entered typed values unless explicitly intended.
 - Questionnaire Interaction Metadata (question_group, question_group_item, question_interaction_rule) is UI-structuring metadata only. It does not redefine scope or progress.
 - Technical / structural datapoints may be returned where needed for deterministic rendering support, but UI must decide presentation via metadata rather than reinterpreting scope.
 - Table-style sections may group multiple related datapoints into one visual block, but persistence and answer-state authority remain datapoint/answer-row based.
+- Cross-section derived datapoints remain part of disclosure_answer snapshot semantics if persisted.
+- Displayed completion totals in UI must come from get_vsme_ctas_for_report_v2, not from client-side recomputation over raw question rows.
 
 ---
 
@@ -38,7 +49,7 @@ UI must not reinterpret scope, answer state, unit resolution, progress logic, co
 
 Status: Legacy / backward compatibility
 
-Used by older clients. Does NOT include help text fields.
+Used by older clients.
 
 Preferred RPC is now:
 
@@ -50,7 +61,7 @@ get_vsme_questions_for_report_v2
 
 Return the deterministic in-scope VSME question list for a report, including existing answers.
 
-This function defines the authoritative VSME question scope.
+This function defines the legacy VSME render/question scope.
 
 ---
 
@@ -78,17 +89,17 @@ Report configuration:
 
 Mode semantics:
 
-core  
+core
 All VSME questions where section_code LIKE 'B%'
 
-core_plus  
+core_plus
 Core (B%) + questions included via selected packs:
 
-vsme_datapoint_pack.pack_code ∈ report.vsme_pack_codes  
-AND  
+vsme_datapoint_pack.pack_code ∈ report.vsme_pack_codes
+AND
 vsme_datapoint_pack.datapoint_id = disclosure_question.vsme_datapoint_id
 
-comprehensive  
+comprehensive
 Core (B%) + Comprehensive sections (C%)
 
 Materiality logic is NOT applied in VSME.
@@ -115,26 +126,27 @@ If multiple taxonomy versions are supported in the future, eligibility MUST be c
 
 ## Returns (per row)
 
-question_id uuid  
-code text  
-question_text text  
-answer_type text  
-order_index integer  
-section_code text  
-vsme_level text  
-vsme_datapoint_id text  
-config_jsonb jsonb  
+question_id uuid
+code text
+question_text text
+answer_type text
+order_index integer
+section_code text
+vsme_level text
+vsme_datapoint_id text
+config_jsonb jsonb
 
-value_boolean boolean  
-value_text text  
-value_numeric numeric  
-value_integer integer  
-value_date date  
+value_boolean boolean
+value_text text
+value_number numeric
+value_integer integer
+value_numeric numeric
+value_date date
 
-value_jsonb jsonb  
+value_jsonb jsonb
 
-unit text  
-updated_at timestamptz  
+unit text
+updated_at timestamptz
 
 ---
 
@@ -148,13 +160,14 @@ Client must not re-filter scope.
 
 # 2. get_vsme_questions_for_report_v2(p_report_id uuid)
 
-Status: Active / preferred RPC
+Status: Active / preferred render RPC
 
 Used by:
 
 - VsmeSectionClient
 - Report Settings page
 - Question debug panel
+- grouped / composite section render flows
 
 Introduced: 2026-02
 
@@ -162,59 +175,88 @@ Introduced: 2026-02
 
 ## Purpose
 
-Return deterministic in-scope VSME question list including help text fields.
+Return deterministic in-scope VSME question list including extended metadata needed by UI.
 
-This RPC is the single source of truth for the question dataset used by UI.
+This RPC is the single source of truth for the render/question dataset used by UI.
+
+Important:
+
+This is a render dataset, not the authoritative completion/progress dataset.
 
 ---
 
 ## Scope Logic
 
-Identical to get_vsme_questions_for_report.
+Core eligibility logic is based on the same report-driven scope model as legacy question loading:
 
-No differences in:
+- framework
+- vsme_mode
+- vsme_pack_codes
+- vsme_taxonomy_version
+- pack expansion via vsme_datapoint_pack
 
-- scope
-- ordering
-- eligibility
-- access control
-- determinism
-
-Only return shape is extended.
+No client-side scope logic is allowed.
 
 ---
 
 ## Returns (per row)
 
-question_id uuid  
+question_id uuid
 
-code text  
-question_text text  
+code text
+question_text text
 
-guidance_text text nullable  
-example_answer text nullable  
+guidance_text text nullable
+example_answer text nullable
 
-answer_type text  
-order_index integer  
+answer_type text
+order_index integer
 
-section_code text  
-vsme_level text  
+section_code text
+vsme_level text
 
-vsme_datapoint_id text  
+vsme_datapoint_id text
+datapoint_kind text
 
-config_jsonb jsonb  
+config_jsonb jsonb
 
-value_boolean boolean  
-value_text text  
-value_numeric numeric  
-value_integer integer  
-value_date date  
+value_boolean boolean
+value_text text
+value_number numeric
+value_integer integer
+value_numeric numeric
+value_date date
 
-value_jsonb jsonb  
+value_jsonb jsonb
 
-unit text  
+unit text
 
-updated_at timestamptz  
+updated_at timestamptz
+
+---
+
+## Render Dataset Contract
+
+This RPC may return rows that are needed for deterministic rendering but do not count toward completion.
+
+Examples:
+
+- fact datapoints
+- selected xbrl_technical datapoints required by grouped/composite UI
+- helper datapoints used by Energy-style multi-member cards
+
+Important rule:
+
+The UI must not assume every returned row is a standalone visible question card.
+
+Rendering decisions belong to:
+
+- section render logic
+- grouping metadata
+- composite-card logic
+- interaction rules
+
+not to alternative scope logic.
 
 ---
 
@@ -226,18 +268,18 @@ disclosure_question
 
 Fields:
 
-guidance_text TEXT NULL  
-example_answer TEXT NULL  
+- guidance_text TEXT NULL
+- example_answer TEXT NULL
 
 Semantics:
 
-guidance_text  
-- explanatory text shown under question title  
-- describes what the user should provide  
+guidance_text
+- explanatory text shown under question title
+- describes what the user should provide
 
-example_answer  
-- example value shown under input  
-- prefixed with "Example:"  
+example_answer
+- example value shown under input
+- prefixed with "Example:"
 
 These fields:
 
@@ -253,15 +295,15 @@ They exist purely for guided reporting UX.
 
 ## UNIT RESOLUTION CONTRACT (CRITICAL)
 
-The `unit` returned by RPC is resolved deterministically.
+The unit returned by RPC is resolved deterministically.
 
 Priority order:
 
-1) disclosure_answer.unit  
+1) disclosure_answer.unit
 
-2) vsme_datapoint.unit  
+2) vsme_datapoint.unit
 
-3) disclosure_question.unit  
+3) disclosure_question.unit
 
 Implementation:
 
@@ -269,9 +311,9 @@ unit = coalesce(a.unit, dp.unit, q.unit)
 
 Where:
 
-a = disclosure_answer  
-dp = vsme_datapoint  
-q = disclosure_question  
+- a = disclosure_answer
+- dp = vsme_datapoint
+- q = disclosure_question
 
 UI must always display the unit returned by RPC.
 
@@ -291,7 +333,7 @@ disclosure_question.answer_type MUST match vsme_datapoint.value_type.
 
 This prevents invalid combinations such as:
 
-numeric datapoint + date answer type.
+- numeric datapoint + date answer type
 
 Important clarification:
 
@@ -310,7 +352,7 @@ This is valid as long as storage type compatibility remains intact.
 
 ## TECHNICAL / STRUCTURAL DATAPOINT CONTRACT
 
-Some sections may require technical or structural datapoints to support richer layouts.
+Some sections require technical or structural datapoints to support richer layouts.
 
 Examples include:
 
@@ -318,6 +360,7 @@ Examples include:
 - XBRL table anchors
 - structural helper datapoints
 - technical rows used in table-style sections
+- member datapoints used by Energy-style grouped tables
 
 Important rule:
 
@@ -327,14 +370,14 @@ They are still part of the returned dataset, but UI must not automatically rende
 
 Rendering decisions for these rows belong to UI metadata and section rendering logic, not to alternative scope logic.
 
-Important implementation note for richer layouts:
+Important implementation note:
 
 When datapoint catalog filtering is applied, the dataset may need to include both:
 
 - fact datapoints
 - xbrl_technical datapoints
 
-so that structurally required rows are not dropped from the authoritative dataset.
+so that structurally required rows are not dropped from the authoritative render dataset.
 
 ---
 
@@ -346,7 +389,7 @@ Typical structure:
 
 - member datapoint A
 - member datapoint B
-- aggregated fact datapoint
+- aggregate datapoint
 - optional grand total fact
 
 Example pattern:
@@ -354,6 +397,10 @@ Example pattern:
 - renewable
 - non-renewable
 - total
+
+Important clarification:
+
+Despite the naming, member datapoints in this pattern are numeric datapoints, not text dimension labels.
 
 Important rule:
 
@@ -365,7 +412,29 @@ Persistence, answer-state logic, and deterministic DB authority remain per answe
 
 This pattern is documented in detail in:
 
-- `12_multi_member_datapoint_pattern.md`
+- 12_multi_member_datapoint_pattern.md
+
+---
+
+## CROSS-SECTION DERIVED DATAPOINT CONTRACT
+
+Some datapoints are derived from values in other sections.
+
+Example:
+
+- B1 turnover
+- B3 emissions
+- B3 intensity datapoints derived from emissions / turnover
+
+Important rules:
+
+- derived datapoints remain persisted in disclosure_answer
+- derived datapoints remain part of report snapshot state
+- they are not automatically equivalent to technical datapoints
+- they may appear in render dataset if needed by current section UI
+- their value authority remains DB-backed answer state, even if UI performs synchronization logic
+
+This contract is especially important for B3 GHG cards and later Scope 3 expansion.
 
 ---
 
@@ -381,9 +450,9 @@ disclosure_answer.value_text
 
 Example:
 
-EUR  
-USD  
-CZK  
+- EUR
+- USD
+- CZK
 
 UI MAY use this value as reporting currency context for display of monetary datapoints.
 
@@ -415,8 +484,8 @@ Expected mapping:
 - No -> value_boolean = false
 - empty placeholder -> no answer row OR cleared boolean value, which operationally results in Missing
 
-Boolean rendering choice is a UI concern.  
-Boolean storage contract remains `value_boolean`.
+Boolean rendering choice is a UI concern.
+Boolean storage contract remains value_boolean.
 
 ---
 
@@ -470,18 +539,183 @@ This is optional provenance behavior, not a scope/progress rule.
 
 ## Determinism Requirement
 
-Same report configuration + same DB state  
-→ same question list INCLUDING guidance_text, example_answer, unit, and existing answer metadata.
+Same report configuration + same DB state
+→ same question list including:
+
+- guidance_text
+- example_answer
+- unit
+- datapoint_kind
+- existing answer metadata
 
 ---
 
 # 3. get_vsme_ctas_for_report(p_report_id uuid)
 
+Status: Legacy / backward compatibility
+
+Important:
+
+This RPC is retained temporarily for compatibility with older consumers.
+
+New UI consumers must use:
+
+get_vsme_ctas_for_report_v2
+
+---
+
 ## Purpose
 
-Return deterministic progress and readiness summary for the report.
+Return legacy progress and readiness summary for the report.
 
-This function MUST derive totals from the same eligible question set as get_vsme_questions_for_report_v2.
+This function defines the legacy completion/progress dataset used by older UI consumers.
+
+It is not the preferred completion authority for new UI.
+
+---
+
+## Dataset Authority
+
+get_vsme_ctas_for_report is completion-aware and is not identical to the raw render dataset.
+
+Current counted-scope logic is based on the render/question dataset with additional exclusions.
+
+Current exclusions include:
+
+1. datapoints where:
+   datapoint_kind = 'xbrl_technical'
+
+2. temporary Scope 3-dependent B3 datapoints:
+   - GrossScope3GreenhouseGasEmissions
+   - TotalGrossLocationBasedGHGEmissions
+   - TotalGrossMarketBasedGHGEmissions
+   - TotalLocationBasedGreenhouseGasEmissionsIntensityValue
+   - TotalMarketBasedGreenhouseGasEmissionsIntensityValue
+
+These Scope 3 exclusions are temporary until explicit branch activation is implemented.
+
+---
+
+## Answer State Model (Legacy)
+
+N/A representation:
+
+value_jsonb -> { "na": true }
+
+Answered:
+
+- any valid typed value stored in the correct column
+- including 0
+- including false
+
+Important legacy note:
+
+The legacy field name answered in section payload is historical naming.
+Operationally it has been used by UI as the completion numerator.
+
+New UI must not rely on this ambiguous legacy naming.
+
+---
+
+## Completion Formula (Legacy)
+
+Legacy UI has historically interpreted:
+
+answered = completion numerator
+
+For unambiguous completion semantics, use:
+
+get_vsme_ctas_for_report_v2
+
+---
+
+## Current Return Shape (JSON)
+
+Current implementation returns:
+
+{
+  "continue_section_code": "B1",
+  "suggested_section_code": "B2",
+  "sections": [
+    {
+      "section_code": "B1",
+      "answered": 11,
+      "total": 30,
+      "progress_ratio": 0.36,
+      "last_updated_at": "timestamp"
+    }
+  ]
+}
+
+Notes:
+
+- answered is legacy naming
+- total = completion-scope denominator
+- progress_ratio = answered / total
+- last_updated_at = latest answer update in that section’s completion dataset
+
+Export readiness must be informative and never blocking.
+
+---
+
+## CTA-driven frontend contract (Legacy)
+
+The following UI surfaces should be migrated away from this RPC:
+
+- report status card
+- sections card
+- sticky header / section navigation progress
+- report settings section totals
+
+New UI consumers must use get_vsme_ctas_for_report_v2.
+
+---
+
+# 4. get_vsme_ctas_for_report_v2(p_report_id uuid)
+
+Status: Active / authoritative completion-progress RPC
+
+Used by:
+
+- report status card
+- sections card
+- sticky header / section navigation
+- report settings section totals
+- progress indicators
+
+---
+
+## Purpose
+
+Return deterministic progress and readiness summary for the report using explicit completion semantics.
+
+This function defines the authoritative completion/progress dataset used by current UI.
+
+Important rule:
+
+Displayed totals must come from this RPC, not from client-side recomputation over render rows.
+
+---
+
+## Dataset Authority
+
+get_vsme_ctas_for_report_v2 is completion-aware and is not identical to the raw render dataset.
+
+Current counted-scope logic is based on the render/question dataset with additional exclusions.
+
+Current exclusions include:
+
+1. datapoints where:
+   datapoint_kind = 'xbrl_technical'
+
+2. temporary Scope 3-dependent B3 datapoints:
+   - GrossScope3GreenhouseGasEmissions
+   - TotalGrossLocationBasedGHGEmissions
+   - TotalGrossMarketBasedGHGEmissions
+   - TotalLocationBasedGreenhouseGasEmissionsIntensityValue
+   - TotalMarketBasedGreenhouseGasEmissionsIntensityValue
+
+These Scope 3 exclusions are temporary until explicit branch activation is implemented.
 
 ---
 
@@ -493,34 +727,46 @@ value_jsonb -> { "na": true }
 
 Answered:
 
-- valid typed value stored in correct column  
-OR  
-- value_jsonb.na = true  
+- any valid typed value stored in the correct column
+- including 0
+- including false
 
-Missing:
+Specifically, answered_count includes presence in any of:
 
-- in-scope AND not answered  
-
-Operationally, Missing means:
-
-- no disclosure_answer row exists  
-OR
-- a disclosure_answer row exists but all typed value columns are empty/null  
-AND
-- value_jsonb.na is not true
+- value_text
+- value_number
+- value_numeric
+- value_integer
+- value_date
+- value_boolean
 
 N/A:
 
-- explicit value_jsonb.na = true  
-- counted as Answered
+- explicit value_jsonb.na = true
+- not Missing
+- counts as Completed
+
+Missing:
+
+- in completion-scope
+- no typed value
+- and value_jsonb.na is not true
+
+Operationally, Missing means:
+
+- no disclosure_answer row exists
+OR
+- a disclosure_answer row exists but all typed value columns are empty/null
+AND
+- value_jsonb.na is not true
 
 Important clarification:
 
-Manual user-driven N/A and system-driven conditional child deactivation may both result in `value_jsonb.na = true`.
+Manual user-driven N/A and system-driven conditional child deactivation may both result in value_jsonb.na = true.
 
 For progress purposes, both are treated identically:
 
-- counted as Answered
+- counted as Completed
 - not counted as Missing
 
 The distinction is behavioral/UI-level, not progress-level.
@@ -529,9 +775,11 @@ The distinction is behavioral/UI-level, not progress-level.
 
 ## Completion Formula
 
-completion =
+completed = answered_count + na_count
 
-(Answered + N/A) / total_in_scope
+missing_count = total - completed
+
+progress_ratio = completed / total
 
 ---
 
@@ -539,53 +787,59 @@ completion =
 
 If total_in_scope_questions = 0:
 
-overall.missing = 0  
-overall.progress_ratio = 1.0  
+- missing_count = 0
+- progress_ratio = 1.0
+- continue_section_code may be NULL
+- suggested_section_code may be NULL
 
-sections[].missing = 0  
-sections[].progress_ratio = 1.0  
-
-continue_section_code may be NULL  
-suggested_section_code may be NULL  
-
-A report with zero eligible questions is considered complete.
+A report with zero eligible completion-scope questions is considered complete.
 
 ---
 
 ## Aggregation Consistency Requirement
 
-overall.total = sum(sections.total)
+If an overall block is present in a given implementation, it must satisfy:
 
-overall.answered = sum(sections.answered)
-
-overall.missing = sum(sections.missing)
+- overall.total = sum(sections.total)
+- overall.completed = sum(sections.completed)
+- overall.missing_count = sum(sections.missing_count)
 
 Deviation indicates a scope or aggregation bug.
 
+If the current implementation returns only section aggregates + continue/suggested section codes, frontend must aggregate totals from those authoritative section values rather than recomputing from raw question rows.
+
 ---
 
-## Returns (JSON)
+## Current Return Shape (JSON)
+
+Current implementation returns:
 
 {
+  "continue_section_code": "B1",
+  "suggested_section_code": "B2",
   "sections": [
     {
       "section_code": "B1",
       "total": 30,
-      "answered": 11,
-      "missing": 19,
-      "progress_ratio": 0.36,
+      "completed": 11,
+      "answered_count": 9,
+      "na_count": 2,
+      "missing_count": 19,
+      "progress_ratio": 0.3666666667,
       "last_updated_at": "timestamp"
     }
-  ],
-  "overall": {
-    "total": 120,
-    "answered": 85,
-    "missing": 35,
-    "progress_ratio": 0.71
-  },
-  "continue_section_code": "B1",
-  "suggested_section_code": "B2"
+  ]
 }
+
+Notes:
+
+- completed = authoritative completion numerator
+- answered_count = typed answers only
+- na_count = explicit N/A rows
+- missing_count = total - completed
+- total = completion-scope denominator
+- progress_ratio = completed / total
+- last_updated_at = latest answer update in that section’s completion dataset
 
 Export readiness must be informative and never blocking.
 
@@ -597,7 +851,7 @@ Table-style sections do NOT define an alternative progress model.
 
 Even if UI renders one visual block containing multiple related datapoints:
 
-- progress still derives from the in-scope question dataset
+- progress still derives from completion-scope dataset
 - answer state still derives from disclosure_answer rows
 - grouped rendering must not collapse multiple answer rows into one artificial progress row unless DB/RPC explicitly defines that model
 
@@ -605,7 +859,44 @@ This keeps progress deterministic and consistent with the returned question data
 
 ---
 
-# 4. prefill_company_profile_into_open_reports(p_company_id uuid)
+## CTA-driven frontend contract
+
+The following UI surfaces must use CTA v2 data as the source of truth for displayed counts:
+
+- report status card
+- sections card
+- sticky header / section navigation progress
+- report settings section totals
+
+They must not display stale totals from:
+
+- get_vsme_questions_for_report
+- get_vsme_questions_for_report_v2
+- get_vsme_ctas_for_report
+- local factQuestions filters
+- client-side raw section row counts
+
+Field mapping contract:
+
+Sections panel:
+- numerator = completed
+- denominator = total
+
+Sticky header:
+- Answered = answered_count
+- N/A = na_count
+- Missing = missing_count
+- Progress = progress_ratio
+
+Report status card:
+- Questions = sum(total)
+- Completed = sum(completed)
+- Progress = sum(completed) / sum(total)
+- N/A count text = sum(na_count)
+
+---
+
+# 5. prefill_company_profile_into_open_reports(p_company_id uuid)
 
 Status: Active / helper RPC
 
@@ -651,10 +942,11 @@ This RPC must only prefill when the target answer is missing.
 
 Safe-to-prefill condition:
 
-- no disclosure_answer row exists  
+- no disclosure_answer row exists
 OR
 - disclosure_answer row exists but has no typed value:
   - value_text empty/null
+  - value_number null
   - value_numeric null
   - value_integer null if relevant
   - value_date null
@@ -682,6 +974,8 @@ Metadata must be merged with existing value_jsonb rather than blindly replaced.
 
 value_jsonb must remain non-null in storage.
 
+Prefill must not create or remove N/A state.
+
 ---
 
 ## Return Value
@@ -692,11 +986,11 @@ Returns INTEGER:
 
 Example:
 
-0  
-→ nothing eligible to prefill
+- 0
+  → nothing eligible to prefill
 
-3  
-→ three answers were newly inserted / updated from company profile
+- 3
+  → three answers were newly inserted / updated from company profile
 
 ---
 
@@ -715,7 +1009,7 @@ No client-side heuristics are allowed.
 
 ---
 
-# 5. Questionnaire Interaction Metadata (non-RPC scope authority)
+# 6. Questionnaire Interaction Metadata (non-RPC scope authority)
 
 Questionnaire Interaction Metadata is currently loaded separately from core question RPCs.
 
@@ -733,6 +1027,7 @@ Used by UI for:
 - questionnaire flow improvements
 - technical row hiding
 - table/block rendering support
+- composite-card structure
 
 Important contract:
 
@@ -741,9 +1036,9 @@ These tables are NOT scope authority.
 They do NOT replace:
 
 - get_vsme_questions_for_report_v2
-- get_vsme_ctas_for_report
+- get_vsme_ctas_for_report_v2
 
-They only structure the already in-scope questionnaire dataset returned by RPC.
+They only structure the already in-scope render/question dataset returned by RPC.
 
 ---
 
@@ -765,7 +1060,7 @@ For conditional child deactivation, current UI behavior may:
 - clear typed child values
 - set value_jsonb.na = true
 
-This is UI interaction behavior only.  
+This is UI interaction behavior only.
 Progress and scope still come from RPC + DB answer state.
 
 ---
@@ -776,20 +1071,24 @@ B3 currently uses richer section rendering for a table-style datapoint pattern.
 
 Key principles:
 
-- multiple related datapoints may be rendered in one table row
+- multiple related datapoints may be rendered in one table row / card
 - local UI state may be used for stable editing / debounce behavior
 - deterministic persistence still happens per underlying datapoint / question row
 - subtotal and grand-total behavior must not redefine source-of-truth answer logic
 - clear semantics must result in deterministic DB state
 
-This is still UI interaction behavior only.  
+This is still UI interaction behavior only.
 Scope and progress still come from RPC + DB answer state.
+
+Important current case:
+
+Some B3 datapoints are intentionally excluded from completion/progress until Scope 3 activation is implemented, even if related render flows already exist.
 
 ---
 
-# 6. Section Visibility Contract
+# 7. Section Visibility Contract
 
-Sections are derived from the RPC dataset.
+Sections displayed in UI must derive from authoritative completion totals, not from raw row counts.
 
 Rule:
 
@@ -799,18 +1098,20 @@ This prevents:
 
 0 / 0 sections appearing in navigation.
 
-Section lists must be derived only from the RPC dataset.
+Section lists used for progress/navigation should be derived from CTA dataset.
 
-Sections panel header convention in current UI:
+Section render pages may still use render dataset internally to build question/group layouts.
+
+Section panel header convention in current UI:
 
 - left: Sections
 - right: Completion
 
-No global numeric total should be shown in the header.
+No alternative global total should be shown there unless it is CTA-derived.
 
 ---
 
-# 7. Security Model
+# 8. Security Model
 
 Access control enforced by:
 
@@ -828,7 +1129,7 @@ Questionnaire Interaction Metadata is shared metadata and must not override RLS-
 
 ---
 
-# 8. Single Source of Truth
+# 9. Single Source of Truth
 
 Scope, progress and readiness MUST be computed in DB.
 
@@ -840,6 +1141,7 @@ UI:
 - must not redefine unit resolution
 - must not reinterpret answer states
 - must not use company table values as a live substitute for disclosure_answer
+- must not compute displayed completion totals from raw render rows when CTA data exists
 
 Company profile edits may trigger deterministic helper prefills, but disclosure_answer remains the report-facing snapshot.
 

@@ -2,7 +2,7 @@
 
 This document records known architectural limits and intentional technical debts.
 
-These items are **documented consciously** and are **not bugs** unless explicitly stated.
+These items are documented consciously and are not bugs unless explicitly stated.
 
 Do not “fix” them during normal feature work unless the change is explicitly approved and the architecture documents are updated.
 
@@ -40,7 +40,7 @@ This is acceptable for the current architecture.
 
 # 2) disclosure_answer unique constraint duplication
 
-The database currently contains **two UNIQUE constraints** on:
+The database currently contains two UNIQUE constraints on:
 
 (report_id, question_id)
 
@@ -57,7 +57,7 @@ Rules:
 - Do NOT attempt to “clean this up” during feature work
 - Do NOT drop constraints without full migration planning
 
-Schema is considered **stable**.
+Schema is considered stable.
 
 ---
 
@@ -99,9 +99,9 @@ Do not silently change RLS behavior without updating:
 
 # 4) Company profile vs report snapshot model
 
-Company data (table `company`) represents **current master data**.
+Company data (table `company`) represents current master data.
 
-Reports are **snapshots**.
+Reports are snapshots.
 
 Report answers live in:
 
@@ -114,7 +114,7 @@ Therefore:
 
 Company profile data may only be used for:
 
-**prefill of missing answers**.
+prefill of missing answers.
 
 Prefill occurs via RPC:
 
@@ -134,7 +134,7 @@ Helper RPC:
 
 prefill_company_profile_into_open_reports(company_id)
 
-Currently pre-fills only **selected overlapping company fields**, primarily:
+Currently pre-fills only selected overlapping company fields, primarily:
 
 - B1 identity fields
 - company address information
@@ -162,7 +162,7 @@ Prefill RPC intentionally ignores reports where:
 
 report.status = 'submitted'
 
-Submitted reports are treated as **immutable snapshots**.
+Submitted reports are treated as immutable snapshots.
 
 Changing company profile data must never modify:
 
@@ -194,9 +194,9 @@ Example combined:
 
 { "na": true, "source": "company_profile" }
 
-This metadata model is intentionally **lightweight**.
+This metadata model is intentionally lightweight.
 
-It is **not versioned**.
+It is not versioned.
 
 Future evolution may introduce:
 
@@ -208,7 +208,7 @@ Future evolution may introduce:
 
 # 8) JSON merge safety relies on application discipline
 
-Correct metadata updates must **merge JSON objects**, not overwrite them.
+Correct metadata updates must merge JSON objects, not overwrite them.
 
 Correct pattern:
 
@@ -228,7 +228,7 @@ Currently enforced by:
 
 Future improvement possibility:
 
-Introduce a **DB trigger guardrail** preventing destructive overwrites.
+Introduce a DB trigger guardrail preventing destructive overwrites.
 
 This is not implemented yet.
 
@@ -256,7 +256,7 @@ This coupling is intentional because it avoids:
 - fuzzy matching
 - non-deterministic behavior
 
-Prefill must remain **catalog-driven**.
+Prefill must remain catalog-driven.
 
 ---
 
@@ -283,7 +283,53 @@ This constraint simplifies:
 
 ---
 
-# 11) Pack expansion relies on datapoint mapping
+# 11) Render dataset vs completion dataset
+
+Two RPC datasets exist and are intentionally different.
+
+Render dataset:
+
+get_vsme_questions_for_report_v2
+
+Used for:
+
+- rendering question UI
+- loading question metadata
+- questionnaire interaction layer
+
+Completion dataset:
+
+get_vsme_ctas_for_report_v2
+
+Used for:
+
+- section totals
+- completion metrics
+- progress indicators
+- report status card
+- sticky header progress
+- section navigation metrics
+
+These datasets may legitimately differ.
+
+Examples:
+
+- technical datapoints present in render dataset
+- optional branch datapoints
+- temporary exclusions from completion totals
+
+UI must never assume that render row count equals completion totals.
+
+Completion logic must always use CTA RPC.
+
+Legacy note:
+
+get_vsme_ctas_for_report remains temporarily for backward compatibility only.
+New UI must use get_vsme_ctas_for_report_v2.
+
+---
+
+# 12) Pack expansion relies on datapoint mapping
 
 Add-on packs rely on:
 
@@ -301,7 +347,7 @@ All pack expansion must happen via RPC joins.
 
 ---
 
-# 12) Unit override column exists but is unused
+# 13) Unit override column exists but is normally unused
 
 disclosure_answer.unit exists as an optional override column.
 
@@ -309,7 +355,7 @@ However:
 
 MVP rule:
 
-disclosure_answer.unit remains NULL.
+disclosure_answer.unit normally remains NULL.
 
 Unit resolution currently relies entirely on:
 
@@ -321,27 +367,34 @@ This is intentionally not implemented yet to maintain deterministic reporting.
 
 ---
 
-# 13) Legacy RPC functions remain temporarily
+# 14) Legacy RPC functions remain temporarily
 
-Legacy RPC:
+Legacy RPCs:
 
-get_vsme_questions_for_report
+- get_vsme_questions_for_report
+- get_vsme_ctas_for_report
 
-Still exists for compatibility.
+Still exist for compatibility.
 
 New features must use:
 
-get_vsme_questions_for_report_v2
+- get_vsme_questions_for_report_v2
+- get_vsme_ctas_for_report_v2
 
-Legacy RPC may be removed later once all clients migrate.
+Legacy RPCs may be removed later once all clients migrate.
 
 Until then:
 
-Do not delete legacy RPC.
+Do not delete legacy RPCs.
+
+Important note:
+
+get_vsme_ctas_for_report uses legacy naming and ambiguous completion semantics.
+It must not be used by new progress/completion UI.
 
 ---
 
-# 14) Questionnaire interaction metadata is UX-only
+# 15) Questionnaire interaction metadata is UX-only
 
 Questionnaire interaction metadata tables include:
 
@@ -358,21 +411,95 @@ These tables define:
 
 Important limitation:
 
-They do **not** define scope.
+They do not define scope.
 
-They do **not** define progress.
+They do not define progress.
 
-They do **not** influence export readiness.
+They do not influence export readiness.
 
-They are purely **UX structuring metadata**.
+They are purely UX structuring metadata.
 
 Scope and progress remain controlled by RPC logic.
 
 ---
 
-# 15) Schema stability principle
+# 16) Cross-section derived datapoint coupling
 
-The database schema is currently treated as **stable**.
+Some datapoints depend on values from other sections.
+
+Example:
+
+B3 GHG intensity metrics depend on:
+
+- emissions values (B3)
+- turnover (B1)
+
+This creates cross-section coupling.
+
+Derived datapoints may:
+
+- be recomputed in UI
+- be persisted in disclosure_answer
+- require recomputation when source values change
+
+This behaviour is intentional.
+
+The architecture currently allows:
+
+- derived values stored in disclosure_answer
+- recalculation triggered by UI logic
+
+Future improvements may introduce:
+
+- DB-level derived datapoint triggers
+- deterministic recomputation RPC
+
+This is not implemented yet.
+
+---
+
+# 17) Temporary B3 completion exclusions
+
+Some datapoints are currently excluded from completion totals.
+
+Examples:
+
+- GrossScope3GreenhouseGasEmissions
+- TotalGrossLocationBasedGHGEmissions
+- TotalGrossMarketBasedGHGEmissions
+- TotalLocationBasedGreenhouseGasEmissionsIntensityValue
+- TotalMarketBasedGreenhouseGasEmissionsIntensityValue
+
+Reasons:
+
+- conditional reporting requirements
+- incomplete Scope 3 flows
+- composite card handling
+
+These exclusions exist in completion RPC logic.
+
+Current authoritative implementation:
+
+get_vsme_ctas_for_report_v2
+
+Render RPC may still return these rows.
+
+This mismatch is intentional until the B3 model stabilizes.
+
+Important debugging note:
+
+If B3 totals jump unexpectedly, verify both:
+
+- xbrl_technical exclusion
+- temporary Scope 3 exclusion list
+
+before changing frontend logic.
+
+---
+
+# 18) Schema stability principle
+
+The database schema is currently treated as stable.
 
 Normal feature work should not introduce:
 
@@ -394,7 +521,7 @@ Core tables considered stable:
 - disclosure_answer
 - vsme_datapoint
 
-Any schema-level refactor must be treated as an **explicit architecture change**.
+Any schema-level refactor must be treated as an explicit architecture change.
 
 ---
 

@@ -49,13 +49,13 @@ This defines the correct VSME unit globally.
 
 This is framework metadata.
 
-NOT report-specific.
+Not report-specific.
 
 ---
 
 # 3. Unit Resolution Order (RPC Contract)
 
-RPC used by UI:
+RPC used by UI render layer:
 
 get_vsme_questions_for_report_v2
 
@@ -69,13 +69,13 @@ coalesce(
 
 Priority:
 
-1. disclosure_answer.unit  
-   optional per-report override (rare, not used in MVP)
+1. disclosure_answer.unit
+   optional per-report override slot
 
-2. vsme_datapoint.unit  
+2. vsme_datapoint.unit
    canonical source of truth
 
-3. disclosure_question.unit  
+3. disclosure_question.unit
    legacy fallback only
 
 UI must rely only on the RPC-returned unit.
@@ -84,26 +84,35 @@ Unit logic must never be implemented client-side.
 
 ---
 
-# 4. MVP Rule: disclosure_answer.unit is NOT used
+# 4. MVP Rule: disclosure_answer.unit is normally unused
 
-For MVP implementations:
+For current MVP flows:
 
-disclosure_answer.unit remains NULL.
+disclosure_answer.unit is normally NULL.
 
-All unit resolution comes from:
+In normal user flows, effective unit resolution comes from:
 
 vsme_datapoint.unit
 
 This ensures:
 
 - deterministic unit behavior
-- no per-report unit drift
+- no per-report unit drift by default
 - export consistency
 - simplified client logic
 
-Future versions may support report-specific unit overrides.
+Important clarification:
 
-This is intentionally disabled in MVP.
+disclosure_answer.unit still exists in the schema and in the RPC resolution order.
+
+So the correct statement is:
+
+- supported by contract
+- normally not written in MVP flows
+
+Future versions may support deliberate report-specific unit overrides.
+
+This is not a normal MVP path.
 
 ---
 
@@ -119,15 +128,15 @@ disclosure_answer.value_text
 
 Example values:
 
-EUR  
-USD  
-CZK  
+EUR
+USD
+CZK
 
 template_currency itself has:
 
 vsme_datapoint.unit = NULL
 
-It defines **reporting currency context only**.
+It defines reporting currency context only.
 
 Other monetary datapoints still use their canonical unit:
 
@@ -135,14 +144,14 @@ vsme_datapoint.unit = EUR
 
 Example:
 
-Assets → unit EUR  
-Revenue → unit EUR  
+Assets → unit EUR
+Revenue → unit EUR
 
 Important architectural rule:
 
 vsme_datapoint.unit remains the canonical unit contract.
 
-template_currency defines the **display currency context for the report**, not the canonical datapoint unit.
+template_currency defines the display/reporting currency context for the report, not the canonical datapoint unit.
 
 UI may display:
 
@@ -156,9 +165,9 @@ Important:
 
 Stored numeric values remain unit-agnostic.
 
-Currency context is purely presentation logic.
+Currency context is presentation logic.
 
-Currency does NOT override vsme_datapoint.unit.
+Currency does not override vsme_datapoint.unit.
 
 ---
 
@@ -166,19 +175,24 @@ Currency does NOT override vsme_datapoint.unit.
 
 Units belong to datapoints.
 
-NOT to questions.  
-NOT to answers.  
-NOT to reports.
+Not to questions.
+Not to reports.
+Not to normal answer-state logic.
 
 Mapping chain:
 
-vsme_datapoint.id  
-→ vsme_datapoint.unit  
-→ disclosure_question.vsme_datapoint_id  
-→ RPC resolves unit  
+vsme_datapoint.id
+→ vsme_datapoint.unit
+→ disclosure_question.vsme_datapoint_id
+→ RPC resolves unit
 → UI displays unit
 
 This guarantees consistent unit usage across reports.
+
+Important clarification:
+
+disclosure_answer.unit may exist as an override slot,
+but canonical unit ownership still belongs to vsme_datapoint.
 
 ---
 
@@ -188,20 +202,20 @@ Units must match VSME recommended units.
 
 Examples:
 
-Currency datapoints → EUR  
-Water consumption → m3  
-Waste mass → kg  
-Energy consumption → MWh  
-Emissions → tCO2e  
-Area → m2  
-Count → count  
+Currency datapoints → EUR
+Water consumption → m3
+Waste mass → kg
+Energy consumption → MWh
+Emissions → tCO2e
+Area → m2
+Count → count
 Percentage → %
 
 Unit selection is defined at datapoint level.
 
-Never per answer.
-
-Never per report.
+Never inferred per answer.
+Never inferred per report.
+Never derived from UI widget choice.
 
 ---
 
@@ -209,7 +223,7 @@ Never per report.
 
 Unit resolution must be deterministic.
 
-Same datapoint → same unit.
+Same datapoint + same DB state → same resolved unit.
 
 No client logic allowed.
 
@@ -220,6 +234,10 @@ Never inferred from:
 - question_text
 - example_answer
 - user input
+- composite card layout
+- grouped questionnaire structure
+
+Grouped/table-style rendering does not redefine unit authority.
 
 ---
 
@@ -231,34 +249,58 @@ Display the unit returned from RPC.
 
 Example:
 
-value: 15000000  
+value: 15000000
 unit: EUR
 
 Display:
 
 15000000 EUR
 
-UI must NOT:
+UI must not:
 
 - infer currency
 - derive units from template_currency
 - guess units
 - hardcode units
+- treat grouped/multi-member cards as having their own independent unit logic
 
 RPC is authoritative.
 
 ---
 
-# 10. Export Contract (Future XBRL)
+# 10. Composite / Multi-Member Pattern Clarification
+
+Some sections render multiple related datapoints in one visual block.
+
+Example:
+
+- renewable member
+- non-renewable member
+- total fact
+
+Even in these cases:
+
+- each datapoint retains its own canonical unit from vsme_datapoint.unit
+- RPC remains responsible for resolved unit output
+- UI grouping does not redefine unit semantics
+
+Important rule:
+
+Composite rendering is a presentation concern.
+It must not become an alternative unit-resolution layer.
+
+---
+
+# 11. Export Contract (Future XBRL)
 
 Units will map to XBRL units.
 
 Example mappings:
 
-EUR → iso4217:EUR  
-kg → xbrli:kg  
-m3 → xbrli:m3  
-MWh → custom energy unit mapping  
+EUR → iso4217:EUR
+kg → xbrli:kg
+m3 → xbrli:m3
+MWh → custom energy unit mapping
 
 Correct unit definition is required for valid XBRL export.
 
@@ -266,7 +308,7 @@ This contract ensures export compatibility.
 
 ---
 
-# 11. Validation Queries
+# 12. Validation Queries
 
 Audit datapoints without unit:
 
@@ -278,6 +320,7 @@ and id not in ('template_currency');
 Expected result:
 
 0 rows
+or only explicitly approved non-unit datapoints
 
 ---
 
@@ -286,32 +329,37 @@ Audit numeric datapoints without unit:
 select id, value_type, unit
 from vsme_datapoint
 where value_type in ('numeric','integer')
-and unit is null;
+and unit is null
+and id not in ('template_currency');
 
 Expected result:
 
 0 rows
+or only explicitly approved exceptions
 
 ---
 
-# 12. Guardrails
+# 13. Guardrails
 
 Never:
 
 - store unit only in disclosure_question
 - derive unit in UI
-- allow inconsistent units per report
-- change unit per answer
+- allow inconsistent units per report by default
+- change unit implicitly per answer
+- infer unit from template_currency
+- infer unit from composite/grouped layout
 
 Always:
 
 - define unit in vsme_datapoint
 - resolve unit via RPC
 - treat vsme_datapoint.unit as canonical
+- treat disclosure_answer.unit as optional override slot, not normal MVP behavior
 
 ---
 
-# 13. Summary
+# 14. Summary
 
 Unit authority:
 

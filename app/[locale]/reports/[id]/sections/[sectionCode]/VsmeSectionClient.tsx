@@ -2484,6 +2484,15 @@ export default function VsmeSectionClient() {
     const customHeader = options?.customHeader ?? null;
     const compactShellClassName = options?.compactShellClassName ?? null;
     const noLeftAccent = options?.noLeftAccent === true;
+    const isB1CompanySizeCard = normalizedSectionCode === 'B1' && noLeftAccent && !isCompact;
+    const inputBlockSpacingClass = isB1CompanySizeCard ? 'col-span-2 mt-1.5' : 'mt-1.5';
+    const questionTextClass = isCompact ? 'text-sm font-semibold' : (isB1CompanySizeCard ? 'text-sm font-medium' : 'text-base font-semibold');
+    const numberTextClass = isB1CompanySizeCard ? 'mr-2 min-w-[3rem] shrink-0 text-[11px] font-medium leading-none text-gray-500' : 'mr-2 min-w-[3rem] shrink-0 text-xs font-medium leading-none text-gray-500';
+    const guidanceTextClass = isB1CompanySizeCard ? 'block w-full pr-2 text-xs leading-5 text-gray-500' : 'text-sm';
+    const textInputClass = isB1CompanySizeCard ? 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400' : 'w-full px-3 py-2 border border-gray-300 rounded placeholder:text-slate-400 placeholder:italic';
+    const selectInputClass = isB1CompanySizeCard ? 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded bg-white' : 'w-full px-3 py-2 border border-gray-300 rounded bg-white';
+    const numberInputClass = isB1CompanySizeCard ? 'h-8 flex-1 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400' : 'flex-1 w-full px-3 py-2 border border-gray-300 rounded placeholder:text-slate-400 placeholder:italic';
+    const dateInputClass = isB1CompanySizeCard ? 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded' : 'w-full px-3 py-2 border border-gray-300 rounded';
     const questionId = String(q.question_id ?? '');
     const t = String(q.answer_type ?? '').toLowerCase();
     const a = answersById[questionId] ?? {};
@@ -2529,7 +2538,7 @@ export default function VsmeSectionClient() {
       <li
         key={questionId}
         className={[
-          isCompact ? (compactShellClassName ?? 'h-full flex flex-col p-2 transition-colors') : (noLeftAccent ? (normalizedSectionCode === 'B1' ? 'rounded-lg border border-gray-200 p-4 transition-colors' : 'rounded-lg shadow border border-gray-200 p-4 transition-colors') : 'rounded-lg shadow border border-gray-200 border-l-4 p-4 transition-colors'),
+          isCompact ? (compactShellClassName ?? 'h-full flex flex-col p-2 transition-colors') : (noLeftAccent ? (normalizedSectionCode === 'B1' ? 'rounded-lg border border-gray-200 bg-white px-3 pt-3 pb-2' : 'rounded-lg shadow border border-gray-200 p-4 transition-colors') : 'rounded-lg shadow border border-gray-200 border-l-4 p-4 transition-colors'),
           isCompact
             ? (isNa ? 'text-slate-500' : 'text-gray-900')
             : (noLeftAccent ? (isNa ? 'bg-slate-50 text-slate-500' : 'bg-white text-gray-900') : (isNa ? 'border-l-slate-300 bg-slate-50 text-slate-500' : 'border-l-blue-500 bg-white text-gray-900')),
@@ -2537,43 +2546,76 @@ export default function VsmeSectionClient() {
       >
         {customHeader}
 
-        {!hideTopRow ? (
-          <div className={isCompact ? 'flex items-center justify-between gap-4' : 'flex items-start justify-between gap-3 pb-2 border-b border-slate-100'}>
-            <div className="flex items-baseline flex-1 min-w-0">
-              {!isCompact && (
-                <span className="mr-2 min-w-[3rem] shrink-0 text-xs font-medium leading-none text-gray-500">{idx + 1}/{total}</span>
-              )}
-              {!hideQuestionTitle && (
-                <span className={[isCompact ? 'text-sm font-semibold' : 'text-base font-semibold', isNa ? 'text-slate-600' : 'text-gray-900'].join(' ')}>
-                  {renderedQuestionText}
-                </span>
-              )}
-            </div>
-            <label className="flex items-center gap-3 shrink-0 select-none cursor-pointer bg-slate-50 rounded-full px-3 py-1">
-              <span className="text-xs text-slate-600">Not applicable</span>
-              <div className="relative">
-                <input
-                  type="checkbox"
-                  checked={isNa}
-                  onChange={(e) => void toggleNA(questionId, e.target.checked)}
-                  className="sr-only peer"
-                />
-                <div className="w-10 h-5 bg-gray-300 peer-checked:bg-gray-400 rounded-full transition-colors" />
-                <div className="absolute left-0.5 top-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform peer-checked:translate-x-5" />
+        <div className={isB1CompanySizeCard ? 'grid grid-cols-[1fr_auto] gap-x-3' : ''}>
+          {!hideTopRow ? (
+            isB1CompanySizeCard ? (
+              <>
+                <div className="min-w-0 mb-2.5 pb-0.5 border-b border-slate-100">
+                  <div className="flex items-baseline min-w-0">
+                    {!isCompact && (
+                      <span className={numberTextClass}>{idx + 1}/{total}</span>
+                    )}
+                    {!hideQuestionTitle && (
+                      <span className={[questionTextClass, isNa ? 'text-slate-600' : 'text-gray-900'].join(' ')}>
+                        {renderedQuestionText}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="mb-2.5 pb-0.5 border-b border-slate-100">
+                  <label className="flex items-center gap-1.5 px-2 py-0.5 shrink-0 select-none cursor-pointer bg-slate-50 rounded-full">
+                    <span className="text-[10px] font-normal text-gray-400">Not applicable</span>
+                    <div className="relative">
+                      <input
+                        type="checkbox"
+                        checked={isNa}
+                        onChange={(e) => void toggleNA(questionId, e.target.checked)}
+                        className="sr-only peer"
+                      />
+                      <div className="w-8 h-4 bg-gray-300 peer-checked:bg-gray-400 rounded-full transition-colors" />
+                      <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
+                    </div>
+                  </label>
+                </div>
+              </>
+            ) : (
+              <div className={isCompact ? 'flex items-center justify-between gap-4' : 'flex items-start justify-between gap-2 pb-2 border-b border-slate-100'}>
+                <div className="flex items-baseline flex-1 min-w-0">
+                  {!isCompact && (
+                    <span className={numberTextClass}>{idx + 1}/{total}</span>
+                  )}
+                  {!hideQuestionTitle && (
+                    <span className={[questionTextClass, isNa ? 'text-slate-600' : 'text-gray-900'].join(' ')}>
+                      {renderedQuestionText}
+                    </span>
+                  )}
+                </div>
+                <label className="flex items-center gap-3 px-3 py-1 shrink-0 select-none cursor-pointer bg-slate-50 rounded-full">
+                  <span className="text-xs text-slate-600">Not applicable</span>
+                  <div className="relative">
+                    <input
+                      type="checkbox"
+                      checked={isNa}
+                      onChange={(e) => void toggleNA(questionId, e.target.checked)}
+                      className="sr-only peer"
+                    />
+                    <div className="w-10 h-5 bg-gray-300 peer-checked:bg-gray-400 rounded-full transition-colors" />
+                    <div className="absolute left-0.5 top-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform peer-checked:translate-x-5" />
+                  </div>
+                </label>
               </div>
-            </label>
-          </div>
-        ) : null}
-        {guidanceText && !hideGuidanceText ? (
-          <div className={["mt-2 text-sm leading-relaxed max-w-[80%]", isNa ? 'text-slate-500' : 'text-slate-600'].join(' ')}>{guidanceText}</div>
-        ) : null}
+            )
+          ) : null}
+          {guidanceText && !hideGuidanceText ? (
+            <div className={[`${isB1CompanySizeCard ? 'col-start-1 mt-0' : 'mt-2 leading-relaxed max-w-[80%]'} ${guidanceTextClass}`, isB1CompanySizeCard ? (isNa ? 'text-slate-500' : '') : (isNa ? 'text-slate-500' : 'text-gray-600')].join(' ')}>{guidanceText}</div>
+          ) : null}
 
-        {isNa ? (
-          <div className="mt-2 text-xs text-slate-500">Marked as Not applicable (answer preserved)</div>
-        ) : (
-          <div className={isCompact ? 'mt-auto' : ''}>
+          {isNa ? (
+            <div className={`${isB1CompanySizeCard ? 'col-span-2 mt-1' : 'mt-2'} text-xs text-slate-500`}>Marked as Not applicable (answer preserved)</div>
+          ) : (
+            <div className={[isCompact ? 'mt-auto' : '', isB1CompanySizeCard ? 'col-span-2' : ''].join(' ').trim()}>
             {(t === 'text' || t === 'string') && !isEnumText && (
-              <div className="mt-2">
+              <div className={inputBlockSpacingClass}>
                 <input
                   type="text"
                   value={a.value_text ?? ''}
@@ -2588,7 +2630,7 @@ export default function VsmeSectionClient() {
                     }
                   }}
                   onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
-                  className="w-full px-3 py-2 border border-gray-300 rounded placeholder:text-slate-400 placeholder:italic"
+                  className={textInputClass}
                   autoComplete="off"
                   placeholder={getPlaceholder(q, a)}
                 />
@@ -2596,7 +2638,7 @@ export default function VsmeSectionClient() {
             )}
 
             {t === 'boolean' && (
-              <div className="mt-2">
+              <div className={inputBlockSpacingClass}>
                 <select
                   value={a.value_boolean === true ? 'true' : a.value_boolean === false ? 'false' : ''}
                   onChange={(e) => {
@@ -2610,7 +2652,7 @@ export default function VsmeSectionClient() {
                     }));
                   }}
                   onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
-                  className="w-full px-3 py-2 border border-gray-300 rounded bg-white"
+                  className={selectInputClass}
                 >
                   <option value="">— Select —</option>
                   <option value="true">Yes</option>
@@ -2620,7 +2662,7 @@ export default function VsmeSectionClient() {
             )}
 
             {(t === 'number' || t === 'integer' || t === 'numeric') && (
-              <div className="mt-2 flex items-center gap-2">
+              <div className={`${inputBlockSpacingClass} flex items-center gap-2`}>
                 <input
                   type="number"
                   value={a.value_numeric ?? ''}
@@ -2638,15 +2680,15 @@ export default function VsmeSectionClient() {
                     }));
                   }}
                   onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
-                  className="flex-1 w-full px-3 py-2 border border-gray-300 rounded placeholder:text-slate-400 placeholder:italic"
+                  className={numberInputClass}
                   placeholder={getPlaceholder(q, a)}
                 />
-                {displayUnit ? <span className="text-xs text-gray-500 shrink-0">{displayUnit}</span> : null}
+                {displayUnit ? <span className={isB1CompanySizeCard ? 'text-[10px] font-normal text-gray-400 shrink-0' : 'text-xs text-gray-500 shrink-0'}>{displayUnit}</span> : null}
               </div>
             )}
 
             {t === 'date' && (
-              <div className="mt-2">
+              <div className={inputBlockSpacingClass}>
                 <input
                   type="date"
                   value={a.value_date ?? ''}
@@ -2658,13 +2700,13 @@ export default function VsmeSectionClient() {
                     }));
                   }}
                   onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
-                  className="w-full px-3 py-2 border border-gray-300 rounded"
+                  className={dateInputClass}
                 />
               </div>
             )}
 
             {(t === 'select' || isEnumText) && (
-              <div className="mt-2">
+              <div className={inputBlockSpacingClass}>
                 {!Array.isArray(allowed) || allowed.length === 0 ? (
                   <input
                     type="text"
@@ -2680,7 +2722,7 @@ export default function VsmeSectionClient() {
                       }
                     }}
                     onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
-                    className="w-full px-3 py-2 border border-gray-300 rounded"
+                    className={isB1CompanySizeCard ? 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded' : 'w-full px-3 py-2 border border-gray-300 rounded'}
                     autoComplete="off"
                     placeholder="Type…"
                   />
@@ -2698,7 +2740,7 @@ export default function VsmeSectionClient() {
                       }
                     }}
                     onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
-                    className="w-full px-3 py-2 border border-gray-300 rounded bg-white"
+                    className={isB1CompanySizeCard ? 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded bg-white' : 'w-full px-3 py-2 border border-gray-300 rounded bg-white'}
                   >
                     <option value="">— Select —</option>
                     {allowed.map((v) => (
@@ -2720,8 +2762,9 @@ export default function VsmeSectionClient() {
               {!isSaving && saveError ? <span className="text-red-600">Not saved</span> : null}
               {!isSaving && !saveError && recentlySaved ? <span className="text-emerald-600">Saved</span> : null}
             </div>
-          </div>
-        )}
+            </div>
+          )}
+        </div>
       </li>
     );
   };
@@ -2730,9 +2773,9 @@ export default function VsmeSectionClient() {
     <div className="min-h-screen bg-gray-50 p-8 pb-24">
       <div className="max-w-3xl mx-auto">
         {/* REPORT BOX (must be on top) */}
-        <div className="bg-white rounded-lg border border-gray-200 border-t-4 border-t-blue-500 shadow-sm p-4 mb-6">
+        <div className="mx-auto max-w-[640px] bg-white rounded-xl border border-gray-200 shadow-sm p-3 mb-6">
           <div className="flex items-center justify-between gap-3">
-            <div className="text-lg font-semibold text-gray-900">Report status</div>
+            <div className="text-base font-semibold text-gray-900">Report status</div>
             <Link
               href={`/${locale}/reports/${reportId}/questions`}
               className="shrink-0 inline-flex items-center rounded-md border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50"
@@ -2744,32 +2787,32 @@ export default function VsmeSectionClient() {
           <div className="mt-3 flex flex-wrap items-start gap-x-14 gap-y-4 max-w-[520px]">
             <div className="min-w-0">
               <div className="text-xs text-gray-500">Company</div>
-              <div className="text-base font-semibold text-gray-900">{reportInfo.companyName || '—'}</div>
+              <div className="text-sm font-medium text-gray-900">{reportInfo.companyName || '—'}</div>
             </div>
 
             <div className="min-w-0">
               <div className="text-xs text-gray-500">Year</div>
-              <div className="text-base font-semibold text-gray-900">{reportInfo.reportingYear || '—'}</div>
+              <div className="text-sm font-medium text-gray-900">{reportInfo.reportingYear || '—'}</div>
             </div>
 
             <div className="min-w-0">
               <div className="text-xs text-gray-500">Question set</div>
-              <div className="text-base font-semibold text-gray-900">{reportInfo.vsmeMode || 'Core'}</div>
+              <div className="text-sm font-medium text-gray-900">{reportInfo.vsmeMode || 'Core'}</div>
             </div>
           </div>
 
           <div className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
             <div>
               <span className="text-gray-500">Questions:</span>{' '}
-              <span className="font-semibold text-gray-900">{reportStats.total}</span>
+              <span className="font-medium text-gray-900">{reportStats.total}</span>
             </div>
             <div>
               <span className="text-gray-500">Completed:</span>{' '}
-              <span className="font-semibold text-gray-900">{reportStats.completedCount}</span>
+              <span className="font-medium text-gray-900">{reportStats.completedCount}</span>
             </div>
             <div>
               <span className="text-gray-500">Progress:</span>{' '}
-              <span className="font-semibold text-emerald-600">{reportStats.progressPct}%</span>
+              <span className="font-medium text-emerald-600">{reportStats.progressPct}%</span>
             </div>
           </div>
 
@@ -2791,20 +2834,22 @@ export default function VsmeSectionClient() {
         </div>
 
         {targetSectionCode && targetSectionCode !== normalizedSectionCode ? (
-          <div className="flex justify-center mt-6 mb-4">
-            <Link
-              href={`/${locale}/reports/${reportId}/sections/${targetSectionCode}`}
-              className="inline-flex items-center rounded-full bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-5 py-2.5 transition shadow-sm"
-            >
-              Continue {targetSectionCode} — {targetSectionTitle}
-            </Link>
+          <div className="mx-auto max-w-[640px] mt-6 mb-4 flex justify-end">
+            <div className="w-[360px] flex justify-end">
+              <Link
+                href={`/${locale}/reports/${reportId}/sections/${targetSectionCode}`}
+                className="flex w-full items-center rounded-full bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-5 py-2.5 transition shadow-sm"
+              >
+                Continue {targetSectionCode} — {targetSectionTitle}
+              </Link>
+            </div>
           </div>
         ) : null}
 
         {/* SECTIONS PANEL */}
-        <div className="mb-6 bg-white rounded-xl border border-gray-200 shadow-sm p-3">
-          <div className="flex items-center justify-between gap-3 mb-3">
-            <div className="text-lg font-semibold text-gray-900">Sections</div>
+        <div className="mx-auto max-w-[640px] mb-6 bg-white rounded-xl border border-gray-200 shadow-sm p-3">
+          <div className="flex items-center justify-between gap-3 mb-2.5">
+            <div className="text-base font-semibold text-gray-900">Sections</div>
             <div className="grid grid-cols-[64px_40px] gap-x-2 shrink-0 text-right">
               <div className="col-span-2 text-xs text-gray-500 text-center">Completion</div>
             </div>
@@ -2817,39 +2862,39 @@ export default function VsmeSectionClient() {
             const groupTotal = groupAggregates.totalByGroup[group] || 0;
             const groupPct = groupTotal > 0 ? Math.round((groupCompleted / groupTotal) * 100) : 0;
             return (
-            <div key={group}>
+            <div key={group} className="mt-2 first:mt-0">
               <button
                 type="button"
                 data-open={openGroup === group}
                 className={[
-                  'w-full flex items-center justify-between px-3 py-2 rounded-lg cursor-pointer transition-colors hover:bg-gray-50 border',
+                  'w-full flex items-center justify-between px-4 py-2 rounded-lg cursor-pointer transition-colors hover:bg-gray-50 border',
                   'focus:outline-none',
-                  group === openGroup ? 'bg-blue-50/40 border-blue-200' : 'bg-gray-50 border-gray-200',
+                  group === openGroup ? 'bg-blue-50/40 border-blue-100' : 'bg-gray-50 border-gray-200',
                 ].join(' ')}
                 onClick={() => setOpenGroup(group as SectionGroup)}
               >
                 <div className="min-w-0 flex-1 flex items-center gap-2">
                   <span className={[
                     'leading-tight',
-                    'text-sm font-semibold',
-                    group === currentGroup ? 'text-blue-700' : 'text-gray-900',
+                     'text-sm font-semibold',
+                    'text-gray-800',
                   ].join(' ')}>{group}</span>
                   <span className="text-gray-400 text-xs">{group === openGroup ? '▾' : '▸'}</span>
                 </div>
                 <div className="grid grid-cols-[64px_40px] gap-x-2 shrink-0 text-right tabular-nums">
-                  <div className="text-sm font-medium text-gray-600">
+                  <div className="text-xs font-medium text-gray-500">
                     {groupCompleted}/{groupTotal}
                   </div>
-                  <div className="text-sm font-medium text-gray-500">
+                  <div className="text-xs font-medium text-gray-500">
                     {groupPct}%
                   </div>
                 </div>
               </button>
 
               {openGroup === group && (
-                <ul className="mt-1 ml-2 pl-2 border-l border-gray-200 space-y-1">
+                <ul className="mt-1 divide-y divide-gray-100">
                   {sections.length === 0 ? (
-                    <li className="text-xs text-gray-500 px-3 py-2">No sections in this theme</li>
+                    <li className="text-xs text-gray-500 px-3 py-1.5">No sections in this theme</li>
                   ) : (
                     sections.map((section) => {
                       const isCurrent = section.code === normalizedSectionCode;
@@ -2857,10 +2902,10 @@ export default function VsmeSectionClient() {
                         <li
                           key={section.code}
                           className={[
-                            'flex items-center justify-between px-3 py-2 transition-colors',
+                            'flex items-center justify-between pl-6 pr-3 py-1.5 transition-colors',
                             isCurrent
                               ? 'bg-blue-50 border border-blue-200 rounded-lg'
-                              : 'rounded-md hover:bg-gray-50',
+                              : 'bg-white border border-transparent rounded-lg hover:bg-gray-50',
                           ].join(' ')}
                         >
                           <Link
@@ -2869,11 +2914,11 @@ export default function VsmeSectionClient() {
                           >
                             <span className={[
                               'leading-tight',
-                              isCurrent ? 'text-sm font-semibold text-blue-700' : 'text-sm font-normal text-gray-900',
+                               'text-sm font-normal text-gray-700',
                             ].join(' ')}>{section.code} — {section.title}</span>
                           </Link>
                           <div className="grid grid-cols-[64px_40px] gap-x-2 shrink-0 text-right tabular-nums">
-                            <div className="text-xs font-normal text-gray-400">{section.completed}/{section.total}</div>
+                            <div className="text-xs font-normal text-gray-500">{section.completed}/{section.total}</div>
                             <div></div>
                           </div>
                         </li>
@@ -2888,7 +2933,7 @@ export default function VsmeSectionClient() {
           </div>
         </div>
 
-        <div className="sticky top-16 z-50 mb-4 bg-white/95 backdrop-blur border-b border-gray-200">
+        <div className="sticky top-16 z-50 mb-4 mx-auto max-w-[640px] bg-white backdrop-blur-sm border-b border-gray-200">
           <div className="flex items-center justify-between px-3 py-2">
             <div className="min-w-0 text-base font-semibold text-gray-900 truncate">
               {sectionCode} — {sectionTitle}
@@ -2901,7 +2946,7 @@ export default function VsmeSectionClient() {
               Back to top
             </button>
           </div>
-          <div className="px-3 pb-2 text-xs text-gray-600">
+          <div className={`px-3 pb-2 ${normalizedSectionCode === 'B1' ? 'text-sm' : 'text-xs'} ${normalizedSectionCode === 'B1' ? 'text-gray-500' : 'text-gray-600'}`}>
             Answered: {sectionCompleteness.answered} · N/A: {sectionCompleteness.na} · Missing: {sectionCompleteness.missing} · {sectionCompleteness.pct}%
           </div>
         </div>
@@ -2921,7 +2966,7 @@ export default function VsmeSectionClient() {
         ) : (
           <>
             {isBSection && b1GroupedRenderModel?.hasMetadata && sectionRenderModel ? (
-              <div className="space-y-8">
+              <div className={normalizedSectionCode === 'B1' ? 'mx-auto max-w-[640px] space-y-4' : 'space-y-8'}>
                 {(() => {
                   const renderGroup = (group: any, startIndex: number, total: number) => {
                     const isPairGroup = group.kind === 'pair';
@@ -2932,8 +2977,9 @@ export default function VsmeSectionClient() {
 
                     return (
                       <div key={group.key} className={[
-                        'space-y-3 rounded-xl border bg-white p-4 shadow-sm',
-                        isCompanySizeGroup ? 'border-gray-200 border-l-4 border-l-blue-500' : 'border-gray-200',
+                        normalizedSectionCode === 'B1' ? 'space-y-1.5 rounded-lg border bg-white px-3 py-2' : 'space-y-3 rounded-xl border bg-white p-4 shadow-sm',
+                        normalizedSectionCode === 'B1' ? 'border-gray-200 border-l-[3px] border-l-blue-400' : 'border-gray-200',
+                        isCompanySizeGroup ? 'mx-auto max-w-[640px]' : '',
                       ].join(' ')}>
                         <div className="px-1 pb-2 text-base font-semibold text-gray-900 border-b border-gray-100">{group.title}</div>
                         {shouldRenderPairLayout ? (
@@ -2953,7 +2999,7 @@ export default function VsmeSectionClient() {
                               const questionId = String((q as any)?.question_id ?? '').trim();
                               return (
                                 <div key={`${questionId || idx}-wrap`}>
-                                  {renderQuestionCard(q, startIndex + idx, total, 'full', { noLeftAccent: isCompanySizeGroup })}
+                                  {renderQuestionCard(q, startIndex + idx, total, 'full', { noLeftAccent: normalizedSectionCode === 'B1' })}
                                 </div>
                               );
                             })}
@@ -3837,8 +3883,8 @@ export default function VsmeSectionClient() {
                     let runningIndex = 0;
 
                     const companyInfoBlock = companyInfoQuestions.length > 0 ? (
-                      <div className="space-y-3 rounded-xl border border-gray-200 border-l-4 border-l-blue-500 bg-white py-4 pr-4 pl-4 shadow-sm">
-                        <div className="mb-4 border-b border-gray-100 pb-2">
+                      <div className="space-y-1.5 rounded-lg border border-gray-200 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
+                        <div className="mb-2.5 border-b border-gray-100 pb-2">
                           <div className="text-base font-semibold text-gray-900">Company information</div>
                           <div className="mt-1 text-xs text-gray-500">Please provide basic information about your company below.</div>
                         </div>
@@ -3862,9 +3908,9 @@ export default function VsmeSectionClient() {
                             const displayUnit = rawDisplayUnit.toUpperCase() === 'MWH' ? 'MWh' : rawDisplayUnit;
 
                             return (
-                              <div key={`b1-company-info-${questionId || idx}`} className="grid grid-cols-[minmax(270px,390px)_1fr] items-center gap-x-4 py-2 border-b border-gray-200">
-                                  <div className={["pl-4 flex items-baseline text-sm font-semibold", isNa ? 'text-slate-500' : 'text-gray-900'].join(' ')}>
-                                    <span className="mr-2 min-w-[3rem] shrink-0 text-xs font-medium leading-none text-gray-500">{runningIndex + idx + 1}/{total}</span>
+                              <div key={`b1-company-info-${questionId || idx}`} className="grid grid-cols-[minmax(270px,390px)_1fr] items-center gap-x-4 py-1.5 border-b border-gray-200">
+                                  <div className={["pl-2 flex items-baseline text-sm font-medium", isNa ? 'text-slate-500' : 'text-gray-900'].join(' ')}>
+                                    <span className="mr-2 min-w-[3rem] shrink-0 text-[11px] font-medium leading-none text-gray-500">{runningIndex + idx + 1}/{total}</span>
                                     <span>{String((q as any)?.question_text ?? (q as any)?.title ?? 'Untitled question')}</span>
                                   </div>
 
@@ -3889,7 +3935,7 @@ export default function VsmeSectionClient() {
                                               }
                                             }}
                                             onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
-                                            className="w-full px-3 py-2 border border-gray-200 rounded placeholder:text-slate-400 placeholder:italic"
+                                            className="h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400"
                                             autoComplete="off"
                                             placeholder={getPlaceholder(q, a)}
                                           />
@@ -3909,7 +3955,7 @@ export default function VsmeSectionClient() {
                                               }));
                                             }}
                                             onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
-                                            className="w-full px-3 py-2 border border-gray-200 rounded bg-white"
+                                            className="h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded bg-white"
                                           >
                                             <option value="">— Select —</option>
                                             <option value="true">Yes</option>
@@ -3930,10 +3976,10 @@ export default function VsmeSectionClient() {
                                                 }));
                                               }}
                                               onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
-                                              className="flex-1 w-full px-3 py-2 border border-gray-200 rounded placeholder:text-slate-400 placeholder:italic"
+                                              className="h-8 flex-1 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400"
                                               placeholder={getPlaceholder(q, a)}
                                             />
-                                            {displayUnit ? <span className="text-xs text-gray-500 shrink-0">{displayUnit}</span> : null}
+                                            {displayUnit ? <span className="text-[10px] font-normal text-gray-400 shrink-0">{displayUnit}</span> : null}
                                           </div>
                                         )}
 
@@ -3949,7 +3995,7 @@ export default function VsmeSectionClient() {
                                               }));
                                             }}
                                             onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
-                                            className="w-full px-3 py-2 border border-gray-200 rounded"
+                                            className="h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded"
                                           />
                                         )}
 
@@ -3970,7 +4016,7 @@ export default function VsmeSectionClient() {
                                                   }
                                                 }}
                                                 onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
-                                                className="w-full px-3 py-2 border border-gray-200 rounded"
+                                                className="h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded"
                                                 autoComplete="off"
                                                 placeholder="Type…"
                                               />
@@ -3988,7 +4034,7 @@ export default function VsmeSectionClient() {
                                                   }
                                                 }}
                                                 onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
-                                                className="w-full px-3 py-2 border border-gray-200 rounded bg-white"
+                                                className="h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded bg-white"
                                               >
                                                 <option value="">— Select —</option>
                                                 {allowed.map((v) => (
@@ -4035,7 +4081,7 @@ export default function VsmeSectionClient() {
                     const renderedStandalone = standaloneWithoutCompanyInfo.length > 0 ? (
                       <ul className="space-y-2">
                         {standaloneWithoutCompanyInfo.map((q: any, idx: number) =>
-                          renderQuestionCard(q, standaloneStartIndex + idx, total),
+                          renderQuestionCard(q, standaloneStartIndex + idx, total, 'full', { noLeftAccent: true }),
                         )}
                       </ul>
                     ) : null;
@@ -4112,14 +4158,20 @@ export default function VsmeSectionClient() {
                       const questionId = String((q as any)?.question_id ?? '').trim();
                       return !hiddenQuestionIds.has(questionId);
                     });
-                    return visibleQuestions.map((q: any, idx: number) => renderQuestionCard(q, idx, visibleQuestions.length));
+                    return visibleQuestions.map((q: any, idx: number) => renderQuestionCard(
+                      q,
+                      idx,
+                      visibleQuestions.length,
+                      'full',
+                      { noLeftAccent: normalizedSectionCode === 'B1' },
+                    ));
                   })()}
                 </ul>
               </div>
             )}
 
             {(prevChapterCode || nextChapterCode) ? (
-              <div ref={footerNavRef} className="max-w-3xl mx-auto mt-10">
+              <div ref={footerNavRef} className="mx-auto max-w-[640px] mt-10">
                 <div className="flex gap-4">
                   {prevChapterCode ? (
                     <Link
@@ -4136,15 +4188,17 @@ export default function VsmeSectionClient() {
                   )}
 
                   {nextChapterCode ? (
-                    <Link
-                      href={`/${locale}/reports/${reportId}/sections/${nextChapterCode}`}
-                      className="h-full flex flex-col justify-center flex-1 px-4 py-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium leading-tight transition shadow-sm"
-                    >
-                      <span className="text-blue-100 text-xs">Next →</span>
-                      <span className="truncate">
-                        {nextChapterCode} — {nextChapterTitle}
-                      </span>
-                    </Link>
+                    <div className="w-[360px]">
+                      <Link
+                        href={`/${locale}/reports/${reportId}/sections/${nextChapterCode}`}
+                        className="w-full h-full flex flex-col justify-center px-4 py-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium leading-tight transition shadow-sm"
+                      >
+                        <span className="text-blue-100 text-xs">Next →</span>
+                        <span className="truncate">
+                          {nextChapterCode} — {nextChapterTitle}
+                        </span>
+                      </Link>
+                    </div>
                   ) : (
                     <div className="flex-1" />
                   )}
@@ -4156,7 +4210,7 @@ export default function VsmeSectionClient() {
 
         {showStickyNav && displayedQuestionCount > 0 && !loading && !error && (prevChapterCode || nextChapterCode) ? (
           <div className="fixed bottom-6 left-0 right-0 z-40 pointer-events-none">
-            <div className="max-w-3xl mx-auto pointer-events-auto">
+            <div className="mx-auto max-w-[640px] pointer-events-auto">
               <div className="flex gap-4">
               {prevChapterCode ? (
                 <Link
@@ -4173,15 +4227,17 @@ export default function VsmeSectionClient() {
               )}
 
               {nextChapterCode ? (
-                <Link
-                  href={`/${locale}/reports/${reportId}/sections/${nextChapterCode}`}
-                  className="h-full flex flex-col justify-center flex-1 px-4 py-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium leading-tight transition shadow-sm"
-                >
-                  <span className="text-blue-100 text-xs">Next →</span>
-                  <span className="truncate">
-                    {nextChapterCode} — {nextChapterTitle}
-                  </span>
-                </Link>
+                <div className="w-[360px]">
+                  <Link
+                    href={`/${locale}/reports/${reportId}/sections/${nextChapterCode}`}
+                    className="w-full h-full flex flex-col justify-center px-4 py-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium leading-tight transition shadow-sm"
+                  >
+                    <span className="text-blue-100 text-xs">Next →</span>
+                    <span className="truncate">
+                      {nextChapterCode} — {nextChapterTitle}
+                    </span>
+                  </Link>
+                </div>
               ) : (
                 <div className="flex-1" />
               )}

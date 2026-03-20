@@ -1,16 +1,17 @@
 # 05 – RLS POLICIES (Authoritative Rules)
 
-This document defines how Row Level Security (RLS) behaves in the system.  
+This document defines how Row Level Security (RLS) behaves in the system.
 UI is not trusted. Database enforces access.
 
 Never weaken RLS without explicit architectural decision.
 
 Current state reflects:
 
-- removal of global SELECT true policies on company/report/topic
+- removal of global `SELECT true` policies on company/report/topic
 - RLS enabled on reference pack tables
-- SECURITY DEFINER functions hardened with fixed search_path
+- SECURITY DEFINER functions hardened with fixed `search_path`
 - VSME-specific triggers enforcing framework/type consistency
+- CTA/progress logic relying on completion-aware RPC, still under authenticated/RLS-safe access patterns
 
 ---
 
@@ -26,11 +27,16 @@ All checks must happen in DB (RLS + helper functions).
 
 No table containing company-owned data is globally readable.
 
+Important architectural rule:
+
+RLS governs access first.
+Scope, render logic, completion logic, grouping logic, and UI composition are secondary and must never widen access.
+
 ---
 
 # 2. Roles (semantics)
 
-owner
+## owner
 
 - Full access to company
 - Full access to reports
@@ -41,12 +47,12 @@ owner
   - can remove own membership (self-remove)
 - Can delete company
 
-admin
+## admin
 
 - Same as owner for day-to-day reporting access
 - Not allowed to delete company
 
-editor
+## editor
 
 If `company_member.access_type = 'all'`:
 
@@ -58,7 +64,7 @@ If `company_member.access_type = 'selected'`:
   - `can_view = true`
   - `can_edit = true`
 
-viewer
+## viewer
 
 If `company_member.access_type = 'all'`:
 
@@ -109,18 +115,25 @@ Policy: `company_delete_owner_only`
 
 Topic permissions are enforced via:
 
-company_member_topic_access(company_member_id, topic_id, can_view, can_edit)
+`company_member_topic_access(company_member_id, topic_id, can_view, can_edit)`
 
-No UI-only filtering is trusted.  
+No UI-only filtering is trusted.
 RLS must block unauthorized access even if UI is bypassed.
 
-`topic_select_auth (USING true)` has been removed.  
+`topic_select_auth (USING true)` has been removed.
 Topics are no longer globally readable by default.
 
 Access to topics must derive from:
 
 - company membership
 - topic assignment (if `access_type = 'selected'`)
+
+Important implication:
+
+Even if a question exists in render RPC dataset by report scope,
+the user must still be authorized to see its topic.
+
+Question grouping metadata, composite-card logic, technical rows, and conditional rendering never override topic access.
 
 ---
 
@@ -134,8 +147,16 @@ A user can access a report only if:
 
 No cross-company leakage is possible via report table.
 
-Report scope authority (framework, mode, packs, taxonomy_version)
+Report scope authority (`framework`, `mode`, `packs`, `taxonomy_version`)
 does NOT override RLS. RLS applies first.
+
+Important implication:
+
+- `get_vsme_questions_for_report_v2`
+- `get_vsme_ctas_for_report`
+- helper prefill RPCs
+
+must all operate only within reports already visible to the authenticated user.
 
 ---
 
@@ -155,7 +176,7 @@ Company table is no longer globally readable.
 
 Policies enforce:
 
-SELECT
+## SELECT
 
 Allowed if:
 
@@ -165,7 +186,7 @@ AND
 OR
 - user is owner/admin for the company
 
-INSERT / UPDATE
+## INSERT / UPDATE
 
 Allowed if:
 
@@ -173,16 +194,16 @@ Allowed if:
 OR
 - user is editor AND `can_edit = true` for that topic
 
-DELETE
+## DELETE
 
 Same rule as UPDATE.
 
 Policies:
 
-- answer_select_topic_access
-- answer_insert_topic_access
-- answer_update_topic_access
-- answer_delete_topic_access
+- `answer_select_topic_access`
+- `answer_insert_topic_access`
+- `answer_update_topic_access`
+- `answer_delete_topic_access`
 
 Additionally enforced by trigger:
 
@@ -190,17 +211,29 @@ Additionally enforced by trigger:
 
 This prevents cross-framework writes (for example ESRS question written into a VSME report).
 
+Important note for current UI patterns:
+
+- grouped question rendering
+- composite cards
+- technical/member datapoints
+- conditional child behavior
+- derived datapoint synchronization
+
+all still persist through `disclosure_answer` and therefore remain fully subject to the same topic/report/company access rules.
+
+There is no special bypass for composite-card or cross-section behavior.
+
 ---
 
 # 8. disclosure_question protection (VSME integrity)
 
 `disclosure_question` is treated as a shared catalog.
 
-SELECT
+## SELECT
 
 Authenticated-readable (global catalog).
 
-INSERT / UPDATE / DELETE
+## INSERT / UPDATE / DELETE
 
 Must be restricted to:
 
@@ -218,6 +251,15 @@ Ensures:
 
 This protects the VSME catalog from internal inconsistency.
 
+Important clarification:
+
+Because `disclosure_question` is catalog metadata, authenticated readability does not imply answer visibility.
+Actual report access still depends on:
+
+- report membership
+- topic access
+- answer/report RLS
+
 ---
 
 # 9. Reference catalog tables (intentional stance)
@@ -227,9 +269,9 @@ and are treated as catalogs.
 
 ## 9.1 Authenticated-readable catalogs
 
-- disclosure_question (question catalog / framework metadata)
-- vsme_datapoint (datapoint catalog)
-- vsme_question (metadata catalog)
+- `disclosure_question` (question catalog / framework metadata)
+- `vsme_datapoint` (datapoint catalog)
+- `vsme_question` (metadata catalog)
 
 Rationale:
 
@@ -237,12 +279,10 @@ Catalog metadata is not company-owned data and is safe to reuse across tenants.
 
 These tables must not expose sensitive tenant-specific data.
 
----
-
 ## 9.2 Pack catalogs (RLS enabled)
 
-- report_pack
-- vsme_datapoint_pack
+- `report_pack`
+- `vsme_datapoint_pack`
 
 RLS is enabled.
 
@@ -256,6 +296,24 @@ If writes are ever needed:
 - introduce explicit owner/admin-only policies
 - update this document
 
+## 9.3 Questionnaire UX metadata catalogs
+
+- `question_group`
+- `question_group_item`
+- `question_interaction_rule`
+
+These are shared metadata tables.
+
+Current architectural stance:
+
+- readable as shared questionnaire metadata
+- not tenant-owned
+- not a substitute for scope authority
+- not a substitute for answer/report authorization
+
+Even when these tables influence rendering or visibility,
+they do not authorize data access.
+
 ---
 
 # 10. RLS + RPC interaction rules
@@ -268,12 +326,12 @@ If SECURITY DEFINER is used, explicit membership checks must be performed.
 
 Allowed:
 
-SECURITY DEFINER for helper boolean functions  
+SECURITY DEFINER for helper boolean functions
 
 Examples:
 
-- has_company_role()
-- user_can_edit_topic()
+- `has_company_role()`
+- `user_can_edit_topic()`
 
 Disallowed:
 
@@ -281,6 +339,16 @@ SECURITY DEFINER functions returning unrestricted datasets
 without access validation.
 
 RPC must behave as if executed by the authenticated user.
+
+Important rule for current architecture:
+
+- render RPC (`get_vsme_questions_for_report_v2`)
+- completion/progress RPC (`get_vsme_ctas_for_report`)
+
+may expose different datasets for the same report,
+but both must remain bounded by the same tenant/topic access rules.
+
+Different progress totals must never imply broader visibility.
 
 ---
 
@@ -300,9 +368,40 @@ Any new SECURITY DEFINER function must follow the same pattern.
 
 ---
 
-# 12. Known deviations / TODOs (documented on purpose)
+# 12. Trigger / integrity interaction with RLS
 
-## 12.1 Attachments / comments currently use `company.user_id` gating
+RLS controls WHO may read/write rows.
+
+Triggers control WHETHER the row content is internally valid.
+
+Current important triggers include:
+
+- `enforce_answer_framework_match()`
+- `enforce_vsme_question_type_match()`
+- `set_updated_at()`
+
+Important rule:
+
+Triggers do not replace RLS.
+RLS does not replace triggers.
+
+Both layers are required:
+
+- RLS for access control
+- triggers for data integrity
+
+This is especially important for:
+
+- shared ESRS/VSME catalogs
+- typed answer enforcement
+- grouped/composite section flows
+- derived / synchronized datapoints
+
+---
+
+# 13. Known deviations / TODOs (documented on purpose)
+
+## 13.1 Attachments / comments currently use `company.user_id` gating
 
 `question_attachment` and `question_comment` policies currently gate access via:
 
@@ -312,7 +411,7 @@ This does NOT fully align with membership roles in `company_member`.
 
 Impact:
 
-- admins/editors may be blocked even if they should have access by role/topic permission.
+- admins/editors may be blocked even if they should have access by role/topic permission
 
 Future tightening plan:
 
@@ -324,11 +423,31 @@ This change must not be made silently.
 If implemented:
 
 - update this document
-- update the security test matrix.
+- update the security test matrix
 
 ---
 
-# 13. Non-negotiables
+## 13.2 Shared metadata readability vs render behavior
+
+Some shared metadata tables are intentionally readable,
+including technical/questionnaire metadata.
+
+This can be surprising because certain rows:
+
+- may exist in render dataset
+- may be hidden in UI
+- may not count toward progress
+
+This is expected.
+
+Security stance:
+
+Readability of shared metadata does not weaken tenant isolation,
+because actual report answers and report-linked data remain RLS-protected.
+
+---
+
+# 14. Non-negotiables
 
 - No disabling RLS in production
 - No service role usage in browser/client code
@@ -336,10 +455,12 @@ If implemented:
 - Policies reference `auth.uid()`
 - No client-side authorization as primary enforcement
 - No cross-tenant data leakage under any scenario
+- No render/completion logic may widen access beyond report/topic membership
+- Shared questionnaire metadata must never be treated as access authority
 
 ---
 
-# 14. Practical test checklist
+# 15. Practical test checklist
 
 For each role scenario verify:
 
@@ -353,7 +474,9 @@ For each role scenario verify:
 - Removing last owner does not delete data
 - No cross-company data leakage
 - RPC question list respects topic permissions
-- Progress RPC reflects only visible in-scope questions
+- Progress RPC reflects only visible / authorized in-scope questions
+- Composite / grouped UI does not expose unauthorized answer data via helper rows
+- Derived / synchronized datapoints still respect normal answer permissions
 
 ---
 

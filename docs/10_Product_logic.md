@@ -1,6 +1,6 @@
 # 10 – PRODUCT LOGIC (VSME Reporting)
 
-This document defines the **product-level rules** for the VSME reporting experience.
+This document defines the product-level rules for the VSME reporting experience.
 
 It describes how the reporting UI behaves from the user perspective.
 
@@ -10,7 +10,7 @@ Technical architecture and DB schema are documented elsewhere.
 
 # 1. Core Reporting Principle
 
-The platform is a **guided ESG reporting tool for SMEs**, not a compliance enforcement engine.
+The platform is a guided ESG reporting tool for SMEs, not a compliance enforcement engine.
 
 Key design goals:
 
@@ -21,7 +21,7 @@ Key design goals:
 
 Users can always export their report.
 
-Missing answers are visible but **do not block export**.
+Missing answers are visible but do not block export.
 
 The system guides completion but does not enforce compliance gates.
 
@@ -33,7 +33,7 @@ Each question can be in one of three states.
 
 ### Answered
 
-User provided a valid value.
+User provided a valid typed value.
 
 Detected when any typed value exists:
 
@@ -43,7 +43,11 @@ Detected when any typed value exists:
 - value_date
 - value_boolean
 
-OR when the answer is explicitly marked as N/A.
+Important clarification:
+
+Typed Answered is not the same thing as overall Completed.
+
+Completed also includes explicit N/A rows.
 
 ---
 
@@ -82,9 +86,18 @@ Progress % = Completed / Total
 
 Important rule:
 
-N/A **counts as completed**.
+N/A counts as completed.
 
-Completion logic is derived from **DB state only**.
+Completion logic is derived from DB state only.
+
+Current authoritative completion fields in CTA v2:
+
+- answered_count
+- na_count
+- completed
+- missing_count
+- total
+- progress_ratio
 
 ---
 
@@ -98,7 +111,7 @@ Example:
 
 B1 – Basis for preparation
 
-Completion uses only questions belonging to that section.
+Completion uses only questions belonging to that section’s completion dataset.
 
 ---
 
@@ -108,12 +121,7 @@ Example group:
 
 General Information
 
-Completion aggregates:
-
-- B1
-- B2
-- C1
-- C2
+Group progress aggregates section-level completion totals.
 
 Group progress is derived from section progress.
 
@@ -121,9 +129,9 @@ Group progress is derived from section progress.
 
 ### Report level
 
-Report progress uses **all in-scope questions**.
+Report progress uses all in-scope completion-eligible questions.
 
-Displayed in the **Report status card**.
+Displayed in the Report status card.
 
 ---
 
@@ -131,7 +139,7 @@ Displayed in the **Report status card**.
 
 Progress logic is computed in RPC:
 
-get_vsme_ctas_for_report
+get_vsme_ctas_for_report_v2
 
 UI must not recompute progress independently.
 
@@ -139,9 +147,54 @@ UI may optimistically update local state but must reconcile with RPC results.
 
 RPC remains the authoritative source of truth.
 
+Legacy RPC:
+
+get_vsme_ctas_for_report
+
+is retained for compatibility only and must not be used by new UI consumers.
+
 ---
 
-# 6. Live Progress Updates
+# 6. Render Dataset vs Completion Dataset
+
+Two datasets exist in the system.
+
+Render dataset:
+
+get_vsme_questions_for_report_v2
+
+Used for:
+
+- loading questions
+- rendering questionnaire UI
+- providing question metadata
+
+Completion dataset:
+
+get_vsme_ctas_for_report_v2
+
+Used for:
+
+- progress calculations
+- section totals
+- report completion
+- report status card
+- sticky header progress
+- section navigation progress
+
+These datasets are intentionally not identical.
+
+Examples:
+
+- render dataset may include technical datapoints
+- optional datapoints may not count toward completion
+- temporary exclusions may exist
+
+UI must always use CTA RPC for completion totals.
+
+---
+
+# 7. Live Progress Updates
 
 Progress updates immediately when:
 
@@ -153,9 +206,13 @@ UI updates local state immediately.
 
 After refresh or navigation, progress is reloaded from RPC.
 
+Authoritative refreshed values come from:
+
+get_vsme_ctas_for_report_v2
+
 ---
 
-# 7. Save Strategy
+# 8. Save Strategy
 
 Answers are saved using:
 
@@ -163,16 +220,17 @@ onBlur
 
 Behavior:
 
-1. User edits field  
-2. Field loses focus  
-3. Save request is sent  
-4. Local UI updates completion  
+1. User edits field
+2. Field loses focus
+3. Save request is sent
+4. Local UI updates completion
+5. UI reconciles with RPC-confirmed completion state
 
 This keeps the UI fast and reduces explicit save actions.
 
 ---
 
-# 8. Section Navigation
+# 9. Section Navigation
 
 Sections panel provides structured navigation.
 
@@ -192,15 +250,17 @@ Sections can be expanded or collapsed.
 
 Section visibility rules:
 
-Sections with **0 in-scope questions are hidden**.
+Sections with 0 completion-eligible questions are hidden.
 
-Section lists must be derived from the RPC dataset returned by:
+Section list visibility and completion counts must be derived from:
 
-get_vsme_questions_for_report_v2
+get_vsme_ctas_for_report_v2
+
+The render dataset may still be used inside a section page for question rendering.
 
 ---
 
-# 9. Sticky Section Header
+# 10. Sticky Section Header
 
 Each section page includes a sticky header with:
 
@@ -214,11 +274,22 @@ The header stays visible while scrolling.
 
 Sticky header is informational only.
 
-Progress values are derived from RPC-derived state.
+Progress values are derived from CTA RPC state.
+
+Current sticky header mapping:
+
+- Answered count → answered_count
+- N/A count → na_count
+- Missing count → missing_count
+- Completion % → progress_ratio
+
+Important:
+
+Sticky header must not compute counts from raw render/question rows.
 
 ---
 
-# 10. Units
+# 11. Units
 
 Numeric questions may display a unit.
 
@@ -235,13 +306,13 @@ count
 
 Units are informational and displayed next to inputs.
 
-UI must always display the **unit returned by RPC**.
+UI must always display the unit returned by RPC.
 
 UI must never infer units from question text.
 
 ---
 
-# 11. Export Philosophy
+# 12. Export Philosophy
 
 Export is always available.
 
@@ -255,33 +326,33 @@ But export remains possible.
 
 Goal:
 
-**guidance rather than enforcement.**
+guidance rather than enforcement.
 
-Exports always reflect the **current report snapshot**.
+Exports always reflect the current report snapshot.
 
 ---
 
-# 12. Company Profile Prefill
+# 13. Company Profile Prefill
 
-Some questions overlap with **company profile information**.
+Some questions overlap with company profile information.
 
 Examples:
 
-- company legal name  
-- address  
-- city  
-- postal code  
-- country  
-- registration number  
-- VAT number  
+- company legal name
+- address
+- city
+- postal code
+- country
+- registration number
+- VAT number
 
-If these fields exist in the company profile, the system may **prefill missing report answers**.
+If these fields exist in the company profile, the system may prefill missing report answers.
 
 Prefill behavior:
 
-- only applies to **missing answers**
+- only applies to missing answers
 - never overwrites typed answers
-- applies only to **open / non-submitted reports**
+- applies only to open / non-submitted reports
 
 Prefill is executed via RPC:
 
@@ -289,7 +360,7 @@ prefill_company_profile_into_open_reports
 
 ---
 
-# 13. Prefill Indicator
+# 14. Prefill Indicator
 
 If an answer originates from company profile data, the UI may show:
 
@@ -305,7 +376,7 @@ It does not affect progress.
 
 ---
 
-# 14. Editing Prefilled Answers
+# 15. Editing Prefilled Answers
 
 Users may freely edit prefilled values.
 
@@ -318,11 +389,11 @@ Prefill never locks inputs.
 
 ---
 
-# 15. Report Snapshot Principle
+# 16. Report Snapshot Principle
 
-Reports represent a **snapshot of answers at the time of reporting**.
+Reports represent a snapshot of answers at the time of reporting.
 
-Changing company profile data later **does not modify existing report answers**.
+Changing company profile data later does not modify existing report answers.
 
 This guarantees:
 
@@ -330,19 +401,23 @@ This guarantees:
 - reproducible reports
 - stable exports
 
-Company profile data assists only with **initial report population**.
+Company profile data assists only with initial report population.
 
 ---
 
-# 16. Section Visibility Rules
+# 17. Section Visibility Rules
 
-Sections must be derived from the RPC dataset.
+Sections must be derived from the authoritative completion dataset.
 
 Rule:
 
 A section is displayed only if:
 
 total_questions > 0
+
+Operationally, this means:
+
+section.total > 0 in get_vsme_ctas_for_report_v2
 
 Sections with:
 
@@ -354,7 +429,7 @@ Prev / Next navigation must follow the same in-scope section list.
 
 ---
 
-# 17. Deterministic Scope
+# 18. Deterministic Scope
 
 Question scope is determined exclusively by report configuration:
 
@@ -371,9 +446,13 @@ UI must not infer scope.
 
 UI must not filter questions independently.
 
+Important distinction:
+
+Render scope and completion scope are related but not identical.
+
 ---
 
-# 18. Questionnaire Interaction Metadata
+# 19. Questionnaire Interaction Metadata
 
 Questionnaire UX behavior may be influenced by metadata tables:
 
@@ -390,13 +469,69 @@ These define:
 
 Important:
 
-These tables **do not define scope or progress**.
+These tables do not define scope.
+
+They do not define progress.
+
+They do not influence export readiness.
 
 They only shape how in-scope questions are rendered.
 
 ---
 
-# 19. UX Design Principle
+# 20. Derived / Cross-Section Datapoints
+
+Some datapoints depend on values from other sections.
+
+Example:
+
+GHG emissions intensity metrics depend on:
+
+- emissions values (B3)
+- turnover (B1)
+
+These datapoints may be:
+
+- recomputed in UI
+- persisted in disclosure_answer
+- recalculated when source values change
+
+This creates cross-section coupling.
+
+The architecture currently allows derived datapoints to exist as normal answers.
+
+Future improvements may introduce:
+
+- DB-level derived datapoint triggers
+- deterministic recomputation RPC
+
+This is not implemented yet.
+
+---
+
+# 21. Temporary B3 Completion Exclusions
+
+Some B3 datapoints are intentionally excluded from current completion totals.
+
+Examples:
+
+- GrossScope3GreenhouseGasEmissions
+- TotalGrossLocationBasedGHGEmissions
+- TotalGrossMarketBasedGHGEmissions
+- TotalLocationBasedGreenhouseGasEmissionsIntensityValue
+- TotalMarketBasedGreenhouseGasEmissionsIntensityValue
+
+Reason:
+
+Scope 3 branch activation is not fully implemented yet.
+
+These datapoints may still be present in render dataset and B3 UI flows, but they do not count toward completion until the branch activation model is completed.
+
+This is intentional product behavior, not a bug.
+
+---
+
+# 22. UX Design Principle
 
 The reporting experience should feel:
 
