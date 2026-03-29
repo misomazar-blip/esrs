@@ -738,10 +738,14 @@ export default function VsmeSectionClient() {
     }
 
     const byQuestionId = new Map<string, VsmeQuestion>();
+      const byCode = new Map<string, VsmeQuestion>();
 
     for (const q of sectionQuestions) {
       const questionId = String((q as any)?.question_id ?? '').trim();
       if (questionId) byQuestionId.set(questionId, q);
+
+        const questionCode = String((q as any)?.code ?? '').trim().toUpperCase();
+        if (questionCode) byCode.set(questionCode, q);
     }
 
     const resolveQuestionFromItem = (item: B1QuestionGroupItem): VsmeQuestion | null => {
@@ -879,9 +883,29 @@ export default function VsmeSectionClient() {
       return parentMatchesExpected(parentQuestion, expectedValue);
     };
 
+    const prevReportParentCode = 'REPORTCONTAINSDISCLOSURESFROMTHEPREVIOUSREPORTINGPERIODTHATREMAINUNCHANGED';
+    const prevReportChildCodes = new Set([
+      'LISTOFDISCLOSURESFORWHICHNOCHANGESAREREPORTEDCOMPAREDTOTHEPREVIOUSPERIODREPORTING',
+      'LINKTOPREVIOUSREPORTCONTAININGDISCLOSURESTHATREMAINUNCHANGED',
+    ]);
+    const prevReportParentQuestion = byCode.get(prevReportParentCode) ?? null;
+    const prevReportParentQuestionId = String((prevReportParentQuestion as any)?.question_id ?? '').trim();
+    const prevReportParentAnswer = prevReportParentQuestionId ? (answersById[prevReportParentQuestionId] ?? {}) : {};
+    const prevReportParentBool = normalizeBool(
+      prevReportParentAnswer.value_boolean === true || prevReportParentAnswer.value_boolean === false
+        ? prevReportParentAnswer.value_boolean
+        : prevReportParentAnswer.value_text,
+    );
+    const shouldShowPrevReportChildren = prevReportParentBool === true;
+
     const isQuestionVisible = (q: VsmeQuestion) => {
       const questionId = String((q as any)?.question_id ?? '').trim();
       if (!questionId) return false;
+
+      const questionCode = String((q as any)?.code ?? '').trim().toUpperCase();
+      if (prevReportChildCodes.has(questionCode)) {
+        return shouldShowPrevReportChildren;
+      }
 
       const directRule = getConditionalChildRuleForQuestion(q);
       if (!directRule) {
@@ -2494,8 +2518,12 @@ export default function VsmeSectionClient() {
     const numberInputClass = isB1CompanySizeCard ? 'h-8 flex-1 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400' : 'flex-1 w-full px-3 py-2 border border-gray-300 rounded placeholder:text-slate-400 placeholder:italic';
     const dateInputClass = isB1CompanySizeCard ? 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded' : 'w-full px-3 py-2 border border-gray-300 rounded';
     const questionId = String(q.question_id ?? '');
+    const questionCode = String(q.code ?? '').trim().toUpperCase();
     const t = String(q.answer_type ?? '').toLowerCase();
     const a = answersById[questionId] ?? {};
+    const isLockedPreviousReportReuseQuestion =
+      questionCode === 'REPORTCONTAINSDISCLOSURESFROMTHEPREVIOUSREPORTINGPERIODTHATREMAINUNCHANGED';
+    const effectiveBooleanValue = isLockedPreviousReportReuseQuestion ? false : a.value_boolean;
     const allowed = (q.config_jsonb?.allowed_values ?? []) as string[];
     const isEnumText = (t === 'text' || t === 'string') && Array.isArray(allowed) && allowed.length > 0;
     const isNa = a.na === true;
@@ -2649,25 +2677,35 @@ export default function VsmeSectionClient() {
 
             {t === 'boolean' && (
               <div className={inputBlockSpacingClass}>
-                <select
-                  value={a.value_boolean === true ? 'true' : a.value_boolean === false ? 'false' : ''}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    setAnswersById((prev) => ({
-                      ...prev,
-                      [questionId]: {
-                        ...(prev[questionId] ?? {}),
-                        value_boolean: v === 'true' ? true : v === 'false' ? false : null,
-                      },
-                    }));
-                  }}
-                  onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
-                  className={selectInputClass}
-                >
-                  <option value="">— Select —</option>
-                  <option value="true">Yes</option>
-                  <option value="false">No</option>
-                </select>
+                {isLockedPreviousReportReuseQuestion ? (
+                  <input
+                    type="text"
+                    value="No"
+                    readOnly
+                    disabled
+                    className={textInputClass}
+                  />
+                ) : (
+                  <select
+                    value={effectiveBooleanValue === true ? 'true' : effectiveBooleanValue === false ? 'false' : ''}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setAnswersById((prev) => ({
+                        ...prev,
+                        [questionId]: {
+                          ...(prev[questionId] ?? {}),
+                          value_boolean: v === 'true' ? true : v === 'false' ? false : null,
+                        },
+                      }));
+                    }}
+                    onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
+                    className={selectInputClass}
+                  >
+                    <option value="">— Select —</option>
+                    <option value="true">Yes</option>
+                    <option value="false">No</option>
+                  </select>
+                )}
               </div>
             )}
 
@@ -3902,9 +3940,13 @@ export default function VsmeSectionClient() {
                         <ul>
                           {companyInfoQuestions.map((q: any, idx: number) => {
                             const questionId = String((q as any)?.question_id ?? '').trim();
+                            const questionCode = String((q as any)?.code ?? '').trim().toUpperCase();
                             const isNa = questionId ? answersById[questionId]?.na === true : false;
                             const t = String(q?.answer_type ?? '').toLowerCase();
                             const a = answersById[questionId] ?? {};
+                            const isLockedPreviousReportReuseQuestion =
+                              questionCode === 'REPORTCONTAINSDISCLOSURESFROMTHEPREVIOUSREPORTINGPERIODTHATREMAINUNCHANGED';
+                            const effectiveBooleanValue = isLockedPreviousReportReuseQuestion ? false : a.value_boolean;
                             const allowed = (q?.config_jsonb?.allowed_values ?? []) as string[];
                             const isEnumText = (t === 'text' || t === 'string') && Array.isArray(allowed) && allowed.length > 0;
                             const isPrefilledFromCompanyProfile = String(q?.value_jsonb?.source ?? '') === 'company_profile';
@@ -3953,25 +3995,35 @@ export default function VsmeSectionClient() {
                                         )}
 
                                         {t === 'boolean' && (
-                                          <select
-                                            value={a.value_boolean === true ? 'true' : a.value_boolean === false ? 'false' : ''}
-                                            onChange={(e) => {
-                                              const v = e.target.value;
-                                              setAnswersById((prev) => ({
-                                                ...prev,
-                                                [questionId]: {
-                                                  ...(prev[questionId] ?? {}),
-                                                  value_boolean: v === 'true' ? true : v === 'false' ? false : null,
-                                                },
-                                              }));
-                                            }}
-                                            onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
-                                            className="h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded bg-white"
-                                          >
-                                            <option value="">— Select —</option>
-                                            <option value="true">Yes</option>
-                                            <option value="false">No</option>
-                                          </select>
+                                          isLockedPreviousReportReuseQuestion ? (
+                                            <input
+                                              type="text"
+                                              value="No"
+                                              readOnly
+                                              disabled
+                                              className="h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded bg-white"
+                                            />
+                                          ) : (
+                                            <select
+                                              value={effectiveBooleanValue === true ? 'true' : effectiveBooleanValue === false ? 'false' : ''}
+                                              onChange={(e) => {
+                                                const v = e.target.value;
+                                                setAnswersById((prev) => ({
+                                                  ...prev,
+                                                  [questionId]: {
+                                                    ...(prev[questionId] ?? {}),
+                                                    value_boolean: v === 'true' ? true : v === 'false' ? false : null,
+                                                  },
+                                                }));
+                                              }}
+                                              onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
+                                              className="h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded bg-white"
+                                            >
+                                              <option value="">— Select —</option>
+                                              <option value="true">Yes</option>
+                                              <option value="false">No</option>
+                                            </select>
+                                          )
                                         )}
 
                                         {(t === 'number' || t === 'integer' || t === 'numeric') && (
