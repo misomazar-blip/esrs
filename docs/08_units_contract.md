@@ -1,4 +1,4 @@
-# 08 – UNIT CONTRACT (VSME Reporting SaaS)
+08 – UNIT CONTRACT (VSME Reporting SaaS)
 
 This document defines the authoritative unit model for VSME datapoints.
 
@@ -6,25 +6,21 @@ Units must be deterministic, DB-driven, and aligned with the VSME standard.
 
 UI must never infer, guess, or override units.
 
----
-
-# 1. Purpose
+1. Purpose
 
 Ensure that:
 
-- every datapoint uses the correct VSME unit
-- units are consistent across reports
-- units are deterministic
-- unit display is fully DB-driven
-- unit logic is not implemented client-side
+every datapoint uses the correct VSME unit
+units are consistent across reports
+units are deterministic
+unit display is fully DB-driven
+unit logic is not implemented client-side
 
 Canonical source of truth:
 
 vsme_datapoint.unit
 
----
-
-# 2. Canonical Source of Truth
+2. Canonical Source of Truth
 
 Authoritative unit source:
 
@@ -38,12 +34,11 @@ public.vsme_datapoint
 
 Example:
 
-| id                      | unit |
-|-------------------------|------|
-| Assets                  | EUR  |
-| TotalWaterConsumption   | m3   |
-| TotalEnergyConsumption  | MWh  |
-| TotalWasteGeneratedMass | kg   |
+id	unit
+Assets	EUR
+TotalWaterConsumption	m3
+TotalEnergyConsumption	MWh
+TotalWasteGeneratedMass	kg
 
 This defines the correct VSME unit globally.
 
@@ -51,9 +46,7 @@ This is framework metadata.
 
 Not report-specific.
 
----
-
-# 3. Unit Resolution Order (RPC Contract)
+3. Unit Resolution Order (RPC Contract)
 
 RPC used by UI render layer:
 
@@ -62,29 +55,25 @@ get_vsme_questions_for_report_v2
 Unit must be resolved inside RPC using:
 
 coalesce(
-  disclosure_answer.unit,
-  vsme_datapoint.unit,
-  disclosure_question.unit
+disclosure_answer.unit,
+vsme_datapoint.unit,
+disclosure_question.unit
 ) as unit
 
 Priority:
 
-1. disclosure_answer.unit
-   optional per-report override slot
-
-2. vsme_datapoint.unit
-   canonical source of truth
-
-3. disclosure_question.unit
-   legacy fallback only
+disclosure_answer.unit
+optional per-report override slot
+vsme_datapoint.unit
+canonical source of truth
+disclosure_question.unit
+legacy fallback only
 
 UI must rely only on the RPC-returned unit.
 
 Unit logic must never be implemented client-side.
 
----
-
-# 4. MVP Rule: disclosure_answer.unit is normally unused
+4. MVP Rule: disclosure_answer.unit is normally unused
 
 For current MVP flows:
 
@@ -96,10 +85,10 @@ vsme_datapoint.unit
 
 This ensures:
 
-- deterministic unit behavior
-- no per-report unit drift by default
-- export consistency
-- simplified client logic
+deterministic unit behavior
+no per-report unit drift by default
+export consistency
+simplified client logic
 
 Important clarification:
 
@@ -107,16 +96,14 @@ disclosure_answer.unit still exists in the schema and in the RPC resolution orde
 
 So the correct statement is:
 
-- supported by contract
-- normally not written in MVP flows
+supported by contract
+normally not written in MVP flows
 
 Future versions may support deliberate report-specific unit overrides.
 
 This is not a normal MVP path.
 
----
-
-# 5. Currency Model
+5. Currency Model
 
 Currency is handled via datapoint:
 
@@ -169,9 +156,12 @@ Currency context is presentation logic.
 
 Currency does not override vsme_datapoint.unit.
 
----
+Additional clarification:
 
-# 6. Unit Scope
+template_currency does not redefine completion semantics, scope, or answer-state interpretation.
+It is a reporting-context datapoint only.
+
+6. Unit Scope
 
 Units belong to datapoints.
 
@@ -194,9 +184,12 @@ Important clarification:
 disclosure_answer.unit may exist as an override slot,
 but canonical unit ownership still belongs to vsme_datapoint.
 
----
+Additional clarification:
 
-# 7. Unit Alignment with VSME Standard
+Questionnaire grouping, composite cards, conditional visibility, Omitted state, N/A state, or INACTIVE state do not change unit ownership.
+They affect rendering or answer-state interpretation, not canonical unit definition.
+
+7. Unit Alignment with VSME Standard
 
 Units must match VSME recommended units.
 
@@ -217,9 +210,7 @@ Never inferred per answer.
 Never inferred per report.
 Never derived from UI widget choice.
 
----
-
-# 8. Determinism Requirement
+8. Determinism Requirement
 
 Unit resolution must be deterministic.
 
@@ -231,17 +222,32 @@ Unit must always come from RPC.
 
 Never inferred from:
 
-- question_text
-- example_answer
-- user input
-- composite card layout
-- grouped questionnaire structure
+question_text
+example_answer
+user input
+composite card layout
+grouped questionnaire structure
 
 Grouped/table-style rendering does not redefine unit authority.
 
----
+Additional clarification:
 
-# 9. UI Contract
+Answer-state flags such as:
+
+value_jsonb.na
+value_jsonb.omitted_sensitive
+
+do not redefine resolved unit.
+
+A datapoint may remain associated with the same canonical unit even if:
+
+the question is currently N/A
+the question is currently Omitted
+the datapoint is currently INACTIVE in runtime flow
+
+Unit authority and answer-state authority are separate concerns.
+
+9. UI Contract
 
 UI must:
 
@@ -258,40 +264,54 @@ Display:
 
 UI must not:
 
-- infer currency
-- derive units from template_currency
-- guess units
-- hardcode units
-- treat grouped/multi-member cards as having their own independent unit logic
+infer currency
+derive units from template_currency
+guess units
+hardcode units
+treat grouped/multi-member cards as having their own independent unit logic
 
 RPC is authoritative.
 
----
+Additional clarification:
 
-# 10. Composite / Multi-Member Pattern Clarification
+If a question is Omitted and the normal input row is hidden, the hidden input row’s unit presentation is hidden with it.
+This is a presentation rule only.
+It does not change canonical unit resolution.
+
+If a datapoint is display-only or derived by product logic, the readonly presentation must still use the RPC-resolved unit where a unit is applicable.
+
+If a datapoint is INACTIVE and not rendered, absence of visible unit in UI does not imply absence of canonical unit in the datapoint contract.
+
+10. Composite / Multi-Member Pattern Clarification
 
 Some sections render multiple related datapoints in one visual block.
 
 Example:
 
-- renewable member
-- non-renewable member
-- total fact
+renewable member
+non-renewable member
+total fact
 
 Even in these cases:
 
-- each datapoint retains its own canonical unit from vsme_datapoint.unit
-- RPC remains responsible for resolved unit output
-- UI grouping does not redefine unit semantics
+each datapoint retains its own canonical unit from vsme_datapoint.unit
+RPC remains responsible for resolved unit output
+UI grouping does not redefine unit semantics
 
 Important rule:
 
 Composite rendering is a presentation concern.
 It must not become an alternative unit-resolution layer.
 
----
+Additional clarification:
 
-# 11. Export Contract (Future XBRL)
+Technical / structural rows used by composite rendering may still carry unit metadata where needed for deterministic rendering support,
+but technical participation in render flow does not redefine fact-datapoint unit ownership.
+
+Omitted / N/A support in composite cards also does not redefine unit semantics.
+Only answer-state interpretation changes.
+
+11. Export Contract (Future XBRL)
 
 Units will map to XBRL units.
 
@@ -306,9 +326,14 @@ Correct unit definition is required for valid XBRL export.
 
 This contract ensures export compatibility.
 
----
+Additional clarification:
 
-# 12. Validation Queries
+Export behavior for INACTIVE datapoints is not yet separately standardized in product/export contract,
+but if a datapoint is exported, its unit must still follow the same canonical unit model.
+
+Unit uncertainty must never be introduced by activation logic.
+
+12. Validation Queries
 
 Audit datapoints without unit:
 
@@ -321,8 +346,6 @@ Expected result:
 
 0 rows
 or only explicitly approved non-unit datapoints
-
----
 
 Audit numeric datapoints without unit:
 
@@ -337,29 +360,39 @@ Expected result:
 0 rows
 or only explicitly approved exceptions
 
----
+Audit render RPC resolved units for a report:
 
-# 13. Guardrails
+select
+question_id,
+vsme_datapoint_id,
+unit
+from get_vsme_questions_for_report_v2('<report_id>')
+where section_code = 'B3';
+
+Expected result:
+
+units are present where applicable
+unit values match canonical datapoint expectations unless an explicit override exists
+13. Guardrails
 
 Never:
 
-- store unit only in disclosure_question
-- derive unit in UI
-- allow inconsistent units per report by default
-- change unit implicitly per answer
-- infer unit from template_currency
-- infer unit from composite/grouped layout
+store unit only in disclosure_question
+derive unit in UI
+allow inconsistent units per report by default
+change unit implicitly per answer
+infer unit from template_currency
+infer unit from composite/grouped layout
+treat hidden or readonly input presentation as unit authority
+treat answer-state flags as unit overrides
 
 Always:
 
-- define unit in vsme_datapoint
-- resolve unit via RPC
-- treat vsme_datapoint.unit as canonical
-- treat disclosure_answer.unit as optional override slot, not normal MVP behavior
-
----
-
-# 14. Summary
+define unit in vsme_datapoint
+resolve unit via RPC
+treat vsme_datapoint.unit as canonical
+treat disclosure_answer.unit as optional override slot, not normal MVP behavior
+14. Summary
 
 Unit authority:
 
@@ -377,11 +410,21 @@ Never compute.
 
 This guarantees:
 
-- deterministic reporting
-- correct exports
-- VSME alignment
-- stable architecture
+deterministic reporting
+correct exports
+VSME alignment
+stable architecture
 
----
+Additional final clarification:
+
+Unit logic is independent from:
+
+completion semantics
+N/A / Omitted answer-state semantics
+ACTIVE / INACTIVE runtime semantics
+grouped or composite UI presentation
+
+These layers may change what is shown,
+but they do not change where unit truth comes from.
 
 END OF DOCUMENT

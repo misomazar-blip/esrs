@@ -67,6 +67,8 @@ OR
 - row exists but contains no typed value
 AND
 - value_jsonb.na is not true
+AND
+- value_jsonb.omitted_sensitive is not true
 
 Typed value columns include:
 
@@ -79,6 +81,11 @@ Typed value columns include:
 Prefill must never run on submitted reports.
 
 Submitted reports are treated as immutable snapshots.
+
+Important clarification:
+
+Rows explicitly marked as N/A or Omitted are not eligible for prefill,
+even when typed value columns are empty.
 
 ---
 
@@ -100,6 +107,13 @@ If any typed value exists, prefill must skip that answer.
 
 User answers always take precedence.
 
+Important clarification:
+
+If an answer is marked Omitted and an underlying typed value still exists,
+prefill must still skip that answer.
+
+Prefill must never replace preserved hidden values.
+
 ---
 
 # 5. Prefill must not create N/A states
@@ -110,8 +124,12 @@ Prefill must never:
 
 - set value_jsonb.na
 - remove value_jsonb.na
+- set value_jsonb.omitted_sensitive
+- remove value_jsonb.omitted_sensitive
 
 The N/A flag represents a deliberate user decision.
+
+The Omitted flag represents a deliberate sensitive / confidential disclosure decision.
 
 Prefill must not simulate user intent.
 
@@ -158,6 +176,7 @@ value_jsonb = '{ "source": "company_profile" }'
 Overwriting JSON would destroy other metadata such as:
 
 - na flag
+- omitted_sensitive flag
 - existing source metadata
 - future metadata fields
 
@@ -176,6 +195,9 @@ Prefill assists with initial population only.
 
 After a value exists in the report snapshot,
 that value becomes authoritative for the report.
+
+This also applies when a report answer is intentionally marked as Omitted:
+the report snapshot remains authoritative and must not be changed by prefill.
 
 ---
 
@@ -293,6 +315,25 @@ Prefill only affects initial answer population.
 Legacy note:
 
 get_vsme_ctas_for_report remains only for backward compatibility and must not be used by new product flows.
+
+---
+
+# 15. Omitted / Sensitive Interaction Rule
+
+If a question is marked as sensitive / confidential:
+
+value_jsonb.omitted_sensitive = true
+
+then prefill must always skip that answer.
+
+Reason:
+
+- Omitted is an explicit user / product-level disclosure decision
+- Omitted counts as completed
+- Omitted must not be overwritten by convenience automation
+- Preserved hidden typed values must remain untouched
+
+Prefill must treat Omitted with the same or stricter protection than N/A.
 
 ---
 

@@ -1,4 +1,4 @@
-# 09 – KNOWN LIMITS / INTENTIONAL DEBTS
+09 – KNOWN LIMITS / INTENTIONAL DEBTS
 
 This document records known architectural limits and intentional technical debts.
 
@@ -6,9 +6,7 @@ These items are documented consciously and are not bugs unless explicitly stated
 
 Do not “fix” them during normal feature work unless the change is explicitly approved and the architecture documents are updated.
 
----
-
-# 1) Next.js App Router params hydration
+1) Next.js App Router params hydration
 
 Next.js App Router sometimes delivers params asynchronously in client components.
 
@@ -22,23 +20,21 @@ const params = useParams<{ locale: string; id: string; sectionCode: string }>();
 
 const reportId = typeof params.id === 'string' ? params.id : '';
 const sectionCode =
-  typeof params.sectionCode === 'string'
-    ? params.sectionCode.toUpperCase()
-    : '';
+typeof params.sectionCode === 'string'
+? params.sectionCode.toUpperCase()
+: '';
 
 SSR purity is not currently a priority.
 
 Goal:
 
-- stable client-side behavior
-- predictable hydration
-- minimal runtime errors
+stable client-side behavior
+predictable hydration
+minimal runtime errors
 
 This is acceptable for the current architecture.
 
----
-
-# 2) disclosure_answer unique constraint duplication
+2) disclosure_answer unique constraint duplication
 
 The database currently contains two UNIQUE constraints on:
 
@@ -46,27 +42,25 @@ The database currently contains two UNIQUE constraints on:
 
 Example:
 
-- disclosure_answer_report_id_question_id_key
-- unique_disclosure_answer
+disclosure_answer_report_id_question_id_key
+unique_disclosure_answer
 
 These constraints are redundant but harmless.
 
 Rules:
 
-- Do NOT add a third constraint
-- Do NOT attempt to “clean this up” during feature work
-- Do NOT drop constraints without full migration planning
+Do NOT add a third constraint
+Do NOT attempt to “clean this up” during feature work
+Do NOT drop constraints without full migration planning
 
 Schema is considered stable.
 
----
-
-# 3) Attachments / comments RLS model
+3) Attachments / comments RLS model
 
 Tables affected:
 
-- question_attachment
-- question_comment
+question_attachment
+question_comment
 
 Some RLS policies currently gate access using:
 
@@ -78,28 +72,25 @@ company_member
 
 Impact:
 
-- access logic may not fully respect role-based membership
-- editors/admins may not always have expected access
-- access model is inconsistent with the rest of the system
+access logic may not fully respect role-based membership
+editors/admins may not always have expected access
+access model is inconsistent with the rest of the system
 
 Future fix should:
 
-- migrate policies to company_member-based access
-- optionally align with topic permissions
+migrate policies to company_member-based access
+optionally align with topic permissions
 
 Important:
 
 Do not silently change RLS behavior without updating:
 
-- 05_rls_policies.md
-- test matrix
-- migration plan
+05_rls_policies.md
+test matrix
+migration plan
+4) Company profile vs report snapshot model
 
----
-
-# 4) Company profile vs report snapshot model
-
-Company data (table `company`) represents current master data.
+Company data (table company) represents current master data.
 
 Reports are snapshots.
 
@@ -109,8 +100,8 @@ disclosure_answer
 
 Therefore:
 
-- changing company profile data does NOT update historical report answers
-- reports remain stable historical records
+changing company profile data does NOT update historical report answers
+reports remain stable historical records
 
 Company profile data may only be used for:
 
@@ -122,13 +113,10 @@ prefill_company_profile_into_open_reports(company_id)
 
 This preserves:
 
-- report integrity
-- auditability
-- deterministic exports
-
----
-
-# 5) Prefill RPC scope limitations
+report integrity
+auditability
+deterministic exports
+5) Prefill RPC scope limitations
 
 Helper RPC:
 
@@ -136,27 +124,24 @@ prefill_company_profile_into_open_reports(company_id)
 
 Currently pre-fills only selected overlapping company fields, primarily:
 
-- B1 identity fields
-- company address information
-- registration identifiers
+B1 identity fields
+company address information
+registration identifiers
 
 The mapping between company fields and questions is intentionally:
 
-- limited
-- deterministic
-- datapoint-driven
+limited
+deterministic
+datapoint-driven
 
 Future extensions may expand coverage.
 
 Requirements for expansion:
 
-- deterministic mapping
-- no client heuristics
-- never overwrite typed answers
-
----
-
-# 6) Prefill does not affect submitted reports
+deterministic mapping
+no client heuristics
+never overwrite typed answers
+6) Prefill does not affect submitted reports
 
 Prefill RPC intentionally ignores reports where:
 
@@ -166,14 +151,12 @@ Submitted reports are treated as immutable snapshots.
 
 Changing company profile data must never modify:
 
-- submitted report answers
-- historical reporting state
+submitted report answers
+historical reporting state
 
 This is a deliberate audit-safety rule.
 
----
-
-# 7) value_jsonb metadata conventions
+7) value_jsonb metadata conventions
 
 Answer metadata is stored in:
 
@@ -181,12 +164,15 @@ disclosure_answer.value_jsonb
 
 Currently used keys include:
 
-- na
-- source
+na
+omitted_sensitive
+source
 
 Examples:
 
 { "na": true }
+
+{ "omitted_sensitive": true }
 
 { "source": "company_profile" }
 
@@ -194,19 +180,41 @@ Example combined:
 
 { "na": true, "source": "company_profile" }
 
+{ "omitted_sensitive": true, "source": "user" }
+
 This metadata model is intentionally lightweight.
 
 It is not versioned.
 
+Semantics:
+
+na
+
+Marks answer as Not Applicable.
+Counts as completed in progress semantics.
+
+omitted_sensitive
+
+Marks datapoint as applicable but intentionally not disclosed due to confidential / sensitive reasons.
+Counts as completed in progress semantics.
+Overrides typed value presence for answer-state interpretation.
+
+source
+
+Indicates origin of the answer value.
+
+Possible values:
+
+company_profile
+user
+system
+
 Future evolution may introduce:
 
-- stricter metadata schema
-- additional metadata keys
-- JSON schema validation
-
----
-
-# 8) JSON merge safety relies on application discipline
+stricter metadata schema
+additional metadata keys
+JSON schema validation
+8) JSON merge safety relies on application discipline
 
 Correct metadata updates must merge JSON objects, not overwrite them.
 
@@ -222,9 +230,9 @@ Incorrect updates may destroy existing metadata.
 
 Currently enforced by:
 
-- development discipline
-- code review
-- documentation
+development discipline
+code review
+documentation
 
 Future improvement possibility:
 
@@ -232,35 +240,31 @@ Introduce a DB trigger guardrail preventing destructive overwrites.
 
 This is not implemented yet.
 
----
-
-# 9) RPC helper coupling to question catalog
+9) RPC helper coupling to question catalog
 
 Prefill RPC logic depends on deterministic mapping between:
 
-- company fields
-- VSME datapoints
-- disclosure_question entries
+company fields
+VSME datapoints
+disclosure_question entries
 
 If the question catalog changes (for example):
 
-- new datapoint codes
-- renamed datapoints
-- changed mappings
+new datapoint codes
+renamed datapoints
+changed mappings
 
 the prefill logic may require updates.
 
 This coupling is intentional because it avoids:
 
-- client-side heuristics
-- fuzzy matching
-- non-deterministic behavior
+client-side heuristics
+fuzzy matching
+non-deterministic behavior
 
 Prefill must remain catalog-driven.
 
----
-
-# 10) Deterministic scope authority lives in RPC
+10) Deterministic scope authority lives in RPC
 
 Scope determination is centralized in RPC functions, primarily:
 
@@ -268,22 +272,19 @@ get_vsme_questions_for_report_v2
 
 UI must not:
 
-- infer scope
-- filter questions independently
-- recompute pack logic
-- infer section eligibility
+infer scope
+filter questions independently
+recompute pack logic
+infer section eligibility
 
 All scope rules must live in DB/RPC.
 
 This constraint simplifies:
 
-- debugging
-- auditability
-- deterministic exports
-
----
-
-# 11) Render dataset vs completion dataset
+debugging
+auditability
+deterministic exports
+11) Render dataset vs completion dataset
 
 Two RPC datasets exist and are intentionally different.
 
@@ -293,9 +294,9 @@ get_vsme_questions_for_report_v2
 
 Used for:
 
-- rendering question UI
-- loading question metadata
-- questionnaire interaction layer
+rendering question UI
+loading question metadata
+questionnaire interaction layer
 
 Completion dataset:
 
@@ -303,20 +304,27 @@ get_vsme_ctas_for_report_v2
 
 Used for:
 
-- section totals
-- completion metrics
-- progress indicators
-- report status card
-- sticky header progress
-- section navigation metrics
+section totals
+completion metrics
+progress indicators
+report status card
+sticky header progress
+section navigation metrics
 
 These datasets may legitimately differ.
 
 Examples:
 
-- technical datapoints present in render dataset
-- optional branch datapoints
-- temporary exclusions from completion totals
+technical datapoints present in render dataset
+optional branch datapoints
+temporary exclusions from completion totals
+datapoints that are INACTIVE due to interaction logic
+
+Important clarification:
+
+INACTIVE datapoints are excluded from completion dataset
+INACTIVE datapoints do not count toward total, completed, or missing
+INACTIVE datapoints may still exist in render dataset for deterministic UI behavior
 
 UI must never assume that render row count equals completion totals.
 
@@ -327,9 +335,7 @@ Legacy note:
 get_vsme_ctas_for_report remains temporarily for backward compatibility only.
 New UI must use get_vsme_ctas_for_report_v2.
 
----
-
-# 12) Pack expansion relies on datapoint mapping
+12) Pack expansion relies on datapoint mapping
 
 Add-on packs rely on:
 
@@ -345,9 +351,7 @@ UI must never hardcode pack logic.
 
 All pack expansion must happen via RPC joins.
 
----
-
-# 13) Unit override column exists but is normally unused
+13) Unit override column exists but is normally unused
 
 disclosure_answer.unit exists as an optional override column.
 
@@ -365,21 +369,19 @@ Future versions may support per-report overrides.
 
 This is intentionally not implemented yet to maintain deterministic reporting.
 
----
-
-# 14) Legacy RPC functions remain temporarily
+14) Legacy RPC functions remain temporarily
 
 Legacy RPCs:
 
-- get_vsme_questions_for_report
-- get_vsme_ctas_for_report
+get_vsme_questions_for_report
+get_vsme_ctas_for_report
 
 Still exist for compatibility.
 
 New features must use:
 
-- get_vsme_questions_for_report_v2
-- get_vsme_ctas_for_report_v2
+get_vsme_questions_for_report_v2
+get_vsme_ctas_for_report_v2
 
 Legacy RPCs may be removed later once all clients migrate.
 
@@ -392,22 +394,20 @@ Important note:
 get_vsme_ctas_for_report uses legacy naming and ambiguous completion semantics.
 It must not be used by new progress/completion UI.
 
----
-
-# 15) Questionnaire interaction metadata is UX-only
+15) Questionnaire interaction metadata is UX-only
 
 Questionnaire interaction metadata tables include:
 
-- question_group
-- question_group_item
-- question_interaction_rule
+question_group
+question_group_item
+question_interaction_rule
 
 These tables define:
 
-- grouped rendering
-- pair layouts
-- conditional child questions
-- questionnaire UX improvements
+grouped rendering
+pair layouts
+conditional child questions
+questionnaire UX improvements
 
 Important limitation:
 
@@ -421,9 +421,7 @@ They are purely UX structuring metadata.
 
 Scope and progress remain controlled by RPC logic.
 
----
-
-# 16) Cross-section derived datapoint coupling
+16) Cross-section derived datapoint coupling
 
 Some datapoints depend on values from other sections.
 
@@ -431,56 +429,58 @@ Example:
 
 B3 GHG intensity metrics depend on:
 
-- emissions values (B3)
-- turnover (B1)
+emissions values (B3)
+turnover (B1)
 
 This creates cross-section coupling.
 
 Derived datapoints may:
 
-- be recomputed in UI
-- be persisted in disclosure_answer
-- require recomputation when source values change
+be recomputed in UI
+be persisted in disclosure_answer
+require recomputation when source values change
 
 This behaviour is intentional.
 
 The architecture currently allows:
 
-- derived values stored in disclosure_answer
-- recalculation triggered by UI logic
+derived values stored in disclosure_answer
+recalculation triggered by UI logic
 
 Future improvements may introduce:
 
-- DB-level derived datapoint triggers
-- deterministic recomputation RPC
+DB-level derived datapoint triggers
+deterministic recomputation RPC
 
 This is not implemented yet.
 
----
-
-# 17) Temporary B3 completion exclusions
+17) Temporary B3 completion exclusions
 
 Some datapoints are currently excluded from completion totals.
 
 Examples:
 
-- GrossScope3GreenhouseGasEmissions
-- TotalGrossLocationBasedGHGEmissions
-- TotalGrossMarketBasedGHGEmissions
-- TotalLocationBasedGreenhouseGasEmissionsIntensityValue
-- TotalMarketBasedGreenhouseGasEmissionsIntensityValue
+GrossScope3GreenhouseGasEmissions
+TotalGrossLocationBasedGHGEmissions
+TotalGrossMarketBasedGHGEmissions
+TotalLocationBasedGreenhouseGasEmissionsIntensityValue
+TotalMarketBasedGreenhouseGasEmissionsIntensityValue
 
 Reasons:
 
-- conditional reporting requirements
-- incomplete Scope 3 flows
-- composite card handling
+conditional reporting requirements
+incomplete Scope 3 flows
+composite card handling
 
 These exclusions exist in completion RPC logic.
 
 Current authoritative implementation:
 
 get_vsme_ctas_for_report_v2
+
+Important clarification:
+
+These exclusions apply only to completion dataset, not to render dataset.
 
 Render RPC may still return these rows.
 
@@ -490,39 +490,94 @@ Important debugging note:
 
 If B3 totals jump unexpectedly, verify both:
 
-- xbrl_technical exclusion
-- temporary Scope 3 exclusion list
+xbrl_technical exclusion
+temporary Scope 3 exclusion list
 
 before changing frontend logic.
 
----
-
-# 18) Schema stability principle
+18) Schema stability principle
 
 The database schema is currently treated as stable.
 
 Normal feature work should not introduce:
 
-- destructive migrations
-- column removals
-- semantic redefinitions of core tables
+destructive migrations
+column removals
+semantic redefinitions of core tables
 
 Allowed changes must be:
 
-- additive
-- backward compatible
-- migration-safe
+additive
+backward compatible
+migration-safe
 
 Core tables considered stable:
 
-- company
-- report
-- disclosure_question
-- disclosure_answer
-- vsme_datapoint
+company
+report
+disclosure_question
+disclosure_answer
+vsme_datapoint
 
 Any schema-level refactor must be treated as an explicit architecture change.
 
----
+19) Activation authority split (temporary)
+
+Current implementation splits activation logic between layers.
+
+Render RPC:
+
+get_vsme_questions_for_report_v2
+
+does NOT return explicit activation state (is_active).
+
+Instead:
+
+UI evaluates ACTIVE / INACTIVE based on:
+parent answers
+question_interaction_rule metadata
+
+Completion RPC:
+
+get_vsme_ctas_for_report_v2
+
+applies authoritative activation filtering.
+
+Implications:
+
+a datapoint may exist in render dataset but be excluded from completion dataset
+UI must not treat render presence as completion eligibility
+
+This split is intentional but transitional.
+
+Future improvement may introduce:
+
+explicit is_active flag in render RPC
+unified activation authority in DB
+
+Until then:
+
+render activation = UI responsibility
+completion activation = RPC responsibility
+20) Stored answer vs effective state
+
+Answers stored in disclosure_answer may not reflect effective runtime state.
+
+Examples:
+
+a datapoint may have a stored typed value but be INACTIVE
+a datapoint may have a stored typed value but be Omitted
+
+Implications:
+
+stored values must not be directly interpreted as Answered without considering:
+activation state
+value_jsonb flags
+
+Effective answer-state must always be resolved using:
+
+Omitted > N/A > Answered > Missing
+
+and only for ACTIVE datapoints in completion dataset.
 
 END OF DOCUMENT

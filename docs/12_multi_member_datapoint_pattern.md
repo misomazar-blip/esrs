@@ -1,6 +1,5 @@
-# MULTI-MEMBER DATAPOINT PATTERN
-
-## Purpose
+MULTI-MEMBER DATAPOINT PATTERN
+Purpose
 
 Some VSME datapoints require dimensional breakdowns.
 
@@ -8,34 +7,32 @@ Example:
 
 Energy consumption split into:
 
-- renewable
-- non-renewable
-- total
+renewable
+non-renewable
+total
 
 This pattern appears in multiple ESG areas:
 
-- energy
-- emissions
-- waste
-- water
-- revenue segmentation
+energy
+emissions
+waste
+water
+revenue segmentation
 
-The system implements this using **member datapoints + aggregate datapoints**.
+The system implements this using member datapoints + aggregate datapoints.
 
 This document defines the architecture pattern used across the platform.
 
----
-
-# 1. Concept
+1. Concept
 
 A breakdown consists of:
 
-1) member datapoints  
-2) aggregate datapoint
+member datapoints
+aggregate datapoint
 
-Member datapoints represent **specific qualified facts**.
+Member datapoints represent specific qualified facts.
 
-Aggregate datapoint represents the **combined value**.
+Aggregate datapoint represents the combined value.
 
 Example:
 
@@ -43,20 +40,18 @@ Electricity consumption.
 
 Member datapoints:
 
-EnergyConsumptionFromElectricity_RenewableEnergyMember  
+EnergyConsumptionFromElectricity_RenewableEnergyMember
 EnergyConsumptionFromElectricity_NonRenewableEnergyMember
 
 Aggregate datapoint:
 
 EnergyConsumptionFromElectricity
 
----
-
-# 2. Datapoint categories
+2. Datapoint categories
 
 Two datapoint categories exist.
 
-## 2.1 Aggregate datapoint
+2.1 Aggregate datapoint
 
 Represents the total metric for a category.
 
@@ -78,20 +73,25 @@ numeric
 
 Aggregate datapoints:
 
-- represent totals
-- are exported
-- may be computed from members
-- may also be entered directly depending on reporting mode
+represent totals
+are exported
+may be computed from members
+may also be entered directly depending on reporting mode
 
----
+Additional clarification:
 
-## 2.2 Member datapoint
+Aggregate datapoints are fact datapoints and:
 
-Represents a **qualified numeric fact**.
+may carry completion semantics
+may be counted in CTA completion dataset if ACTIVE
+may be marked as N/A or Omitted if product logic allows
+2.2 Member datapoint
+
+Represents a qualified numeric fact.
 
 Example:
 
-EnergyConsumptionFromElectricity_RenewableEnergyMember  
+EnergyConsumptionFromElectricity_RenewableEnergyMember
 EnergyConsumptionFromElectricity_NonRenewableEnergyMember
 
 Stored as:
@@ -104,126 +104,142 @@ MWh
 
 Important clarification:
 
-Despite the name "Member", these datapoints are **numeric facts**, not text dimension labels.
+Despite the name "Member", these datapoints are numeric facts, not text dimension labels.
 
 They correspond to specific values in the VSME taxonomy.
 
 Member datapoints:
 
-- contain numeric values
-- contribute to aggregates
-- are stored as standard answers
-- follow the same persistence rules as other datapoints
+contain numeric values
+contribute to aggregates
+are stored as standard answers
+follow the same persistence rules as other datapoints
 
----
+Additional clarification (CRITICAL):
 
-# 3. Example — B3 Energy section
+Member datapoints may be:
+
+fact datapoints (completion-bearing)
+OR
+technical datapoints (non-completion-bearing)
+
+This distinction is determined by:
+
+datapoint_kind
+
+Rules:
+
+fact datapoints → may count toward completion
+xbrl_technical datapoints → must NOT count toward completion
+3. Example — B3 Energy section
 
 Rows:
 
-Electricity purchased  
-Self-generated electricity  
+Electricity purchased
+Self-generated electricity
 Fuels
 
 Columns:
 
-Renewable  
-Non-renewable  
+Renewable
+Non-renewable
 Total
 
 Grand total displayed below the table.
 
----
-
-## Datapoint mapping
+Datapoint mapping
 
 Electricity row:
 
 Member datapoints:
 
-EnergyConsumptionFromElectricity_RenewableEnergyMember  
+EnergyConsumptionFromElectricity_RenewableEnergyMember
 EnergyConsumptionFromElectricity_NonRenewableEnergyMember
 
 Aggregate datapoint:
 
 EnergyConsumptionFromElectricity
 
----
-
 Self-generated electricity row:
 
 Member datapoints:
 
-EnergyConsumptionFromSelfGeneratedElectricity_RenewableEnergyMember  
+EnergyConsumptionFromSelfGeneratedElectricity_RenewableEnergyMember
 EnergyConsumptionFromSelfGeneratedElectricity_NonRenewableEnergyMember
 
 Aggregate datapoint:
 
 EnergyConsumptionFromSelfGeneratedElectricity
 
----
-
 Fuels row:
 
 Member datapoints:
 
-EnergyConsumptionFromFuels_RenewableEnergyMember  
+EnergyConsumptionFromFuels_RenewableEnergyMember
 EnergyConsumptionFromFuels_NonRenewableEnergyMember
 
 Aggregate datapoint:
 
 EnergyConsumptionFromFuels
 
----
-
 Grand total datapoint:
 
 TotalEnergyConsumption
 
----
-
-# 4. UI input structure
+4. UI input structure
 
 The UI renders breakdowns as tables.
 
 Example layout:
 
-                Renewable   Non-renewable   Total
-Electricity        x             x            x
-Self-generated     x             x            x
-Fuels              x             x            x
------------------------------------------------
-Total                                           x
+            Renewable   Non-renewable   Total  
+Electricity x x x
+Self-generated x x x
+Fuels x x x
+
+Total x
 
 The UI internally tracks values as structured state.
 
 Example UI state model:
 
 {
-  electricity: {
-    renewable: number | null,
-    nonRenewable: number | null,
-    total: number | null
-  },
-  selfGenerated: {
-    renewable: number | null,
-    nonRenewable: number | null,
-    total: number | null
-  },
-  fuels: {
-    renewable: number | null,
-    nonRenewable: number | null,
-    total: number | null
-  }
+electricity: {
+renewable: number | null,
+nonRenewable: number | null,
+total: number | null
+},
+selfGenerated: {
+renewable: number | null,
+nonRenewable: number | null,
+total: number | null
+},
+fuels: {
+renewable: number | null,
+nonRenewable: number | null,
+total: number | null
+}
 }
 
----
+Additional clarification:
 
-# 5. Calculation rules
+This UI state is projection-only.
+
+Source of truth remains:
+
+disclosure_answer (per datapoint)
+RPC datasets
+
+UI state must never redefine:
+
+completion
+scope
+answer-state
+5. Calculation rules
 
 Two interaction modes exist.
 
-### Detail mode
+Detail mode
 
 Members drive totals.
 
@@ -231,9 +247,7 @@ renewable + nonRenewable → subtotal
 
 Subtotal contributes to grand total.
 
----
-
-### Total entry mode
+Total entry mode
 
 User may enter total directly.
 
@@ -241,9 +255,7 @@ Member values may remain empty.
 
 This allows simplified reporting when detailed data is unavailable.
 
----
-
-# 6. Aggregate calculation
+6. Aggregate calculation
 
 Row subtotal logic:
 
@@ -257,11 +269,24 @@ Rows with NULL subtotal are ignored.
 
 If totals are entered directly, member sums are not enforced.
 
-The system prioritizes **user-entered values**.
+The system prioritizes user-entered values.
 
----
+Additional rule (IMPORTANT – current product behavior)
 
-# 7. Persistence strategy
+If member values exist:
+
+→ aggregate datapoint becomes computed / readonly
+
+If aggregate value is manually entered:
+
+→ member inputs may be disabled until cleared
+
+This ensures:
+
+no conflicting data states
+deterministic calculation behavior
+predictable persistence
+7. Persistence strategy
 
 Persistence occurs per datapoint.
 
@@ -271,17 +296,23 @@ persistByDatapoint(datapointId, value)
 
 Logic:
 
-If value == ''  
+If value == ''
 → clearAnswer()
 
-If value != ''  
+If value != ''
 → saveAnswer()
 
 All datapoints follow the same answer contract.
 
----
+Additional rule:
 
-# 8. Clear semantics
+Persistence must NOT:
+
+recompute scope
+recompute completion
+infer units
+modify other datapoints implicitly (except controlled derived sync logic)
+8. Clear semantics
 
 Empty string represents clear datapoint.
 
@@ -293,9 +324,16 @@ and question_id = ...
 
 This ensures deterministic DB state.
 
----
+Important clarification:
 
-# 9. Zero handling
+Clearing must NOT:
+
+set N/A automatically
+set Omitted automatically
+
+Those are explicit user actions.
+
+9. Zero handling
 
 Zero is a valid value.
 
@@ -309,43 +347,50 @@ Examples:
 
 Zero values must always be persisted.
 
----
-
-# 10. Deterministic DB states
+10. Deterministic DB states
 
 Valid states:
 
 Case A
 
-renewable = 3  
-nonRenewable = 4  
+renewable = 3
+nonRenewable = 4
 subtotal = 7
 
 Case B
 
-renewable = null  
-nonRenewable = null  
+renewable = null
+nonRenewable = null
 subtotal = null
 
 Case C
 
-renewable = 0  
-nonRenewable = 0  
+renewable = 0
+nonRenewable = 0
 subtotal = 0
 
 The system allows partial entry.
 
 Example:
 
-renewable = null  
-nonRenewable = 4  
+renewable = null
+nonRenewable = 4
 subtotal = null
 
 The UI handles subtotal calculation dynamically.
 
----
+Additional clarification:
 
-# 11. Debounced persistence
+DB does NOT enforce consistency between:
+
+members
+aggregate
+
+Consistency is handled at:
+
+UI layer (interaction rules)
+optional derived logic
+11. Debounced persistence
 
 Detail inputs use debounce persistence.
 
@@ -355,47 +400,114 @@ Typical delay:
 
 Reasons:
 
-- avoid race conditions
-- reduce DB writes
-- ensure stable subtotal calculations
-
----
-
-# 12. Technical datapoints
+avoid race conditions
+reduce DB writes
+ensure stable subtotal calculations
+12. Technical datapoints
 
 Some datapoints represent structural XBRL elements.
 
 Examples:
 
-BreakdownOfEnergyConsumptionAxis  
+BreakdownOfEnergyConsumptionAxis
 BreakdownOfEnergyConsumptionTable
 
 These may appear in RPC datasets but:
 
-- are not rendered as UI questions
-- exist for export structure
-- may be referenced in grouping metadata
+are not rendered as UI questions
+exist for export structure
+may be referenced in grouping metadata
 
----
+Additional rule:
 
-# 13. Reusability
+Technical datapoints:
+
+must have datapoint_kind = 'xbrl_technical'
+must NOT count toward completion
+must NOT be marked as Omitted
+may be required for deterministic render structure
+13. Completion semantics (CRITICAL ADDITION)
+
+Multi-member pattern does NOT define its own completion model.
+
+Completion is always derived from:
+
+get_vsme_ctas_for_report_v2
+
+Rules:
+
+only ACTIVE datapoints count
+only fact datapoints count
+technical datapoints are excluded
+Omitted counts as completed
+N/A counts as completed
+
+Important:
+
+A single visual table row may represent multiple datapoints.
+
+Completion is still calculated per datapoint, not per row.
+
+UI must never collapse multiple datapoints into a single completion unit.
+
+14. Omitted / N/A behavior in composite cards
+
+Omitted and N/A apply per datapoint.
+
+Rules:
+
+may be applied to aggregate datapoints
+may be applied to fact member datapoints
+must NOT be applied to technical datapoints
+
+Omitted behavior:
+
+hides input
+preserves underlying value
+counts as completed
+
+N/A behavior:
+
+marks datapoint as not applicable
+counts as completed
+
+Important:
+
+Omitted / N/A must NOT:
+
+propagate automatically across members
+propagate automatically to aggregate
+redefine calculation logic
+15. Reusability
 
 This pattern is reusable for:
 
-Energy consumption  
-Water consumption  
-Waste generation  
-Scope emissions breakdowns  
+Energy consumption
+Water consumption
+Waste generation
+Scope emissions breakdowns
 Revenue segmentation
 
 Future table-style questionnaire inputs should follow this pattern.
 
----
+Final principle
 
-# Final principle
-
-Breakdown structure is represented by **qualified datapoints**.
+Breakdown structure is represented by qualified datapoints.
 
 Aggregate datapoints represent totals.
 
-The UI may present them as tables, but the database model remains **flat, deterministic, and datapoint-driven**.
+The UI may present them as tables, but the database model remains:
+
+→ flat
+→ deterministic
+→ datapoint-driven
+
+Additional final rule:
+
+Multi-member UI patterns must never:
+
+redefine scope
+redefine completion
+redefine answer-state logic
+
+They are purely a rendering abstraction over deterministic datapoint storage.

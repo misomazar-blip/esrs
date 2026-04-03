@@ -30,9 +30,16 @@ Non-negotiables:
 - UI must never infer units
 - UI must never bypass answer contract
 - UI must never treat render dataset as authoritative completion dataset
+- UI must never implement authoritative completion logic client-side
+- UI must never reinterpret Omitted / N/A semantics independently of DB/RPC contracts
 - Technical / structural datapoints may exist in render dataset but must not automatically be treated as standalone user-facing question cards
 - Questionnaire metadata tables shape UX only
 - Cross-section derived datapoints remain part of disclosure_answer snapshot semantics if persisted
+- Only ACTIVE datapoints participate in completion/progress totals
+- INACTIVE datapoints must not be counted as Missing or Completed
+- Omitted is a first-class answer state and counts as completed
+- Omitted and N/A are mutually exclusive
+- Setting Omitted must preserve existing typed values by default unless product logic explicitly states otherwise
 
 Preferred RPC for render/question loading:
 
@@ -106,6 +113,10 @@ Critical rules:
 - report.vsme_taxonomy_version defines taxonomy alignment.
 - questionnaire metadata tables shape UX only.
 - render dataset and completion dataset are not identical.
+- completion is defined as Answered + N/A + Omitted.
+- inactive datapoints are excluded from completion scope.
+- Omitted is a valid completed state.
+- Omitted > N/A > Answered > Missing.
 
 Never mix these responsibilities.
 
@@ -140,6 +151,7 @@ Constraints:
 - No client-side scope logic
 - No client-side unit logic
 - No client-side progress logic that overrides CTA
+- No client-side completion logic that reinterprets Answered / N/A / Omitted
 - Minimal change limited to this file
 
 Goal:
@@ -162,10 +174,14 @@ Important CTA v2 semantics:
 - completed = authoritative completion numerator
 - answered_count = typed answers only
 - na_count = explicit N/A rows
+- omitted_count = explicit Omitted rows
 - missing_count = total - completed
 - progress_ratio = completed / total
 
 Do not confuse completed with answered_count.
+
+Do not infer Omitted from missing input visibility alone.
+Do not treat hidden inactive rows as Missing.
 
 ---
 
@@ -208,6 +224,8 @@ Example use cases:
 - new supporting indexes
 - new helper metadata tables explicitly approved
 
+Do not introduce schema changes merely to work around answer-state handling if the existing `value_jsonb` contract already supports the required behavior.
+
 ---
 
 # 4 – RPC Change Request
@@ -233,6 +251,7 @@ Constraints:
 - respect report.vsme_taxonomy_version
 - do not silently change render dataset into completion dataset
 - do not silently remove technical rows needed for deterministic rendering support
+- do not silently move completion logic into render RPC
 
 Return:
 
@@ -249,6 +268,13 @@ Important distinction:
 - get_vsme_ctas_for_report_v2 = completion/progress dataset
 
 Legacy RPCs remain for compatibility only.
+
+If updating CTA v2 semantics, preserve these rules unless explicitly changing the contract:
+
+- completed = answered_count + na_count + omitted_count
+- omitted_count counts explicit `value_jsonb.omitted_sensitive = true`
+- inactive datapoints are excluded from completion scope
+- technical datapoints are excluded from completion scope
 
 ---
 
@@ -280,6 +306,8 @@ Return:
 - validation queries
 
 Never store metadata in disclosure_answer.
+
+Never use metadata-only changes to patch completion bugs that belong in CTA / answer-state logic.
 
 ---
 
@@ -322,6 +350,11 @@ Return:
 Never treat interaction metadata as scope authority.
 
 Never use interaction metadata as the authoritative completion denominator.
+
+Additional rule:
+
+- interaction logic may determine ACTIVE vs INACTIVE rendering state
+- but completion totals must still come from CTA RPC, not metadata interpretation alone
 
 ---
 
@@ -383,7 +416,9 @@ Prefer get_vsme_ctas_for_report_v2 as authoritative totals source.
 Map fields explicitly:
 
 - section/report progress → completed / total
-- sticky breakdown → answered_count / na_count / missing_count
+- sticky breakdown → answered_count / na_count / omitted_count / missing_count
+
+Do not preserve old ambiguous `answered` semantics in new UI code.
 
 ---
 
@@ -434,6 +469,15 @@ Preferred progress RPC for new audits:
 
 get_vsme_ctas_for_report_v2
 
+If auditing slow UI after Omitted or interaction-state changes, verify whether the issue is in:
+
+- save flow
+- render RPC
+- CTA RPC
+- client-side reconciliation
+
+before proposing structural changes.
+
 ---
 
 # 11 – Debug Template
@@ -473,6 +517,13 @@ Always identify whether the bug is in:
 - persistence logic
 - RLS / trigger layer
 
+Also verify whether the issue involves:
+
+- Omitted not counted in completed
+- inactive rows being counted incorrectly
+- typed values preserved but hidden under Omitted
+- stale sticky header mapping
+
 ---
 
 # 12 – Contract Mismatch Diagnostic
@@ -508,7 +559,12 @@ Also verify:
 - completed for progress numerator
 - answered_count only for typed-answer display
 - na_count for explicit N/A display
+- omitted_count for explicit Omitted display
 - missing_count for missing display
+
+7. If Omitted behavior exists, frontend respects state priority:
+
+- Omitted > N/A > Answered > Missing
 
 ---
 
@@ -569,6 +625,12 @@ Never hardcode question-code mappings if DB metadata exists.
 
 Conditional rendering must not silently redefine scope/progress.
 
+Also verify:
+
+- whether child questions should be ACTIVE or INACTIVE
+- whether inactive children are still leaking into completion counts
+- whether Omitted is being incorrectly propagated between parent and child
+
 ---
 
 # 15 – Table Style Section / Multi Member Datapoint Pattern
@@ -604,6 +666,11 @@ Return:
 - persistence rules
 - SQL validation queries
 
+Additional rules:
+
+- omitted behavior, if supported, applies only to eligible fact datapoints
+- technical/member rows must not become completion-bearing solely because they render inside one composite card
+
 ---
 
 # 16 – Render vs Completion Mismatch Template
@@ -635,6 +702,12 @@ Return:
 - whether the mismatch is intentional architecture or bug
 
 Never “fix” by forcing render and completion datasets to become identical unless that is explicitly intended.
+
+Also verify:
+
+- inactive question exclusions
+- omitted_count handling
+- whether hidden readonly Omitted rows are being mistaken for Missing or vice versa
 
 ---
 
@@ -684,6 +757,7 @@ Prefer:
 - taxonomy version traceability
 - CTA as source of truth for displayed completion totals
 - separation of render and completion concerns
+- preserving stored typed values when Omitted is set, unless product logic explicitly requires something else
 
 Avoid:
 
@@ -694,5 +768,7 @@ Avoid:
 - weakening RLS
 - heuristic matching instead of ID matching
 - treating render rows as authoritative progress totals
+- conflating Missing with Omitted
+- conflating inactive questions with N/A
 
 DB and RPC remain the single source of truth.

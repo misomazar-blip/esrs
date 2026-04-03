@@ -158,6 +158,7 @@ Examples:
 - technical datapoints may appear in render dataset
 - optional datapoints may be excluded from completion
 - temporary exclusions may exist
+- inactive datapoints may exist in render flows but must not be counted toward completion
 
 UI must always use CTA RPC for progress calculations.
 
@@ -232,11 +233,14 @@ value_jsonb
 Known metadata keys:
 
 - na
+- omitted_sensitive
 - source
 
 Example metadata:
 
 { "na": true }
+
+{ "omitted_sensitive": true }
 
 { "source": "company_profile" }
 
@@ -257,10 +261,57 @@ value_jsonb = '{...}'
 Overwriting JSON destroys metadata such as:
 
 - na
+- omitted_sensitive
 - source
 - future metadata fields
 
 This must never happen.
+
+---
+
+# Answer State Model (CRITICAL)
+
+Each ACTIVE datapoint must be interpreted as exactly one of:
+
+- Answered
+- N/A
+- Omitted (Sensitive)
+- Missing
+
+State priority:
+
+Omitted > N/A > Answered > Missing
+
+Implications:
+
+- omitted_sensitive overrides typed value presence
+- na overrides typed value presence
+- typed value alone implies Answered only when neither omitted nor na is set
+
+N/A and Omitted must never both be true.
+
+---
+
+# Completion Semantics (CRITICAL)
+
+Completion is defined as:
+
+Completed = Answered + N/A + Omitted
+
+Missing = Total − Completed
+
+Omitted ALWAYS counts as completed:
+
+- even if no typed value exists
+- even if typed value exists but is hidden
+
+Completion must be computed only from ACTIVE datapoints.
+
+INACTIVE datapoints:
+
+- must be excluded from completion scope
+- must not be counted as Missing
+- must not be counted as Completed
 
 ---
 
@@ -272,8 +323,9 @@ value_jsonb.na = true
 
 Rules:
 
-- N/A counts as completed for progress
+- N/A counts as completed
 - toggling N/A must preserve metadata
+- setting N/A must remove omitted_sensitive
 - N/A toggle must not overwrite other metadata keys
 
 Important clarification:
@@ -284,15 +336,36 @@ Manual N/A:
 
 User explicitly marks question as N/A.
 
-Conditional child deactivation:
+Conditional child deactivation (legacy behavior):
 
 System clears typed values and sets value_jsonb.na = true.
 
-Both states are valid.
+Authoritative model going forward:
 
-N/A is part of the answer state model.
+- inactive questions should be excluded from completion scope
+- not treated as N/A for progress purposes
 
-It must never be used to control reporting scope.
+---
+
+# Omitted (Sensitive) Semantics
+
+Omitted stored as:
+
+value_jsonb.omitted_sensitive = true
+
+Rules:
+
+- counts as completed
+- must clear na when set
+- must not delete existing typed values by default
+- must preserve metadata
+- must not affect scope
+
+Omitted represents:
+
+"applicable but intentionally undisclosed"
+
+It is a first-class answer state, not a UI-only flag.
 
 ---
 
@@ -310,6 +383,7 @@ Rules:
 - Only fills missing answers
 - Never overwrites typed answers
 - Must skip answers where value_jsonb.na = true
+- Must skip answers where value_jsonb.omitted_sensitive = true
 - Must record provenance:
 
 value_jsonb.source = "company_profile"
@@ -335,7 +409,9 @@ Not allowed:
 
 - replacing user-entered values
 - overwriting typed columns with company data
-- filling answers already marked with value_jsonb.na = true
+- filling answers already marked with:
+  - value_jsonb.na = true
+  - value_jsonb.omitted_sensitive = true
 
 User answers always take precedence.
 
@@ -410,6 +486,12 @@ See:
 
 docs/12_multi_member_datapoint_pattern.md
 
+Important:
+
+- only fact datapoints count toward completion
+- technical members do not carry completion semantics
+- omitted should apply only to eligible fact datapoints
+
 ---
 
 # Derived Datapoints
@@ -432,6 +514,11 @@ Derived datapoints may:
 This creates cross-section coupling.
 
 Future improvements may introduce deterministic server-side recomputation.
+
+If a derived datapoint is marked Omitted:
+
+- Omitted state takes precedence for answer-state interpretation
+- underlying value may still be stored
 
 ---
 
@@ -458,7 +545,10 @@ They do not define progress.
 
 They only influence how in-scope questions are rendered.
 
-Scope always comes from RPC.
+Updated rule:
+
+- ACTIVE vs INACTIVE is determined by interaction logic
+- only ACTIVE datapoints participate in completion
 
 ---
 
@@ -488,6 +578,7 @@ Returns:
 - completed counts
 - answered_count
 - na_count
+- omitted_count
 - missing_count
 - progress_ratio
 - continue_section_code
@@ -509,6 +600,8 @@ When proposing changes:
 - keep changes deterministic
 - keep changes testable
 - respect existing RPC contracts
+- never move completion logic to client side
+- never reinterpret omitted or na logic in UI
 
 Always include verification steps.
 

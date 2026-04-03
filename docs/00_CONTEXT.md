@@ -1,11 +1,9 @@
-# PROJECT CONTEXT – VSME Reporting SaaS (SME-focused)
+PROJECT CONTEXT – VSME Reporting SaaS (SME-focused)
 
 Architecture version: v0.5
-Last structural update: Activation rules + render/completion dataset separation + CTA v2 completion semantics
+Last structural update: Activation rules + render/completion dataset separation + CTA v2 completion semantics + Omitted state
 
----
-
-## 1. Product Scope
+1. Product Scope
 
 Guided ESG reporting platform based on EFRAG VSME.
 Target: SMEs without ESG experts.
@@ -14,34 +12,33 @@ This is NOT a full ESRS compliance platform.
 
 Primary goals:
 
-- simple answering UX
-- deterministic scope & progress
-- non-blocking export
-- modular VSME structure (Core / Comprehensive / Add-ons)
-- guided reporting via contextual help text
-- deterministic unit handling based on VSME datapoint catalog
-- pragmatic reuse of company profile data for report onboarding
+simple answering UX
+deterministic scope & progress
+non-blocking export
+modular VSME structure (Core / Comprehensive / Add-ons)
+guided reporting via contextual help text
+deterministic unit handling based on VSME datapoint catalog
+pragmatic reuse of company profile data for report onboarding
 
 Export is always allowed.
 Missing answers are shown calmly.
 N/A is valid and counts as complete (not missing).
+Omitted (sensitive) is valid and counts as complete.
 
----
-
-## 2. VSME Module Strategy
+2. VSME Module Strategy
 
 Platform supports:
 
-- VSME Core
-- VSME Comprehensive
-- VSME Core + selected incremental add-ons (Datapoint Packs)
+VSME Core
+VSME Comprehensive
+VSME Core + selected incremental add-ons (Datapoint Packs)
 
 Add-ons (Datapoint Packs):
 
-- predefined bundles of VSME datapoints
-- selectable on top of Core
-- designed for specific reporting purposes (e.g. bank request, procurement, investor request)
-- remain within VSME logic (not full ESRS)
+predefined bundles of VSME datapoints
+selectable on top of Core
+designed for specific reporting purposes (e.g. bank request, procurement, investor request)
+remain within VSME logic (not full ESRS)
 
 DB representation:
 
@@ -67,79 +64,129 @@ report.vsme_pack_codes
 
 Scope expansion is computed deterministically from report configuration.
 
----
-
-## 3. Scope Rules (VSME)
+3. Scope Rules (VSME)
 
 For VSME flow, formal materiality assessment is NOT required.
 
-All VSME questions are inherently applicable unless marked N/A by user.
+All VSME questions are inherently applicable unless marked N/A or Omitted by user.
 
 A question/datapoint is considered in scope if:
 
-- report.framework = 'VSME'
-- included by report.vsme_mode
-- OR included via selected datapoint packs (report.vsme_pack_codes)
-- user has topic permission (enforced via RLS)
+report.framework = 'VSME'
+included by report.vsme_mode
+OR included via selected datapoint packs (report.vsme_pack_codes)
+user has topic permission (enforced via RLS)
+activation rules evaluate to ACTIVE
 
 Topic permissions are backed by company_member_topic_access and enforced via RLS policies.
 
 Materiality flags (if any legacy structures exist) are ignored in VSME flow.
 
-Progress is computed only from in-scope questions.
+Progress is computed only from in-scope ACTIVE questions.
 N/A counts as complete.
+Omitted counts as complete.
 
 N/A is an answer-state flag only.
 It does not change scope.
 
----
+Omitted is an answer-state flag only.
+It does not change scope.
 
-## 4. Answer State Model
+3.1 Applicability vs Answer State
 
-Each in-scope question/datapoint can be in one of these states:
+These concepts must remain separate.
 
-Answered  
+INACTIVE
+→ not applicable due to logic
+→ not a user decision
+
+N/A
+→ applicable, but not relevant or not available
+
+Omitted
+→ applicable, but intentionally not disclosed
+
+INACTIVE is not an answer-state flag.
+
+4. Answer State Model
+
+Each in-scope ACTIVE question/datapoint can be in one of these states:
+
+Answered
 → valid value stored in the correct typed column
+→ AND value_jsonb.na is not true
+→ AND value_jsonb.omitted_sensitive is not true
 
-N/A  
+N/A
 → explicitly marked via value_jsonb -> { "na": true }
 
-Missing  
+Omitted (Sensitive)
+→ explicitly marked via value_jsonb -> { "omitted_sensitive": true }
+→ datapoint is applicable but intentionally not disclosed
+→ existing typed value, if any, is preserved in DB and ignored for state resolution while omitted is true
+
+Missing
 → no valid typed value and not marked N/A
+→ and not marked Omitted
 
 Operationally, Missing means:
 
-- no disclosure_answer row exists
-- OR a row exists but all typed value columns are empty/null
-- AND value_jsonb.na is not true
+no disclosure_answer row exists
+OR a row exists but all typed value columns are empty/null
+AND value_jsonb.na is not true
+AND value_jsonb.omitted_sensitive is not true
+
+State priority:
+
+Omitted > N/A > Answered > Missing
+
+This means:
+
+if omitted_sensitive = true, the datapoint is Omitted even if a typed value exists
+if na = true, the datapoint is N/A even if a typed value exists
+Answered applies only when neither N/A nor Omitted is set
 
 Progress formula:
 
-Progress = (Answered + N/A) / (In-scope questions)
+Progress = (Answered + N/A + Omitted) / (In-scope ACTIVE questions)
 
 N/A counts as completed.
+Omitted counts as completed, even if no typed value is present.
 
 Important rule:
 
-Completed = Answered + N/A  
+Completed = Answered + N/A + Omitted
 Missing = Total − Completed
 
 Answered means any typed value exists:
 
-value_text  
-value_numeric  
-value_integer  
-value_date  
+value_text
+value_numeric
+value_integer
+value_date
 value_boolean
 
 Including:
 
-0  
+0
 false
 
----
+4.1 Stored State vs Effective Runtime State
 
-## 5. Question Metadata Model
+A datapoint may retain stored answer data in disclosure_answer even when it later becomes INACTIVE.
+
+This means:
+
+stored data may still exist for Answered / N/A / Omitted
+stored data is preserved in DB
+stored data is ignored for runtime completion semantics while the datapoint is INACTIVE
+
+An INACTIVE datapoint therefore may retain stored answer data,
+but has no effective answer state for current completion evaluation.
+
+This preserves prior user input without destructive parent-driven mutations.
+
+5. Question Metadata Model
 
 Questions are defined in:
 
@@ -147,38 +194,36 @@ disclosure_question
 
 Each question contains:
 
-question_text  
-guidance_text (optional)  
-example_answer (optional)  
-answer_type  
-vsme_datapoint_id  
+question_text
+guidance_text (optional)
+example_answer (optional)
+answer_type
+vsme_datapoint_id
 config_jsonb
 
 guidance_text:
 
-- explains what data is requested
-- shown below question title
-- informational only
+explains what data is requested
+shown below question title
+informational only
 
 example_answer:
 
-- provides example input format
-- shown below input field prefixed with "Example:"
-- informational only
+provides example input format
+shown below input field prefixed with "Example:"
+informational only
 
 These fields:
 
-- do NOT affect scope
-- do NOT affect progress
-- do NOT affect validation
-- do NOT affect export readiness
-- are read-only from UI perspective
+do NOT affect scope
+do NOT affect progress
+do NOT affect validation
+do NOT affect export readiness
+are read-only from UI perspective
 
 They exist purely for guided reporting UX.
 
----
-
-## 6. UNIT MODEL (CRITICAL)
+6. UNIT MODEL (CRITICAL)
 
 Units are defined at the datapoint level.
 
@@ -190,16 +235,14 @@ This defines the correct unit for each VSME datapoint.
 
 Examples:
 
-Assets → EUR  
-TotalWaterConsumption → m3  
+Assets → EUR
+TotalWaterConsumption → m3
 EnergyConsumption → MWh
 
 Unit may be null for datapoints where no display unit is needed.
 UI must never invent a unit.
 
----
-
-## 7. UNIT RESOLUTION CONTRACT (RPC)
+7. UNIT RESOLUTION CONTRACT (RPC)
 
 RPC get_vsme_questions_for_report_v2 resolves unit using:
 
@@ -207,16 +250,14 @@ coalesce(disclosure_answer.unit, vsme_datapoint.unit, disclosure_question.unit)
 
 Priority order:
 
-1. disclosure_answer.unit  
-2. vsme_datapoint.unit  
-3. disclosure_question.unit
+disclosure_answer.unit
+vsme_datapoint.unit
+disclosure_question.unit
 
 UI MUST rely on RPC-returned unit.
 UI must never infer units independently.
 
----
-
-## 8. TEMPLATE CURRENCY MODEL
+8. TEMPLATE CURRENCY MODEL
 
 Template currency datapoint:
 
@@ -228,8 +269,8 @@ disclosure_answer.value_text
 
 Example:
 
-EUR  
-USD  
+EUR
+USD
 CZK
 
 This defines the reporting currency for the report.
@@ -245,37 +286,55 @@ Stored numeric values remain unit-agnostic.
 Template currency is a report-level value.
 It does not override vsme_datapoint.unit.
 
----
-
-## 9. Determinism Principle
+9. Determinism Principle
 
 All scope, progress, and unit calculations must be deterministic:
 
-- based only on DB state
-- no implicit client-side filtering
-- no hidden heuristics
+based only on DB state
+no implicit client-side filtering
+no hidden heuristics
 
 Scope authority:
 
-- report.framework
-- report.vsme_mode
-- report.vsme_pack_codes
-- report.vsme_taxonomy_version
-- vsme_datapoint_pack
-- vsme_datapoint
-- RLS permissions
+report.framework
+report.vsme_mode
+report.vsme_pack_codes
+report.vsme_taxonomy_version
+vsme_datapoint_pack
+vsme_datapoint
+RLS permissions
+activation rules resolved in current system flow as:
+render activation in UI metadata evaluation
+completion activation in RPC / DB logic
 
 RPC functions are the single source of truth for:
 
-- in-scope question list
-- progress calculation
-- unit resolution
+in-scope question list
+progress calculation
+unit resolution
 
 UI may update optimistically but must reconcile with RPC state.
 
----
+9.1 Activation Evaluation Model
 
-## 10. RPC Contract Versioning
+Activation evaluation is currently split by usage.
+
+Render / UI activation:
+
+UI evaluates ACTIVE / INACTIVE using:
+parent answers
+interaction rules
+client metadata flow
+get_vsme_questions_for_report_v2 does not currently expose an explicit is_active flag
+
+Completion activation:
+
+get_vsme_ctas_for_report_v2 is the authority for completion-layer activation filtering
+
+This is a transitional architecture.
+Render activation authority and completion activation authority are not yet unified in one layer.
+
+10. RPC Contract Versioning
 
 Preferred RPC:
 
@@ -283,10 +342,10 @@ get_vsme_questions_for_report_v2
 
 Includes:
 
-- guidance_text
-- example_answer
-- resolved unit
-- datapoint_kind
+guidance_text
+example_answer
+resolved unit
+datapoint_kind
 
 Completion authority:
 
@@ -294,13 +353,18 @@ get_vsme_ctas_for_report_v2
 
 Provides explicit completion semantics:
 
-total  
-completed  
-answered_count  
-na_count  
-missing_count  
-progress_ratio  
+total
+completed
+answered_count
+na_count
+omitted_count
+missing_count
+progress_ratio
 last_updated_at
+
+Where:
+
+completed = answered_count + na_count + omitted_count
 
 Utility RPC:
 
@@ -308,11 +372,23 @@ prefill_company_profile_into_open_reports
 
 Used for deterministic prefill of missing B1 answers from company profile.
 
----
+10.1 CTA v2 Adoption
 
-## 11. Taxonomy Versioning (VSME)
+For the following UI layers, CTA v2 is the authoritative completion source:
 
-Platform aligned with VSME XBRL taxonomy **1.2.0**.
+Report status
+Sections panel
+Sticky header
+
+UI may still show temporary optimistic projection before reconciliation,
+but displayed counters for these layers must reconcile to CTA v2 semantics.
+
+This should not be read as a blanket statement about the entire codebase.
+It applies to the completion layers confirmed above.
+
+11. Taxonomy Versioning (VSME)
+
+Platform aligned with VSME XBRL taxonomy 1.2.0.
 
 Stored on:
 
@@ -320,50 +396,54 @@ report.vsme_taxonomy_version
 
 Ensures:
 
-- auditability
-- deterministic exports
-- forward compatibility.
-
----
-
-## 12. Tech Stack
+auditability
+deterministic exports
+forward compatibility.
+12. Tech Stack
 
 Frontend:
 
-Next.js (App Router)  
-React 19  
-TypeScript  
+Next.js (App Router)
+React 19
+TypeScript
 Tailwind CSS
 
 Backend:
 
-Supabase  
-Postgres  
-Supabase Auth  
-Row Level Security  
+Supabase
+Postgres
+Supabase Auth
+Row Level Security
 RPC functions
 
 Architecture principles:
 
-RPC-driven  
-Deterministic  
+RPC-driven
+Deterministic
 No client-side scope logic
+No client-side completion logic
 
----
+12.1 Current Architecture Exception
 
-## 13. Core Database Model (STABLE)
+The current system temporarily evaluates render activation in UI because get_vsme_questions_for_report_v2 does not expose explicit activation state.
+
+This exception applies to render-layer ACTIVE / INACTIVE evaluation only.
+
+It does not change the core direction that scope and completion logic should remain RPC-authoritative.
+
+13. Core Database Model (STABLE)
 
 Core tables:
 
-company  
-company_member  
-company_member_topic_access  
-topic  
-report  
-disclosure_question  
-disclosure_answer  
-report_pack  
-vsme_datapoint  
+company
+company_member
+company_member_topic_access
+topic
+report
+disclosure_question
+disclosure_answer
+report_pack
+vsme_datapoint
 vsme_datapoint_pack
 
 Strict separation:
@@ -372,41 +452,44 @@ Company profile ≠ report answers.
 
 Report-facing values always live in disclosure_answer.
 
----
+14. Role Model
 
-## 14. Role Model
-
-Owner / Admin → full access  
-Editor → edit allowed topics  
+Owner / Admin → full access
+Editor → edit allowed topics
 Viewer → read-only
 
 Permissions enforced via RLS.
 
----
-
-## 15. Guardrails
+15. Guardrails
 
 DB schema is stable.
 
 Never:
 
-- implement unit logic in UI
-- derive unit from question_text
-- bypass RPC
-- duplicate unit logic client-side
-- treat company profile as live report data
+implement unit logic in UI
+derive unit from question_text
+bypass RPC
+duplicate unit logic client-side
+treat company profile as live report data
+implement scope logic client-side
+implement completion logic client-side
 
 Always:
 
-- use RPC-returned unit
-- treat vsme_datapoint.unit as canonical
-- treat disclosure_answer as the report snapshot
+use RPC-returned unit
+treat vsme_datapoint.unit as canonical
+treat disclosure_answer as the report snapshot
+treat RPC completion output as authoritative
 
----
+Current exception:
 
-## 16. Sections Panel – Scope-Derived Structure
+render activation is currently evaluated in UI because explicit activation state is not yet provided by get_vsme_questions_for_report_v2
 
-Sections panel uses **CTA dataset** as the authoritative source.
+No new client-side scope or completion logic should be introduced beyond this current exception.
+
+16. Sections Panel – Scope-Derived Structure
+
+Sections panel uses CTA dataset as the authoritative source.
 
 RPC:
 
@@ -414,27 +497,25 @@ get_vsme_ctas_for_report_v2
 
 Frontend must use:
 
-cta.sections[].total  
-cta.sections[].completed  
-cta.sections[].answered_count  
-cta.sections[].na_count  
+cta.sections[].total
+cta.sections[].completed
+cta.sections[].answered_count
+cta.sections[].na_count
+cta.sections[].omitted_count
 cta.sections[].progress_ratio
 
 UI must NOT recompute section totals client-side.
 
 This guarantees:
 
-- consistent progress
-- correct exclusion of technical datapoints
-- deterministic completion counts.
-
----
-
-## 17. Render Dataset vs Completion Dataset (CRITICAL)
+consistent progress
+correct exclusion of technical datapoints
+deterministic completion counts.
+17. Render Dataset vs Completion Dataset (CRITICAL)
 
 Two different datasets exist.
 
-### Render dataset
+Render dataset
 
 RPC:
 
@@ -442,25 +523,24 @@ get_vsme_questions_for_report_v2
 
 Used for:
 
-- rendering questions
-- composite cards
-- conditional logic
-- grouping
-- prefill
-- AI assist
+rendering questions
+composite cards
+conditional logic
+grouping
+prefill
+AI assist
 
 Dataset may include:
 
-- fact datapoints
-- selected xbrl_technical datapoints
+fact datapoints
+selected xbrl_technical datapoints
+INACTIVE datapoints
 
 Technical datapoints may exist in DB and RPC output.
 
 They are never rendered as standalone questions.
 
----
-
-### Completion dataset
+Completion dataset
 
 RPC:
 
@@ -468,10 +548,10 @@ get_vsme_ctas_for_report_v2
 
 Used for:
 
-- section totals
-- report progress
-- sticky navigation
-- report overview
+section totals
+report progress
+sticky navigation
+report overview
 
 Completion dataset excludes:
 
@@ -479,21 +559,33 @@ datapoint_kind = 'xbrl_technical'
 
 These datapoints:
 
-- may exist in render dataset
-- never count toward completion.
+may exist in render dataset
+never count toward completion.
 
----
+Completion dataset also excludes INACTIVE questions.
 
-## 18. Temporary B3 Scope-3 Handling
+Only ACTIVE fact datapoints count toward completion semantics.
+
+Omitted fact datapoints count toward completion in the same way as Answered and N/A.
+
+Completion dataset is the only valid source for:
+
+totals
+progress
+missing counts
+
+Render dataset must not be used to derive completion.
+
+18. Temporary B3 Scope-3 Handling
 
 Scope-3 dependent datapoints are currently excluded from completion dataset until full activation logic is implemented.
 
 Temporarily excluded datapoints:
 
-GrossScope3GreenhouseGasEmissions  
-TotalGrossLocationBasedGHGEmissions  
-TotalGrossMarketBasedGHGEmissions  
-TotalLocationBasedGreenhouseGasEmissionsIntensityValue  
+GrossScope3GreenhouseGasEmissions
+TotalGrossLocationBasedGHGEmissions
+TotalGrossMarketBasedGHGEmissions
+TotalLocationBasedGreenhouseGasEmissionsIntensityValue
 TotalMarketBasedGreenhouseGasEmissionsIntensityValue
 
 Reason:
@@ -504,11 +596,9 @@ They remain in render dataset but are excluded from completion counts.
 
 Marked as TEMPORARY until activation rules are fully implemented.
 
----
+19. Question Grouping Model
 
-## 19. Question Grouping Model
-
-Questions remain **atomic datapoint prompts** stored in:
+Questions remain atomic datapoint prompts stored in:
 
 disclosure_question
 
@@ -516,95 +606,88 @@ UI layout and interaction structure are defined through grouping metadata.
 
 Tables:
 
-question_group  
+question_group
 question_group_item
 
 Purpose:
 
-- visual grouping of questions
-- paired question layouts
-- parent → child dependencies
-- structural rows used for XBRL tables
-
----
-
-### question_group
+visual grouping of questions
+paired question layouts
+parent → child dependencies
+structural rows used for XBRL tables
+question_group
 
 Defines logical UI blocks.
 
 Fields:
 
-id  
-framework  
-taxonomy_version  
-section_code  
-code  
-title  
-description  
-group_kind  
-sort_order  
-is_active  
+id
+framework
+taxonomy_version
+section_code
+code
+title
+description
+group_kind
+sort_order
+is_active
 config_jsonb
 
 Supported group kinds:
 
-block  
+block
 pair
 
 Meaning:
 
-block → vertical group  
+block → vertical group
 pair → two-column layout
 
 Example:
 
 Base year | Target year
 
----
-
-### question_group_item
+question_group_item
 
 Defines group membership.
 
 Fields:
 
-group_id  
-question_id  
-sort_order  
-role  
+group_id
+question_id
+sort_order
+role
 config_jsonb
 
 Supported roles:
 
-primary  
-secondary  
-parent  
-child  
-entry  
+primary
+secondary
+parent
+child
+entry
 technical
 
 Meaning:
 
-primary → main question  
-secondary → paired question  
-parent → controlling question  
-child → dependent question  
-entry → normal group item  
+primary → main question
+secondary → paired question
+parent → controlling question
+child → dependent question
+entry → normal group item
 technical → hidden structural row
 
----
-
-### Technical questions
+Technical questions
 
 Some XBRL datapoints represent:
 
-- tables
-- axes
-- structural rows
+tables
+axes
+structural rows
 
 Examples:
 
-BreakdownOfEnergyConsumptionAxis  
+BreakdownOfEnergyConsumptionAxis
 BreakdownOfEnergyConsumptionTable
 
 These use:
@@ -613,14 +696,12 @@ role = technical
 
 Technical rows:
 
-- exist in DB
-- may be returned by RPC
-- are never rendered as question cards
-- never count toward completion totals.
-
----
-
-### Parent → child behaviour
+exist in DB
+may be returned by RPC
+are never rendered as question cards
+never count toward completion totals
+cannot be marked as Omitted
+Parent → child behaviour
 
 Parent questions may control child visibility.
 
@@ -630,7 +711,7 @@ Has the undertaking set a GHG reduction target?
 
 Children:
 
-Base year  
+Base year
 Target year
 
 If parent = false:
@@ -639,27 +720,43 @@ children are hidden.
 
 Hidden children:
 
-- remain in DB
-- are excluded from UI
-- do not count toward visible question counts.
+remain in DB
+are excluded from UI
+are considered INACTIVE
+do not count toward visible question counts
+do not count toward completion
+may still retain stored answer data from a previous ACTIVE state
+their stored state is ignored while INACTIVE
 
----
+There is no automatic propagation of Omitted from parent to child or from child to parent.
+There is no automatic propagation of N/A from parent to child or from child to parent.
+A child can be Omitted only if it is ACTIVE.
 
-## 20. Multi-Member Datapoint Pattern (Composite Cards)
+Parent changes must NOT:
+
+create child answers
+delete child answers
+mutate child answer states
+
+If the parent later becomes true again:
+
+child becomes ACTIVE again
+previously stored child values remain available
+20. Multi-Member Datapoint Pattern (Composite Cards)
 
 Some VSME datapoints use XBRL member structures.
 
 Example: Energy consumption
 
-EnergyConsumptionFromElectricity  
-EnergyConsumptionFromElectricity_RenewableEnergyMember  
+EnergyConsumptionFromElectricity
+EnergyConsumptionFromElectricity_RenewableEnergyMember
 EnergyConsumptionFromElectricity_NonRenewableEnergyMember
 
 Rendering model:
 
-- composite UI card
-- main datapoint = fact datapoint
-- member datapoints = technical entries
+composite UI card
+main datapoint = fact datapoint
+member datapoints = technical entries
 
 Completion counting rule:
 
@@ -667,13 +764,14 @@ Only the fact datapoint counts toward completion.
 
 Technical member datapoints:
 
-- may be stored
-- may be returned by RPC
-- are excluded from completion totals.
+may be stored
+may be returned by RPC
+are excluded from completion totals
+cannot be marked as Omitted
 
----
+If Omitted is supported in a composite card, it applies only to the fact datapoint, not to technical members.
 
-## 21. disclosure_answer JSONB metadata conventions
+21. disclosure_answer JSONB metadata conventions
 
 value_jsonb is NOT NULL.
 
@@ -683,7 +781,8 @@ Empty metadata:
 
 Keys used:
 
-na  
+na
+omitted_sensitive
 source
 
 Example:
@@ -692,27 +791,67 @@ source = "company_profile"
 
 Metadata must always be merged, not overwritten.
 
----
+Additional rules:
 
-## 22. Company Profile vs Report Snapshot Model
+na AND omitted_sensitive must never both be true
+when omitted_sensitive = true, existing typed values are preserved
+when omitted_sensitive is removed, the preserved typed value remains available
+
+Current enforcement status:
+
+na AND omitted_sensitive mutual exclusivity is currently treated as an application-level rule
+DB-level enforcement is not guaranteed unless explicitly defined elsewhere in schema / trigger logic
+22. Company Profile vs Report Snapshot Model
 
 Company profile:
 
-- editable master data
+editable master data
 
 Report answers:
 
-- immutable snapshot for that report
+immutable snapshot for that report
 
 Rules:
 
-- company profile never rewrites submitted reports
-- open reports may receive deterministic prefills
-- users may override prefills
+company profile never rewrites submitted reports
+open reports may receive deterministic prefills
+users may override prefills
 
----
+A report may also contain derived or system-generated values in disclosure_answer where explicitly defined by product logic.
 
-## 23. VSC AI
+Example:
+
+ListOfOmittedDisclosuresDeemedToBeClassifiedOrSensitiveInformation
+→ auto-generated summary datapoint for omitted disclosures
+
+22.1 Derived Datapoints
+
+Derived datapoint behavior is currently not standardized globally.
+
+Handling of:
+
+missing inputs
+N/A inputs
+omitted inputs
+
+is currently defined per datapoint.
+
+No global rule should be assumed.
+
+Derived datapoints must not be considered audit-stable unless explicitly defined per datapoint.
+
+22.2 Export Behavior for INACTIVE Datapoints
+
+Export behavior for INACTIVE datapoints is not yet explicitly defined in the current contract.
+
+Current confirmed behavior covers:
+
+UI rendering
+completion calculation
+
+Export treatment must be defined separately.
+
+23. VSC AI
 
 Coding is done via VSC AI.
 
@@ -729,38 +868,38 @@ We are modifying:
 
 Constraints:
 
-- DB schema stable
-- RLS enforced
-- Use existing RPC contracts
-- No client-side scope logic
-- No client-side unit logic
+DB schema stable
+RLS enforced
+Use existing RPC contracts
+No client-side scope logic
+No client-side unit logic
+No client-side completion logic
+Do not recompute progress in UI
+Preserve existing behavior outside the requested change
+Prefer minimal patch over refactor
 
 Goal:
 <single precise goal>
 
 Return:
 
-- minimal diff-like patch
-- side effects
-- verification steps
+minimal diff-like patch
+side effects
+verification steps
 
 Scope must never be implemented client-side.
+Completion must never be implemented client-side.
 
----
-
-## 24. Docs Update Workflow
+24. Docs Update Workflow
 
 Docs maintenance process:
 
-1) Paste relevant docs into GPT.
-2) GPT performs light updates only.
-3) GPT returns the full updated file.
-4) Replace file in /docs.
-5) VSC AI reads /docs as source of truth.
-
----
-
-## 25. System Data Flow (Mental Model)
+Paste relevant docs into GPT.
+GPT performs light updates only.
+GPT returns the full updated file.
+Replace file in /docs.
+VSC AI reads /docs as source of truth.
+25. System Data Flow (Mental Model)
 
 This section describes the high-level data flow of the reporting system.
 
@@ -768,22 +907,22 @@ It exists to provide a quick mental model for developers and AI agents.
 
 The system is datapoint-driven and RPC-authoritative.
 
-vsme_datapoint (canonical datapoint catalog)  
-↓  
-disclosure_question (question catalog metadata)  
-↓  
-get_vsme_questions_for_report_v2  
-↓  
-UI rendering (VsmeSectionClient / composite cards)  
-↓  
-user input  
-↓  
-disclosure_answer (report snapshot answers)  
-↓  
-get_vsme_ctas_for_report_v2  
-↓  
-Sections panel / Report status card  
-↓  
+vsme_datapoint (canonical datapoint catalog)
+↓
+disclosure_question (question catalog metadata)
+↓
+get_vsme_questions_for_report_v2
+↓
+UI rendering (VsmeSectionClient / composite cards)
+↓
+user input
+↓
+disclosure_answer (report snapshot answers)
+↓
+get_vsme_ctas_for_report_v2
+↓
+Sections panel / Report status card
+↓
 Export layer (future XBRL export)
 
 Important architectural rule:
@@ -792,25 +931,29 @@ The UI is a projection layer.
 
 The database and RPC layer are the source of truth for:
 
-scope  
-progress  
-unit resolution  
-question ordering  
+scope
+progress
+unit resolution
+question ordering
 section visibility
+activation state
+completion state
 
 UI must never recompute these rules.
 
----
+Current implementation note:
 
-## 26. RPC Responsibility Map
+render activation is currently evaluated in UI
+completion activation is currently evaluated in CTA v2 RPC
+26. RPC Responsibility Map
 
 The system uses a small set of authoritative RPC functions.
 
 Each RPC has a clearly defined responsibility.
 
-RPC | Responsibility  
-get_vsme_questions_for_report_v2 | Returns the authoritative render dataset: in-scope questions, answers, units, metadata  
-get_vsme_ctas_for_report_v2 | Returns the authoritative completion dataset: section totals, report progress  
+RPC | Responsibility
+get_vsme_questions_for_report_v2 | Returns the authoritative render dataset: in-scope questions, answers, units, metadata
+get_vsme_ctas_for_report_v2 | Returns the authoritative completion dataset: section totals, report progress
 prefill_company_profile_into_open_reports | Deterministic initial population of missing answers from company profile
 
 Important separation:
@@ -819,13 +962,15 @@ Render dataset and completion dataset are not identical.
 
 Render dataset may include:
 
-fact datapoints  
+fact datapoints
 selected xbrl_technical datapoints
+INACTIVE datapoints
 
 Completion dataset excludes:
 
 datapoint_kind = 'xbrl_technical'
+inactive questions
 
 RPC layer is responsible for enforcing this separation.
 
-UI must never implement these filtering rules independently.
+UI must never implement these filtering rules independently for completion.

@@ -1,7 +1,7 @@
 # 04 – ANSWER STORAGE CONTRACT (VSME)
 
 This file defines the storage contract for answers in disclosure_answer,
-including explicit N/A support, metadata handling, conditional behavior,
+including explicit N/A support, explicit Omitted (Sensitive) support, metadata handling, conditional behavior,
 and help-text separation.
 
 UI must follow this contract.
@@ -31,7 +31,7 @@ Schema is considered stable.
 
 # 2. Canonical Answer States
 
-Each in-scope question is always in exactly one state.
+Each in-scope ACTIVE question is always in exactly one state.
 
 Missing
 
@@ -43,18 +43,31 @@ Row exists but:
 - contains no valid typed value
 AND
 - value_jsonb.na is not true
+AND
+- value_jsonb.omitted_sensitive is not true
 
 Answered (with value)
 
 A valid typed value exists in the correct column
 AND
-value_jsonb.na is not true (or absent).
+value_jsonb.na is not true (or absent)
+AND
+value_jsonb.omitted_sensitive is not true (or absent).
 
 Answered as N/A
 
 value_jsonb.na = true
 
-N/A counts as completed for progress.
+Answered as Omitted (Sensitive)
+
+value_jsonb.omitted_sensitive = true
+
+Omitted means:
+
+- the datapoint is applicable
+- but intentionally not disclosed for confidential / sensitive reasons
+- existing typed values, if any, are preserved in storage
+- Omitted counts as completed for progress
 
 Important completion semantics used by current CTA/progress RPC:
 
@@ -64,11 +77,30 @@ answered_count
 na_count
 → explicit N/A rows
 
+omitted_count
+→ explicit Omitted rows
+
 completed
-→ answered_count + na_count
+→ answered_count + na_count + omitted_count
 
 missing_count
 → total − completed
+
+---
+
+## State Priority (critical)
+
+When multiple conditions would otherwise overlap, answer-state interpretation must resolve in this order:
+
+Omitted > N/A > Answered > Missing
+
+Implications:
+
+- if value_jsonb.omitted_sensitive = true, the answer is Omitted even if a typed value exists
+- if value_jsonb.na = true, the answer is N/A even if a typed value exists
+- typed value presence alone is Answered only when neither Omitted nor N/A is set
+
+NA and Omitted must never both be true at the same time.
 
 ---
 
@@ -84,7 +116,7 @@ number (legacy) → value_number
 integer → value_integer  
 date → value_date  
 boolean → value_boolean  
-json → value_jsonb (excluding the na key)
+json → value_jsonb (excluding the na key and omitted_sensitive key)
 
 Important:
 
@@ -95,6 +127,11 @@ Values stored in wrong typed columns are treated as Missing.
 UI widgets (dropdown, select, boolean toggle) do not change storage rules.
 
 Storage always follows answer_type.
+
+Important clarification:
+
+Typed values may remain physically stored while value_jsonb.omitted_sensitive = true.
+In that case, the stored value is preserved but is not authoritative for answer-state classification until Omitted is removed.
 
 ---
 
@@ -128,6 +165,7 @@ Rules:
 
 - Must merge JSON, not overwrite
 - Must not destroy existing metadata keys
+- Must clear omitted_sensitive if present
 
 Important:
 
@@ -152,7 +190,69 @@ If no typed value remains after NA OFF, the answer becomes Missing.
 
 ---
 
-# 5. Conditional Child Behavior (current B1 pattern)
+# 5. Omitted Flag Rules (critical)
+
+Omitted is stored in:
+
+value_jsonb → { "omitted_sensitive": true }
+
+---
+
+## OMITTED ON
+
+When marking Omitted:
+
+Upsert row with:
+
+report_id  
+question_id
+
+value_jsonb must be merged:
+
+jsonb_set(
+  coalesce(existing_jsonb,'{}'::jsonb),
+  '{omitted_sensitive}',
+  'true'::jsonb,
+  true
+)
+
+Rules:
+
+- Must merge JSON, not overwrite
+- Must not destroy existing metadata keys
+- Must clear na if present
+- Must preserve existing typed value columns unless explicit product logic says otherwise
+
+Important:
+
+When a question is set to Omitted:
+
+- answer-state becomes Omitted
+- typed values, if present, are preserved in DB
+- typed values are ignored for answer-state classification while omitted_sensitive = true
+- Omitted counts as completed for progress even if no typed value exists
+
+---
+
+## OMITTED OFF
+
+When unmarking Omitted:
+
+value_jsonb =
+coalesce(existing_jsonb,'{}'::jsonb) - 'omitted_sensitive'
+
+Rules:
+
+- Must not delete row automatically
+- Must preserve metadata keys other than omitted_sensitive
+
+If a typed value remains after OMITTED OFF, the answer becomes Answered.
+
+If no typed value remains after OMITTED OFF, the answer becomes Missing unless N/A is explicitly set.
+
+---
+
+# 6. Conditional Child Behavior (current B1 pattern)
 
 Some questions are conditional children.
 
@@ -167,8 +267,8 @@ Current UI contract (B1 pilot):
 
 When child becomes inactive:
 
-- typed value columns are cleared
-- value_jsonb.na = true
+- typed value columns may be cleared
+- value_jsonb.na may be set to true
 
 Example stored row:
 
@@ -186,16 +286,31 @@ Important:
 
 This behavior is currently implemented at the UI layer but follows the same answer-state contract used by progress logic.
 
-For progress purposes:
+Updated contract:
 
-- inactive child with value_jsonb.na = true
-- manual user-selected N/A
+For authoritative completion semantics, inactive questions are excluded from completion scope entirely.
 
-are treated identically.
+Therefore:
+
+- an inactive child must not be counted as Missing
+- an inactive child must not be counted as Answered / N/A / Omitted while inactive
+- if legacy UI behavior stores { "na": true } on an inactive child, this stored row must not be interpreted as a completion-bearing ACTIVE datapoint
+
+For progress purposes in current authoritative CTA logic:
+
+- ACTIVE + value_jsonb.na = true
+  → counts as N/A
+
+- INACTIVE
+  → excluded from completion scope
+
+Omitted is not automatically propagated between parent and child.
+
+If a child is inactive, it must not be interpreted as Omitted while inactive.
 
 ---
 
-# 6. Save Rules (UI)
+# 7. Save Rules (UI)
 
 ## Writing Value
 
@@ -206,17 +321,23 @@ Write value to correct typed column.
 Recommended behavior:
 
 If value is entered → remove value_jsonb.na.
+If value is entered → remove value_jsonb.omitted_sensitive.
 
 If switching from N/A to typed answer:
 
 - typed value becomes authoritative
 - na flag should be removed in the same save flow
 
+If switching from Omitted to typed answer:
+
+- typed value becomes authoritative
+- omitted_sensitive flag should be removed in the same save flow
+
 ---
 
 ## Clearing Value
 
-If user clears value AND does not mark N/A:
+If user clears value AND does not mark N/A or Omitted:
 
 Allowed behaviors:
 
@@ -238,23 +359,29 @@ Delete row when:
 Deleting rows is allowed for clearing values,
 but must not be used as part of N/A toggle logic.
 
+Deleting rows is also not the preferred behavior for Omitted toggle logic, because Omitted may preserve hidden typed values.
+
 ---
 
-# 7. Progress Logic Alignment (authoritative)
+# 8. Progress Logic Alignment (authoritative)
 
 Progress RPC treats:
 
 typed Answered
 → valid typed value in the correct storage column
+→ only when na is not true and omitted_sensitive is not true
 
 N/A
 → value_jsonb.na = true
 
+Omitted
+→ value_jsonb.omitted_sensitive = true
+
 Completed
-→ typed Answered + N/A
+→ typed Answered + N/A + Omitted
 
 Missing
-→ total_in_scope − completed
+→ total_in_scope_active − completed
 
 Progress is derived exclusively from DB state.
 
@@ -271,7 +398,7 @@ New UI consumers must use get_vsme_ctas_for_report_v2.
 
 ---
 
-# 8. Question Help Text Contract (disclosure_question)
+# 9. Question Help Text Contract (disclosure_question)
 
 Help text fields exist in disclosure_question.
 
@@ -327,7 +454,7 @@ They are UX-only metadata.
 
 ---
 
-# 9. Unit Override Storage (optional)
+# 10. Unit Override Storage (optional)
 
 Units are primarily resolved from:
 
@@ -355,7 +482,7 @@ UI must never derive units from question text.
 
 ---
 
-# 10. Answer Metadata (value_jsonb)
+# 11. Answer Metadata (value_jsonb)
 
 value_jsonb is used for answer metadata flags.
 
@@ -376,6 +503,20 @@ na
 value_jsonb.na = true
 
 Marks answer as Not Applicable.
+
+---
+
+omitted_sensitive
+
+value_jsonb.omitted_sensitive = true
+
+Marks answer as applicable but intentionally not disclosed for confidential / sensitive reasons.
+
+Important:
+
+- Omitted counts as completed
+- Omitted overrides typed-value presence for answer-state interpretation
+- Omitted must not automatically erase typed values
 
 ---
 
@@ -413,16 +554,23 @@ which destroys existing metadata.
 
 Important:
 
-NA toggle logic and provenance updates must preserve unrelated metadata keys.
+NA toggle logic, Omitted toggle logic, and provenance updates must preserve unrelated metadata keys.
 
 Examples:
 
 - setting na must not destroy source
+- setting omitted_sensitive must not destroy source
 - changing source must not destroy na unless that is explicitly intended
+- changing source must not destroy omitted_sensitive unless that is explicitly intended
+
+Mutual exclusivity rule:
+
+- setting na must remove omitted_sensitive
+- setting omitted_sensitive must remove na
 
 ---
 
-# 11. Company Profile Prefill Contract
+# 12. Company Profile Prefill Contract
 
 Some answers may be prefilled from company profile data.
 
@@ -455,6 +603,11 @@ Provenance is stored as:
 
 value_jsonb.source = 'company_profile'
 
+Prefill must skip rows where:
+
+- value_jsonb.na = true
+- value_jsonb.omitted_sensitive = true
+
 ---
 
 ## Editing Prefilled Values
@@ -473,7 +626,7 @@ Prefill metadata does not affect progress logic.
 
 ---
 
-# 12. Separation of Concerns (critical)
+# 13. Separation of Concerns (critical)
 
 disclosure_question contains:
 
@@ -487,6 +640,7 @@ disclosure_answer contains:
 
 - actual answer values
 - na flag
+- omitted_sensitive flag
 - metadata (value_jsonb)
 - timestamps
 - optional unit override
@@ -500,7 +654,7 @@ These responsibilities must never be mixed.
 
 ---
 
-# 13. Support / Debug Views (Settings Page)
+# 14. Support / Debug Views (Settings Page)
 
 The Report Settings page contains a collapsible Questions overview panel.
 
@@ -515,7 +669,7 @@ Displayed information:
 - answer_state
 - answer_preview
 
-Answer preview is derived from typed value columns or NA flag.
+Answer preview is derived from typed value columns or answer-state flags.
 
 This panel must be read-only and must never modify answers.
 
@@ -527,13 +681,17 @@ Authoritative completion values must come from:
 
 get_vsme_ctas_for_report_v2
 
+If answer_state is shown, it must follow authoritative state priority:
+
+Omitted > N/A > Answered > Missing
+
 ---
 
-# 14. Known Risks / Footguns
+# 15. Known Risks / Footguns
 
 JSON overwrite risk
 
-Never overwrite value_jsonb when updating NA or metadata.
+Never overwrite value_jsonb when updating NA, Omitted, or metadata.
 
 Always merge existing JSON.
 
@@ -570,6 +728,8 @@ Company prefill logic must never overwrite existing typed answers.
 
 Only missing answers may be prefilled.
 
+Rows explicitly marked N/A or Omitted must be skipped.
+
 ---
 
 Legacy progress field naming risk
@@ -580,10 +740,23 @@ Current authoritative semantics are explicit:
 
 - answered_count
 - na_count
+- omitted_count
 - completed
 - missing_count
 
 New UI must use get_vsme_ctas_for_report_v2 and must not assume that any field named answered automatically means typed answers only.
+
+---
+
+Omitted preservation risk
+
+Do not clear typed values as an implementation side effect of setting Omitted unless explicitly required by product logic.
+
+The intended default behavior is:
+
+- preserve typed values
+- hide them from normal UI
+- restore normal Answered semantics when Omitted is removed
 
 ---
 

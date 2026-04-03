@@ -20,6 +20,99 @@ function isFactDatapoint(q: any) {
   return String(q?.datapoint_kind ?? '').toLowerCase() === 'fact';
 }
 
+type ResolvedAnswerState = 'answered' | 'na' | 'omitted' | 'missing';
+
+function hasOwn(source: unknown, key: string) {
+  return Boolean(source) && Object.prototype.hasOwnProperty.call(source, key);
+}
+
+function getResolvedAnswerField(question: any, localAnswer: Partial<LocalAnswer> | undefined, key: keyof LocalAnswer) {
+  if (hasOwn(localAnswer, key)) {
+    return localAnswer?.[key];
+  }
+
+  if (key === 'na' || key === 'omitted_sensitive') {
+    return question?.value_jsonb?.[key] === true;
+  }
+
+  return question?.[key];
+}
+
+function resolveAnswerState(question: any, localAnswer?: Partial<LocalAnswer>): ResolvedAnswerState {
+  const isOmitted = getResolvedAnswerField(question, localAnswer, 'omitted_sensitive') === true;
+  if (isOmitted) return 'omitted';
+
+  const isNa = getResolvedAnswerField(question, localAnswer, 'na') === true;
+  if (isNa) return 'na';
+
+  const hasValue = hasAnyValue({
+    value_text: getResolvedAnswerField(question, localAnswer, 'value_text'),
+    value_numeric: getResolvedAnswerField(question, localAnswer, 'value_numeric'),
+    value_date: getResolvedAnswerField(question, localAnswer, 'value_date'),
+    value_boolean: getResolvedAnswerField(question, localAnswer, 'value_boolean'),
+  });
+
+  return hasValue ? 'answered' : 'missing';
+}
+
+function applyOptimisticCtaSectionTransition(
+  prevCta: VsmeCtaV2 | null,
+  question: any,
+  previousState: ResolvedAnswerState,
+  nextState: ResolvedAnswerState,
+): VsmeCtaV2 | null {
+  if (!prevCta || previousState === nextState || !isFactDatapoint(question)) {
+    return prevCta;
+  }
+
+  const sectionCode = String(question?.section_code ?? question?.sectionCode ?? question?.section ?? '').toUpperCase();
+  if (!sectionCode || !Array.isArray(prevCta.sections)) {
+    return prevCta;
+  }
+
+  let changed = false;
+
+  const sections = prevCta.sections.map((section) => {
+    if (String(section?.section_code ?? '').toUpperCase() !== sectionCode) {
+      return section;
+    }
+
+    changed = true;
+
+    let answeredCount = Number(section.answered_count ?? 0);
+    let naCount = Number(section.na_count ?? 0);
+    let omittedCount = Number(section.omitted_count ?? 0);
+
+    if (previousState === 'answered') answeredCount -= 1;
+    if (previousState === 'na') naCount -= 1;
+    if (previousState === 'omitted') omittedCount -= 1;
+
+    if (nextState === 'answered') answeredCount += 1;
+    if (nextState === 'na') naCount += 1;
+    if (nextState === 'omitted') omittedCount += 1;
+
+    answeredCount = Math.max(0, answeredCount);
+    naCount = Math.max(0, naCount);
+    omittedCount = Math.max(0, omittedCount);
+
+    const total = Number(section.total ?? 0);
+    const completed = answeredCount + naCount + omittedCount;
+    const missingCount = Math.max(0, total - completed);
+
+    return {
+      ...section,
+      answered_count: answeredCount,
+      na_count: naCount,
+      omitted_count: omittedCount,
+      completed,
+      missing_count: missingCount,
+      progress_ratio: total > 0 ? completed / total : 0,
+    };
+  });
+
+  return changed ? { ...prevCta, sections } : prevCta;
+}
+
 function isB3IntensityQuestionCode(value: unknown) {
   const normalized = String(value ?? '').trim().toUpperCase();
   return (
@@ -124,6 +217,24 @@ type B1InteractionRule = {
   config?: Record<string, any>;
 };
 
+type VsmeCtaSection = {
+  section_code: string;
+  total: number;
+  completed: number;
+  answered_count: number;
+  na_count: number;
+  omitted_count: number;
+  missing_count: number;
+  progress_ratio: number;
+  last_updated_at: string | null;
+};
+
+type VsmeCtaV2 = {
+  continue_section_code?: string | null;
+  suggested_section_code?: string | null;
+  sections?: VsmeCtaSection[];
+};
+
 type SectionGroup = 'General Information' | 'Environment' | 'Social' | 'Governance';
 const GROUP_ORDER = ['General Information', 'Environment', 'Social', 'Governance'] as const;
 const CURRENCY_UNITS = ['EUR', 'USD', 'GBP', 'CZK', 'PLN', 'HUF', 'CHF'] as const;
@@ -189,23 +300,57 @@ export default function VsmeSectionClient() {
   const [allQuestions, setAllQuestions] = useState<VsmeQuestion[]>([]);
   const [loadingHeader, setLoadingHeader] = useState(false);
   const [errorHeader, setErrorHeader] = useState<string | null>(null);
-  const [cta, setCta] = useState<any>(null);
+  const [cta, setCta] = useState<VsmeCtaV2 | null>(null);
 
   const refreshCta = useCallback(async () => {
     if (!reportId) return;
 
-   const supabase = createSupabaseBrowserClient();
+    const supabase = createSupabaseBrowserClient();
 
-   const { data, error } = await supabase.rpc('get_vsme_ctas_for_report', {
-    p_report_id: reportId,
-  });
+    const { data, error } = await supabase.rpc('get_vsme_ctas_for_report_v2', {
+      p_report_id: reportId,
+    });
 
-  if (error) {
-    console.error('CTA refresh failed', error);
-    return;
-  }
+    if (error) {
+      console.error('CTA refresh failed', error);
+      return;
+    }
 
-   setCta(data);
+    const rawCta = Array.isArray(data) ? data[0] : data;
+    const nextCta = (rawCta ?? null) as Partial<VsmeCtaV2> | null;
+
+    let rawSections: unknown = nextCta?.sections;
+    if (typeof rawSections === 'string') {
+      try {
+        rawSections = JSON.parse(rawSections);
+      } catch {
+        rawSections = [];
+      }
+    }
+
+    const normalizedSections = Array.isArray(rawSections)
+      ? rawSections.map((section: any) => ({
+          section_code: String(section?.section_code ?? ''),
+          total: Number(section?.total ?? 0),
+          completed: Number(section?.completed ?? 0),
+          answered_count: Number(section?.answered_count ?? 0),
+          na_count: Number(section?.na_count ?? 0),
+          omitted_count: Number(section?.omitted_count ?? 0),
+          missing_count: Number(section?.missing_count ?? 0),
+          progress_ratio: Number(section?.progress_ratio ?? 0),
+          last_updated_at: section?.last_updated_at ?? null,
+        }))
+      : [];
+
+    setCta(
+      nextCta
+        ? {
+            continue_section_code: nextCta.continue_section_code,
+            suggested_section_code: nextCta.suggested_section_code,
+            sections: normalizedSections,
+          }
+        : null,
+    );
   }, [reportId]);
 
   const [reportInfo, setReportInfo] = useState<{
@@ -529,46 +674,60 @@ export default function VsmeSectionClient() {
     };
   }, [isBSection, normalizedSectionCode]);
 
-  // Report-wide stats (NA included in Completed)  ✅
+  // Report-wide stats (CTA v2 authoritative; fallback to render dataset)
   const factQuestions = useMemo(
     () => (allQuestions as any[]).filter((q) => isFactDatapoint(q)),
     [allQuestions],
   );
 
   const reportStats = useMemo(() => {
+    if (cta?.sections && cta.sections.length > 0) {
+      const total = cta.sections.reduce((s, sec) => s + sec.total, 0);
+      const completedCount = cta.sections.reduce((s, sec) => s + sec.completed, 0);
+      const naCount = cta.sections.reduce((s, sec) => s + sec.na_count, 0);
+      const progressPct = total > 0 ? Math.round((completedCount / total) * 100) : 0;
+      return { total, naCount, completedCount, progressPct };
+    }
+    // Fallback: optimistic projection from render dataset until CTA loads
     const total = factQuestions.length;
     let naCount = 0;
     let completedCount = 0;
-
     for (const q of factQuestions) {
       const isNA = q?.value_jsonb?.na === true;
+      const isOmitted = q?.value_jsonb?.omitted_sensitive === true;
       const hasValue = hasAnyValue(q);
       if (isNA) naCount += 1;
-      if (isNA || hasValue) completedCount += 1;
+      if (isNA || isOmitted || hasValue) completedCount += 1;
     }
-
     const progressPct = total > 0 ? Math.round((completedCount / total) * 100) : 0;
     return { total, naCount, completedCount, progressPct };
-  }, [factQuestions]);
+  }, [cta, factQuestions]);
 
-  // Section aggregates for Sections panel
+  // Section aggregates for Sections panel (CTA v2 authoritative; fallback to render dataset)
   const sectionAggregates = useMemo(() => {
+    if (cta?.sections && cta.sections.length > 0) {
+      const totalBySection: Record<string, number> = {};
+      const completedBySection: Record<string, number> = {};
+      for (const sec of cta.sections) {
+        const sc = String(sec.section_code).toUpperCase();
+        totalBySection[sc] = sec.total;
+        completedBySection[sc] = sec.completed;
+      }
+      return { totalBySection, completedBySection };
+    }
+    // Fallback: optimistic projection from render dataset until CTA loads
     const totalBySection: Record<string, number> = {};
     const completedBySection: Record<string, number> = {};
-
     for (const q of factQuestions) {
       const sc = String(q.section_code ?? q.sectionCode ?? q.section ?? '').toUpperCase();
       if (!sc) continue;
-
       totalBySection[sc] = (totalBySection[sc] || 0) + 1;
-
-      if (q.value_jsonb?.na === true || hasAnyValue(q)) {
+      if (q.value_jsonb?.na === true || q.value_jsonb?.omitted_sensitive === true || hasAnyValue(q)) {
         completedBySection[sc] = (completedBySection[sc] || 0) + 1;
       }
     }
-
     return { totalBySection, completedBySection };
-  }, [factQuestions]);
+  }, [cta, factQuestions]);
 
   const groupAggregates = useMemo(() => {
     const totalByGroup: Record<SectionGroup, number> = {
@@ -583,21 +742,27 @@ export default function VsmeSectionClient() {
       Social: 0,
       Governance: 0,
     };
-
+    if (cta?.sections && cta.sections.length > 0) {
+      for (const sec of cta.sections) {
+        const sc = String(sec.section_code).toUpperCase();
+        const group = resolveSectionGroup(sc);
+        totalByGroup[group] += sec.total;
+        completedByGroup[group] += sec.completed;
+      }
+      return { totalByGroup, completedByGroup };
+    }
+    // Fallback: optimistic projection from render dataset until CTA loads
     for (const q of factQuestions) {
       const sc = String(q.section_code ?? q.sectionCode ?? q.section ?? '').toUpperCase();
       if (!sc) continue;
-
       const group = resolveSectionGroup(sc);
       totalByGroup[group] += 1;
-
-      if (q.value_jsonb?.na === true || hasAnyValue(q)) {
+      if (q.value_jsonb?.na === true || q.value_jsonb?.omitted_sensitive === true || hasAnyValue(q)) {
         completedByGroup[group] += 1;
       }
     }
-
     return { totalByGroup, completedByGroup };
-  }, [factQuestions]);
+  }, [cta, factQuestions]);
 
   const groupedSections = useMemo(() => {
     const groups: Record<
@@ -727,32 +892,42 @@ export default function VsmeSectionClient() {
   }, [normalizedSectionCode, sectionQuestions, allQuestions]);
 
   const sectionCompleteness = useMemo(() => {
+    const ctaEntry = cta?.sections?.find((s) => String(s.section_code).toUpperCase() === normalizedSectionCode);
+    if (ctaEntry) {
+      return {
+        total: ctaEntry.total,
+        answered: ctaEntry.answered_count,
+        na: ctaEntry.na_count,
+        omitted: ctaEntry.omitted_count,
+        missing: ctaEntry.missing_count,
+        pct: Math.round(ctaEntry.progress_ratio * 100),
+      };
+    }
+    // Fallback: optimistic projection from render dataset until CTA loads
     const inSection = factQuestions.filter((q: any) => {
       const sc = String(q.section_code ?? q.sectionCode ?? q.section ?? '').toUpperCase();
       return sc === normalizedSectionCode;
     });
-
     const total = inSection.length;
     let answered = 0;
     let na = 0;
-
+    let omitted = 0;
     for (const q of inSection) {
       const isNa = q?.value_jsonb?.na === true;
+      const isOmitted = q?.value_jsonb?.omitted_sensitive === true;
       const hasValue = hasAnyValue(q);
-
       if (isNa) {
         na += 1;
+      } else if (isOmitted) {
+        omitted += 1;
       } else if (hasValue) {
         answered += 1;
       }
     }
-
-    const missing = Math.max(0, total - answered - na);
-    const completed = answered + na;
-    const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
-
-    return { total, answered, na, missing, pct };
-  }, [factQuestions, normalizedSectionCode]);
+    const missing = Math.max(0, total - answered - na - omitted);
+    const pct = total > 0 ? Math.round(((answered + na + omitted) / total) * 100) : 0;
+    return { total, answered, na, omitted, missing, pct };
+  }, [cta, factQuestions, normalizedSectionCode]);
 
   const b1GroupedRenderModel = useMemo(() => {
     if (!isBSection) return null;
@@ -2155,6 +2330,8 @@ export default function VsmeSectionClient() {
       if (isNumericType) {
         if (!isEmptyNumericValue) {
           payload.value_numeric = Number(value);
+        } else {
+          payload.value_numeric = null;
         }
       } else if (t === 'boolean') {
         payload.value_boolean = typeof value === 'boolean' ? value : String(value).trim().toLowerCase() === 'true';
@@ -2252,12 +2429,18 @@ export default function VsmeSectionClient() {
     if (!reportId) return;
 
     const supabase = createSupabaseBrowserClient();
+    const currentQuestion = (allQuestions as any[]).find(
+      (q: any) => String(q?.question_id ?? '') === questionId,
+    );
+    const previousState = resolveAnswerState(currentQuestion, answersById[questionId]);
 
     if (nextNa) {
-      const currentQuestion = (allQuestions as any[]).find(
-        (q: any) => String(q?.question_id ?? '') === questionId,
-      );
       const currentJson = (((currentQuestion as any)?.value_jsonb ?? {}) as any) || {};
+      const nextState = resolveAnswerState(currentQuestion, {
+        ...(answersById[questionId] ?? {}),
+        na: true,
+        omitted_sensitive: false,
+      });
       const { error } = await supabase
         .from('disclosure_answer')
         .upsert(
@@ -2273,6 +2456,7 @@ export default function VsmeSectionClient() {
         );
     if (error) console.error('toggle NA on failed', error);
     else {
+      setCta((prev) => applyOptimisticCtaSectionTransition(prev, currentQuestion, previousState, nextState));
       setAnswersById((prev) => ({
         ...prev,
         [questionId]: { ...(prev[questionId] ?? {}), na: true },
@@ -2313,6 +2497,10 @@ export default function VsmeSectionClient() {
     const next = { ...current };
     delete next.na;
     const nextValueJsonb = Object.keys(next).length > 0 ? next : {};
+    const nextState = resolveAnswerState(currentQuestion, {
+      ...(answersById[questionId] ?? {}),
+      na: false,
+    });
 
     const { error } = await supabase
       .from('disclosure_answer')
@@ -2322,6 +2510,7 @@ export default function VsmeSectionClient() {
 
     if (error) console.error('toggle NA off failed', error);
     else {
+      setCta((prev) => applyOptimisticCtaSectionTransition(prev, currentQuestion, previousState, nextState));
       setAnswersById((prev) => ({
         ...prev,
         [questionId]: { ...(prev[questionId] ?? {}), na: false },
@@ -2516,6 +2705,7 @@ export default function VsmeSectionClient() {
       const currentQuestion = (allQuestions as any[]).find(
         (q: any) => String(q?.question_id ?? '') === questionId,
       );
+      const previousState = resolveAnswerState(currentQuestion, answersById[questionId]);
 
       const baseJson = ((existing as any)?.value_jsonb ?? (currentQuestion as any)?.value_jsonb ?? {}) as Record<string, any>;
       const nextValueJsonb = { ...baseJson };
@@ -2529,6 +2719,12 @@ export default function VsmeSectionClient() {
         delete nextValueJsonb.omitted_sensitive;
       }
 
+      const nextState = resolveAnswerState(currentQuestion, {
+        ...(answersById[questionId] ?? {}),
+        omitted_sensitive: nextSensitive,
+        ...(nextSensitive && clearNaOnMark ? { na: false } : {}),
+      });
+
       const { error: upsertErr } = await supabase
         .from('disclosure_answer')
         .upsert(
@@ -2541,6 +2737,8 @@ export default function VsmeSectionClient() {
         );
 
       if (upsertErr) throw upsertErr;
+
+      setCta((prev) => applyOptimisticCtaSectionTransition(prev, currentQuestion, previousState, nextState));
 
       setAnswersById((prev) => ({
         ...prev,
@@ -2572,8 +2770,9 @@ export default function VsmeSectionClient() {
       );
 
       await syncOmittedSensitiveSummary();
+  await refreshCta();
 
-      setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
+  setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
       setNaRemovedInfoById((prev) => ({
         ...prev,
         [questionId]: nextSensitive && clearNaOnMark,
@@ -2600,185 +2799,6 @@ export default function VsmeSectionClient() {
     if (!reportId || allQuestions.length === 0) return;
     void syncOmittedSensitiveSummary();
   }, [reportId, allQuestions.length, syncOmittedSensitiveSummary]);
-
-  useEffect(() => {
-    if (!isB1Section || !reportId) return;
-
-    const byCode = new Map<string, any>();
-    for (const q of sectionQuestions as any[]) {
-      const code = String(q?.code ?? '').trim().toUpperCase();
-      if (code) byCode.set(code, q);
-    }
-
-    const legalParentQuestion = byCode.get('UNDERTAKINGSLEGALFORM');
-    const legalParentQuestionId = String(legalParentQuestion?.question_id ?? '').trim();
-    const legalChildQuestion = byCode.get('OTHERUNDERTAKINGSLEGALFORM');
-    const legalChildQuestionId = String(legalChildQuestion?.question_id ?? '').trim();
-
-    const prevParentQuestion = byCode.get('REPORTCONTAINSDISCLOSURESFROMTHEPREVIOUSREPORTINGPERIODTHATREMAINUNCHANGED');
-    const prevParentQuestionId = String(prevParentQuestion?.question_id ?? '').trim();
-    const prevListChildQuestion = byCode.get('LISTOFDISCLOSURESFORWHICHNOCHANGESAREREPORTEDCOMPAREDTOTHEPREVIOUSPERIODREPORTING');
-    const prevListChildQuestionId = String(prevListChildQuestion?.question_id ?? '').trim();
-    const prevLinkChildQuestion = byCode.get('LINKTOPREVIOUSREPORTCONTAININGDISCLOSURESTHATREMAINUNCHANGED');
-    const prevLinkChildQuestionId = String(prevLinkChildQuestion?.question_id ?? '').trim();
-
-    const expectedLegalParentValue = 'other (please specify the legal form in the row below)';
-    const legalParentValue = String(answersById[legalParentQuestionId]?.value_text ?? '').trim().toLowerCase();
-    const shouldShowLegalChild = legalParentQuestionId ? legalParentValue === expectedLegalParentValue : false;
-
-    const prevParentRawValue = answersById[prevParentQuestionId]?.value_boolean;
-    const prevParentValue =
-      prevParentRawValue === true || prevParentRawValue === false
-        ? prevParentRawValue
-        : String(answersById[prevParentQuestionId]?.value_text ?? '').trim().toLowerCase() === 'true';
-    const shouldShowPrevChildren = prevParentQuestionId ? prevParentValue === true : false;
-
-    const targets: Array<{ childQuestionId: string; shouldShow: boolean }> = [];
-    if (legalChildQuestionId) {
-      targets.push({ childQuestionId: legalChildQuestionId, shouldShow: shouldShowLegalChild });
-    }
-    if (prevListChildQuestionId) {
-      targets.push({ childQuestionId: prevListChildQuestionId, shouldShow: shouldShowPrevChildren });
-    }
-    if (prevLinkChildQuestionId) {
-      targets.push({ childQuestionId: prevLinkChildQuestionId, shouldShow: shouldShowPrevChildren });
-    }
-
-    if (targets.length === 0) return;
-
-    let cancelled = false;
-
-    const run = async () => {
-      const supabase = createSupabaseBrowserClient();
-
-      for (const target of targets) {
-        const { childQuestionId, shouldShow } = target;
-        const childAnswer = answersById[childQuestionId] ?? {};
-        const childHasTypedValue = hasAnyValue(childAnswer);
-        const childIsNa = childAnswer.na === true;
-
-        if (!shouldShow) {
-          if (childIsNa && !childHasTypedValue) continue;
-
-          const { data: existing, error: readErr } = await supabase
-            .from('disclosure_answer')
-            .select('value_jsonb')
-            .eq('report_id', reportId)
-            .eq('question_id', childQuestionId)
-            .maybeSingle();
-
-          if (readErr || cancelled) continue;
-
-          const currentJson = (existing?.value_jsonb ?? {}) as any;
-          const nextValueJsonb = {
-            ...currentJson,
-            na: true,
-          };
-
-          const { error: upsertErr } = await supabase
-            .from('disclosure_answer')
-            .upsert(
-              {
-                report_id: reportId,
-                question_id: childQuestionId,
-                value_text: null,
-                value_numeric: null,
-                value_date: null,
-                value_jsonb: nextValueJsonb,
-              },
-              { onConflict: 'report_id,question_id' },
-            );
-
-          if (upsertErr || cancelled) continue;
-
-          setAnswersById((prev) => ({
-            ...prev,
-            [childQuestionId]: {
-              ...(prev[childQuestionId] ?? {}),
-              value_text: '',
-              value_numeric: '',
-              value_date: '',
-              value_boolean: null,
-              na: true,
-            },
-          }));
-
-          setAllQuestions((prev) =>
-            prev.map((q: any) => {
-              if (String(q?.question_id ?? '') !== childQuestionId) return q;
-              const currentRowJson = (q?.value_jsonb ?? {}) as any;
-              return {
-                ...q,
-                value_text: '',
-                value_numeric: '',
-                value_date: '',
-                value_boolean: null,
-                value_jsonb: {
-                  ...currentRowJson,
-                  na: true,
-                },
-              };
-            }),
-          );
-
-          await refreshCta();
-          continue;
-        }
-
-        if (!childIsNa) continue;
-
-        const { data: existing, error: readErr } = await supabase
-          .from('disclosure_answer')
-          .select('value_jsonb')
-          .eq('report_id', reportId)
-          .eq('question_id', childQuestionId)
-          .maybeSingle();
-
-        if (readErr || cancelled) continue;
-
-        const currentJson = (existing?.value_jsonb ?? {}) as any;
-        const nextValueJsonb = { ...currentJson };
-        delete nextValueJsonb.na;
-
-        const { error: updateErr } = await supabase
-          .from('disclosure_answer')
-          .update({ value_jsonb: Object.keys(nextValueJsonb).length > 0 ? nextValueJsonb : {} })
-          .eq('report_id', reportId)
-          .eq('question_id', childQuestionId);
-
-        if (updateErr || cancelled) continue;
-
-        setAnswersById((prev) => ({
-          ...prev,
-          [childQuestionId]: {
-            ...(prev[childQuestionId] ?? {}),
-            na: false,
-          },
-        }));
-
-        setAllQuestions((prev) =>
-          prev.map((q: any) => {
-            if (String(q?.question_id ?? '') !== childQuestionId) return q;
-            const currentRowJson = (q?.value_jsonb ?? {}) as any;
-            const nextRowJson = { ...currentRowJson };
-            delete nextRowJson.na;
-            return {
-              ...q,
-              value_jsonb: Object.keys(nextRowJson).length > 0 ? nextRowJson : {},
-            };
-          }),
-        );
-
-        await refreshCta();
-      }
-    };
-
-    void run();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [isB1Section, reportId, sectionQuestions, answersById, refreshCta]);
 
   const targetSectionCode = String(cta?.continue_section_code || cta?.suggested_section_code || '').toUpperCase();
   const targetSectionTitle = VSME_SECTION_META[targetSectionCode]?.title || targetSectionCode;
@@ -3110,8 +3130,8 @@ export default function VsmeSectionClient() {
                           value_boolean: v === 'true' ? true : v === 'false' ? false : null,
                         },
                       }));
+                      void saveAnswer(questionId, q.answer_type, v);
                     }}
-                    onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
                     className={[selectInputClass, autoGeneratedReadonlyFieldClass].join(' ').trim()}
                     disabled={isReadOnly}
                   >
@@ -3169,7 +3189,7 @@ export default function VsmeSectionClient() {
               </div>
             )}
 
-            {(t === 'select' || isEnumText) && (
+            {(t === 'select' || t === 'enum' || t === 'multi_select' || isEnumText) && (
               <div className={inputBlockSpacingClass}>
                 {!Array.isArray(allowed) || allowed.length === 0 ? (
                   <input
@@ -3184,8 +3204,8 @@ export default function VsmeSectionClient() {
                       if (String(q.vsme_datapoint_id ?? '') === 'template_currency') {
                         setReportCurrency(normalizeCurrency(v));
                       }
+                      void saveAnswer(questionId, q.answer_type, v);
                     }}
-                    onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
                     className={[
                       isB1CompanySizeCard ? 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded' : 'w-full px-3 py-2 border border-gray-300 rounded',
                       autoGeneratedReadonlyFieldClass,
@@ -3206,8 +3226,8 @@ export default function VsmeSectionClient() {
                       if (String(q.vsme_datapoint_id ?? '') === 'template_currency') {
                         setReportCurrency(normalizeCurrency(v));
                       }
+                      void saveAnswer(questionId, q.answer_type, v);
                     }}
-                    onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
                     className={[
                       isB1CompanySizeCard ? 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded bg-white' : 'w-full px-3 py-2 border border-gray-300 rounded bg-white',
                       autoGeneratedReadonlyFieldClass,
@@ -3297,8 +3317,8 @@ export default function VsmeSectionClient() {
                           value_boolean: v === 'true' ? true : v === 'false' ? false : null,
                         },
                       }));
+                      void saveAnswer(questionId, q.answer_type, v);
                     }}
-                    onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
                     className={selectInputClass}
                     disabled={isReadOnly}
                   >
@@ -3356,7 +3376,7 @@ export default function VsmeSectionClient() {
               </div>
             )}
 
-            {(t === 'select' || isEnumText) && (
+            {(t === 'select' || t === 'enum' || t === 'multi_select' || isEnumText) && (
               <div className={inputBlockSpacingClass}>
                 {!Array.isArray(allowed) || allowed.length === 0 ? (
                   <input
@@ -3371,8 +3391,8 @@ export default function VsmeSectionClient() {
                       if (String(q.vsme_datapoint_id ?? '') === 'template_currency') {
                         setReportCurrency(normalizeCurrency(v));
                       }
+                      void saveAnswer(questionId, q.answer_type, v);
                     }}
-                    onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
                     className={isB1CompanySizeCard ? 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded' : 'w-full px-3 py-2 border border-gray-300 rounded'}
                     autoComplete="off"
                     placeholder="Type…"
@@ -3390,8 +3410,8 @@ export default function VsmeSectionClient() {
                       if (String(q.vsme_datapoint_id ?? '') === 'template_currency') {
                         setReportCurrency(normalizeCurrency(v));
                       }
+                      void saveAnswer(questionId, q.answer_type, v);
                     }}
-                    onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
                     className={isB1CompanySizeCard ? 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded bg-white' : 'w-full px-3 py-2 border border-gray-300 rounded bg-white'}
                     disabled={isReadOnly}
                   >
@@ -3489,7 +3509,7 @@ export default function VsmeSectionClient() {
             </div>
 
             <div className="mt-2 text-xs text-gray-500">
-              {reportStats.naCount} questions marked as Not Applicable (included in Completed)
+              Completed includes Answered, Not Applicable, and Omitted (sensitive information).
             </div>
 
             {errorHeader ? <div className="mt-2 text-xs text-red-600">{errorHeader}</div> : null}
@@ -3611,7 +3631,7 @@ export default function VsmeSectionClient() {
             </button>
           </div>
           <div className={`px-3 pb-2 ${normalizedSectionCode === 'B1' ? 'text-sm' : 'text-xs'} ${normalizedSectionCode === 'B1' ? 'text-gray-500' : 'text-gray-600'}`}>
-            Answered: {sectionCompleteness.answered} · N/A: {sectionCompleteness.na} · Missing: {sectionCompleteness.missing} · {sectionCompleteness.pct}%
+            Answered: {sectionCompleteness.answered} · N/A: {sectionCompleteness.na} · Omitted: {sectionCompleteness.omitted} · Missing: {sectionCompleteness.missing} · {sectionCompleteness.pct}%
           </div>
         </div>
 
@@ -4639,8 +4659,8 @@ export default function VsmeSectionClient() {
                                                         value_boolean: v === 'true' ? true : v === 'false' ? false : null,
                                                       },
                                                     }));
+                                                    void saveAnswer(questionId, q.answer_type, v);
                                                   }}
-                                                  onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
                                                   className="h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded bg-white"
                                                   disabled={isReadOnly}
                                                 >
@@ -4689,7 +4709,7 @@ export default function VsmeSectionClient() {
                                               />
                                             )}
 
-                                            {(t === 'select' || isEnumText) && (
+                                            {(t === 'select' || t === 'enum' || t === 'multi_select' || isEnumText) && (
                                               <>
                                                 {!Array.isArray(allowed) || allowed.length === 0 ? (
                                                   <input
@@ -4704,8 +4724,8 @@ export default function VsmeSectionClient() {
                                                       if (String(q.vsme_datapoint_id ?? '') === 'template_currency') {
                                                         setReportCurrency(normalizeCurrency(v));
                                                       }
+                                                      void saveAnswer(questionId, q.answer_type, v);
                                                     }}
-                                                    onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
                                                     className="h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded"
                                                     autoComplete="off"
                                                     placeholder="Type…"
@@ -4723,8 +4743,8 @@ export default function VsmeSectionClient() {
                                                       if (String(q.vsme_datapoint_id ?? '') === 'template_currency') {
                                                         setReportCurrency(normalizeCurrency(v));
                                                       }
+                                                      void saveAnswer(questionId, q.answer_type, v);
                                                     }}
-                                                    onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
                                                     className="h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded bg-white"
                                                     disabled={isReadOnly}
                                                   >
