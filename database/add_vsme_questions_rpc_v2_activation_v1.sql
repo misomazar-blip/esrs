@@ -120,6 +120,7 @@ BEGIN
     LEFT JOIN disclosure_answer a
       ON a.question_id = q.id
       AND a.report_id = rc.report_id
+      AND a.repeatable_instance_id IS NULL
     WHERE
       q.vsme_datapoint_id IS NOT NULL
       AND NOT (

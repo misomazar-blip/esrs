@@ -17,7 +17,8 @@ export async function getVsmeExportSnapshot(reportId: string) {
     .from('disclosure_answer')
     .select('question_id,value_text,value_boolean,value_integer,value_numeric,value_number,value_date,value_json,value_jsonb,unit')
     .eq('report_id', reportId)
-    .in('question_id', questionIds);
+    .in('question_id', questionIds)
+    .is('repeatable_instance_id', null);
   if (answersError) throw new Error(answersError.message);
   const answers: DisclosureAnswerRow[] = answersData || [];
 

@@ -412,7 +412,8 @@ export async function getDashboardData(
     const { data: answers, error: answersError } = await supabase
       .from("disclosure_answer")
       .select(answerSelectCols)
-      .eq("report_id", activeReport.id);
+      .eq("report_id", activeReport.id)
+      .is("repeatable_instance_id", null);
 
     if (answersError) {
       console.error("[DASHBOARD] fetch answers failed", {
@@ -430,6 +431,7 @@ export async function getDashboardData(
       .from("disclosure_answer")
       .select("question_id")
       .eq("report_id", activeReport.id)
+      .is("repeatable_instance_id", null)
       .filter("value_jsonb->>na", "eq", "true");
 
     if (naError) {

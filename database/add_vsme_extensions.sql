@@ -218,7 +218,7 @@ SELECT
 FROM company c
 JOIN report r ON r.company_id = c.id
 JOIN disclosure_question dq ON dq.applies_to_vsme_year @> ARRAY[r.reporting_year_sequence]
-LEFT JOIN disclosure_answer da ON da.question_id = dq.id AND da.report_id = r.id
+LEFT JOIN disclosure_answer da ON da.question_id = dq.id AND da.report_id = r.id AND da.repeatable_instance_id IS NULL
 WHERE c.is_vsme = true
 GROUP BY c.id, c.name, c.is_vsme, r.id, r.reporting_year, r.reporting_year_sequence;
 
@@ -338,7 +338,7 @@ BEGIN
       NULLIF(COUNT(DISTINCT dq.id), 0), 1)::NUMERIC
   FROM report r
   JOIN disclosure_question dq ON dq.applies_to_vsme_year @> ARRAY[r.reporting_year_sequence]
-  LEFT JOIN disclosure_answer da ON da.question_id = dq.id AND da.report_id = r.id
+  LEFT JOIN disclosure_answer da ON da.question_id = dq.id AND da.report_id = r.id AND da.repeatable_instance_id IS NULL
   WHERE r.id = p_report_id;
 END;
 $$ LANGUAGE plpgsql;

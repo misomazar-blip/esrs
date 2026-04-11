@@ -178,7 +178,8 @@ export default function ComparisonPage() {
       const { data: oldAnswers } = await supabase
         .from("disclosure_answer")
         .select("question_id, value_text, value_numeric, updated_at")
-        .eq("report_id", oldReportId);
+        .eq("report_id", oldReportId)
+        .is("repeatable_instance_id", null);
 
       const oldAnswerMap = new Map<string, Answer>();
       (oldAnswers ?? []).forEach((a: any) => {
@@ -189,7 +190,8 @@ export default function ComparisonPage() {
       const { data: newAnswers } = await supabase
         .from("disclosure_answer")
         .select("question_id, value_text, value_numeric, updated_at")
-        .eq("report_id", newReportId);
+        .eq("report_id", newReportId)
+        .is("repeatable_instance_id", null);
 
       const newAnswerMap = new Map<string, Answer>();
       (newAnswers ?? []).forEach((a: any) => {

@@ -112,7 +112,8 @@ export async function GET(req: Request) {
         .from("disclosure_answer")
         .select("question_id, value_text, value_numeric, updated_at")
         .eq("report_id", reportId)
-        .in("question_id", questionIds.length ? questionIds : ["00000000-0000-0000-0000-000000000000"]);
+        .in("question_id", questionIds.length ? questionIds : ["00000000-0000-0000-0000-000000000000"])
+        .is("repeatable_instance_id", null);
 
       if (aErr) {
         console.error(`Error loading answers for topic ${topic.code}:`, aErr);
