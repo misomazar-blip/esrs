@@ -47,6 +47,46 @@ export default function TopicPage() {
     return [...questions].sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0));
   }, [questions]);
 
+  async function persistFlatDisclosureAnswerRow(row: Record<string, any>) {
+    const { report_id, question_id, repeatable_instance_id: _ignoredRepeatableInstanceId, ...writePayload } = row;
+
+    const runFlatUpdate = async () => {
+      const { data, error } = await supabase
+        .from("disclosure_answer")
+        .update(writePayload)
+        .eq("report_id", report_id)
+        .eq("question_id", question_id)
+        .is("repeatable_instance_id", null)
+        .select("id");
+
+      if (error) throw error;
+      return Array.isArray(data) && data.length > 0;
+    };
+
+    if (await runFlatUpdate()) return;
+
+    const { error: insertError } = await supabase.from("disclosure_answer").insert({
+      report_id,
+      question_id,
+      repeatable_instance_id: null,
+      ...writePayload,
+    });
+
+    if (!insertError) return;
+
+    if (insertError.code === "23505") {
+      if (await runFlatUpdate()) return;
+    }
+
+    throw insertError;
+  }
+
+  async function persistFlatDisclosureAnswerRows(rows: Record<string, any>[]) {
+    for (const row of rows) {
+      await persistFlatDisclosureAnswerRow(row);
+    }
+  }
+
   // Helper function to get translated question text
   const getQuestionText = (question: VersionedQuestion): string => {
     // Try to get translation from JSONB column
@@ -225,9 +265,7 @@ export default function TopicPage() {
         notes: answer.notes || null,
       }));
 
-      await supabase
-        .from("disclosure_answer")
-        .upsert(rows, { onConflict: "report_id,question_id" });
+      await persistFlatDisclosureAnswerRows(rows);
 
       setLastSaved(new Date());
       setHasUnsavedChanges(false);
@@ -293,11 +331,7 @@ export default function TopicPage() {
         notes: answer.notes || null,
       }));
 
-      const { error } = await supabase
-        .from("disclosure_answer")
-        .upsert(rows, { onConflict: "report_id,question_id" });
-
-      if (error) throw error;
+      await persistFlatDisclosureAnswerRows(rows);
 
       await loadAll();
       setShowValidation(false); // Hide validation after successful save

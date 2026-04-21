@@ -161,6 +161,31 @@ function normalizeDatapointId(value: unknown) {
 const OMITTED_SENSITIVE_SUMMARY_DATAPOINT_ID =
   'LISTOFOMITTEDDISCLOSURESDEEMEDTOBECLASSIFIEDORSENSITIVEINFORMATION';
 
+const REPEATABLE_SITES_GROUP_CODES = new Set(['LIST_OF_SITES', 'SITES']);
+const REPEATABLE_SITES_GROUP_TITLES = new Set(['LIST OF SITES', 'SITES']);
+const REPEATABLE_SITES_AXIS_CODE = 'IdentifierOfSiteTypedAxis';
+
+const REPEATABLE_SITES_DATAPOINT_IDS = new Set([
+  'ADDRESSOFSITE',
+  'CITYOFSITE',
+  'POSTALCODEOFSITE',
+  'COUNTRYOFSITE',
+  'GPSLOCATIONOFSITE',
+]);
+
+// Datapoints eligible for company-profile prefill (GPS excluded)
+const SITES_PREFILLABLE_DATAPOINT_IDS = new Set([
+  'ADDRESSOFSITE',
+  'CITYOFSITE',
+  'POSTALCODEOFSITE',
+  'COUNTRYOFSITE',
+]);
+
+const REPEATABLE_SITES_TECHNICAL_DATAPOINT_IDS = new Set([
+  'IDENTIFIEROFSITETYPEDAXIS',
+  'LISTOFSITESTABLE',
+]);
+
 type LocalAnswer = {
   value_text?: string;
   value_numeric?: string; // stored as string in UI
@@ -168,6 +193,14 @@ type LocalAnswer = {
   value_boolean?: boolean | null;
   na?: boolean;
   omitted_sensitive?: boolean;
+  source?: 'company_profile' | 'user';
+};
+
+type RepeatableSiteInstance = {
+  id: string;
+  sort_order: number;
+  label: string | null;
+  created_at: string | null;
 };
 
 type B1QuestionGroup = {
@@ -353,8 +386,47 @@ export default function VsmeSectionClient() {
     );
   }, [reportId]);
 
+  const persistFlatDisclosureAnswer = useCallback(async (payload: Record<string, any>) => {
+    const supabase = createSupabaseBrowserClient();
+    const { report_id, question_id, repeatable_instance_id: _ignoredRepeatableInstanceId, ...writePayload } = payload;
+
+    const runFlatUpdate = async () => {
+      const { data, error } = await supabase
+        .from('disclosure_answer')
+        .update(writePayload)
+        .eq('report_id', report_id)
+        .eq('question_id', question_id)
+        .is('repeatable_instance_id', null)
+        .select('id');
+
+      if (error) throw error;
+      return Array.isArray(data) && data.length > 0;
+    };
+
+    if (await runFlatUpdate()) return;
+
+    const { error: insertError } = await supabase.from('disclosure_answer').insert({
+      report_id,
+      question_id,
+      repeatable_instance_id: null,
+      ...writePayload,
+    });
+
+    if (!insertError) return;
+
+    if (insertError.code === '23505') {
+      if (await runFlatUpdate()) return;
+    }
+
+    throw insertError;
+  }, []);
+
   const [reportInfo, setReportInfo] = useState<{
     companyName?: string | null;
+    companyAddress?: string | null;
+    companyCity?: string | null;
+    companyPostalCode?: string | null;
+    companyCountry?: string | null;
     reportingYear?: number | null;
     vsmeMode?: string | null;
   }>({});
@@ -366,6 +438,14 @@ export default function VsmeSectionClient() {
   const [b1QuestionGroupItems, setB1QuestionGroupItems] = useState<B1QuestionGroupItem[]>([]);
   const [b1InteractionRules, setB1InteractionRules] = useState<B1InteractionRule[]>([]);
   const [answersById, setAnswersById] = useState<Record<string, LocalAnswer>>({});
+  const [siteInstances, setSiteInstances] = useState<RepeatableSiteInstance[]>([]);
+  const [siteAnswersByInstance, setSiteAnswersByInstance] = useState<Record<string, Record<string, LocalAnswer>>>({});
+  const [loadingSiteInstances, setLoadingSiteInstances] = useState(false);
+  const [siteInstancesError, setSiteInstancesError] = useState<string | null>(null);
+  const [openSiteFieldOptionsKey, setOpenSiteFieldOptionsKey] = useState<string | null>(null);
+  const [subsidiaryRowCount, setSubsidiaryRowCount] = useState(1);
+  const [subsidiaryUiAnswersByKey, setSubsidiaryUiAnswersByKey] = useState<Record<string, LocalAnswer>>({});
+  const [openSubsidiaryFieldOptionsKey, setOpenSubsidiaryFieldOptionsKey] = useState<string | null>(null);
   const [savingById, setSavingById] = useState<Record<string, boolean>>({});
   const [savedAtById, setSavedAtById] = useState<Record<string, number>>({});
   const [errorById, setErrorById] = useState<Record<string, string | null>>({});
@@ -390,6 +470,7 @@ export default function VsmeSectionClient() {
     fuels: null,
   });
   const b3HydrationDoneRef = useRef(false);
+  const sitePrefillDoneRef = useRef(false);
   const [reportCurrency, setReportCurrency] = useState<string | null>(null);
   const [scrolledPastThreshold, setScrolledPastThreshold] = useState(false);
   const [footerNavVisible, setFooterNavVisible] = useState(false);
@@ -409,28 +490,49 @@ export default function VsmeSectionClient() {
   }, [allQuestions]);
 
   useEffect(() => {
+    sitePrefillDoneRef.current = false;
+  }, [normalizedSectionCode, reportId]);
+
+  useEffect(() => {
+    setSubsidiaryRowCount(1);
+    setSubsidiaryUiAnswersByKey({});
+    setOpenSubsidiaryFieldOptionsKey(null);
+  }, [normalizedSectionCode, reportId]);
+
+  useEffect(() => {
     setOpenGroup(currentGroup);
   }, [currentGroup]);
 
   useEffect(() => {
-    if (!openQuestionOptionsId) return;
+    if (!openQuestionOptionsId && !openSiteFieldOptionsKey && !openSubsidiaryFieldOptionsKey) return;
 
     const onDocumentPointerDown = (event: MouseEvent) => {
       const target = event.target as Element | null;
       if (target?.closest('[data-question-options-root]')) return;
 
-      setOpenQuestionOptionsId(null);
-      setPendingSensitiveConfirmById((prev) => ({
-        ...prev,
-        [openQuestionOptionsId]: false,
-      }));
+      if (openQuestionOptionsId) {
+        setOpenQuestionOptionsId(null);
+        setPendingSensitiveConfirmById((prev) => ({
+          ...prev,
+          [openQuestionOptionsId]: false,
+        }));
+      }
+
+      if (openSiteFieldOptionsKey) {
+        setOpenSiteFieldOptionsKey(null);
+      }
+
+      if (openSubsidiaryFieldOptionsKey) {
+        setOpenSubsidiaryFieldOptionsKey(null);
+      }
+
     };
 
     document.addEventListener('mousedown', onDocumentPointerDown);
     return () => {
       document.removeEventListener('mousedown', onDocumentPointerDown);
     };
-  }, [openQuestionOptionsId]);
+  }, [openQuestionOptionsId, openSiteFieldOptionsKey, openSubsidiaryFieldOptionsKey]);
 
   useEffect(() => {
     if (normalizedSectionCode !== 'B3') {
@@ -484,7 +586,7 @@ export default function VsmeSectionClient() {
         
         const { data: reportRow, error: reportErr } = await supabase
           .from('report')
-          .select('reporting_year, vsme_mode, company:company_id(name)')
+          .select('reporting_year, vsme_mode, company:company_id(name,address,city,postal_code,country_code)')
           .eq('id', reportId)
           .maybeSingle();
 
@@ -493,6 +595,10 @@ export default function VsmeSectionClient() {
         if (!cancelled) {
           setReportInfo({
             companyName: (reportRow as any)?.company?.name ?? null,
+            companyAddress: (reportRow as any)?.company?.address ?? null,
+            companyCity: (reportRow as any)?.company?.city ?? null,
+            companyPostalCode: (reportRow as any)?.company?.postal_code ?? null,
+            companyCountry: (reportRow as any)?.company?.country_code ?? null,
             reportingYear: (reportRow as any)?.reporting_year ?? null,
             vsmeMode: (reportRow as any)?.vsme_mode ?? null,
           });
@@ -1248,6 +1354,813 @@ export default function VsmeSectionClient() {
     };
   }, [isBSection, b1GroupedRenderModel, sectionQuestions, b1QuestionGroupItems]);
 
+  const isRepeatableSitesGroup = useCallback((group: any) => {
+    if (!group) return false;
+
+    const code = String(group?.code ?? '').trim().toUpperCase();
+    const title = String(group?.title ?? '').trim().toUpperCase();
+
+    if (REPEATABLE_SITES_GROUP_CODES.has(code) || REPEATABLE_SITES_GROUP_TITLES.has(title)) {
+      return true;
+    }
+
+    const questions = Array.isArray(group?.visibleQuestions)
+      ? group.visibleQuestions
+      : Array.isArray(group?.questions)
+        ? group.questions
+        : [];
+
+    return questions.some((q: any) => {
+      const datapointId = normalizeDatapointId(q?.vsme_datapoint_id);
+      return REPEATABLE_SITES_DATAPOINT_IDS.has(datapointId);
+    });
+  }, []);
+
+  const sitesGroup = useMemo(() => {
+    if (!isB1Section || !sectionRenderModel) return null;
+    return sectionRenderModel.grouped.find((group) => isRepeatableSitesGroup(group)) ?? null;
+  }, [isB1Section, isRepeatableSitesGroup, sectionRenderModel]);
+
+  const sitesGroupCode = useMemo(() => {
+    if (!sitesGroup) return '';
+    return String(sitesGroup.code ?? '').trim().toUpperCase();
+  }, [sitesGroup]);
+
+  const siteQuestions = useMemo(() => {
+    if (!sitesGroup) return [] as VsmeQuestion[];
+    return (sitesGroup.questions as any[]).filter((q: any) => {
+      const datapointId = normalizeDatapointId(q?.vsme_datapoint_id);
+      return !REPEATABLE_SITES_TECHNICAL_DATAPOINT_IDS.has(datapointId);
+    });
+  }, [sitesGroup]);
+
+  const siteQuestionIds = useMemo(() => {
+    return siteQuestions
+      .map((q: any) => String(q?.question_id ?? '').trim())
+      .filter(Boolean);
+  }, [siteQuestions]);
+
+  useEffect(() => {
+    if (!reportId || !isB1Section || !sitesGroupCode || siteQuestionIds.length === 0) {
+      setSiteInstances([]);
+      setSiteAnswersByInstance({});
+      setSiteInstancesError(null);
+      return;
+    }
+
+    let cancelled = false;
+
+    const run = async () => {
+      setLoadingSiteInstances(true);
+      setSiteInstancesError(null);
+
+      try {
+        const supabase = createSupabaseBrowserClient();
+
+        const { data: instancesData, error: instancesError } = await supabase
+          .from('report_repeatable_instance')
+          .select('id, sort_order, label, created_at')
+          .eq('report_id', reportId)
+          .eq('section_code', normalizedSectionCode)
+          .eq('group_code', sitesGroupCode)
+          .order('sort_order', { ascending: true })
+          .order('created_at', { ascending: true })
+          .order('id', { ascending: true });
+
+        if (instancesError) throw instancesError;
+
+        const normalizedInstances = ((instancesData as any[]) ?? [])
+          .map((row: any) => ({
+            id: String(row?.id ?? '').trim(),
+            sort_order: Number.isFinite(Number(row?.sort_order)) ? Number(row?.sort_order) : Number.MAX_SAFE_INTEGER,
+            label: row?.label == null ? null : String(row.label),
+            created_at: row?.created_at == null ? null : String(row.created_at),
+          }))
+          .filter((row) => row.id)
+          .sort((a, b) => {
+            if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order;
+            const at = a.created_at ?? '';
+            const bt = b.created_at ?? '';
+            if (at !== bt) return at.localeCompare(bt);
+            return a.id.localeCompare(b.id);
+          });
+
+        const instanceIds = normalizedInstances.map((row) => row.id);
+        const nextAnswers: Record<string, Record<string, LocalAnswer>> = {};
+        for (const instanceId of instanceIds) {
+          nextAnswers[instanceId] = {};
+        }
+
+        if (instanceIds.length > 0) {
+          const { data: answersData, error: answersError } = await supabase
+            .from('disclosure_answer')
+            .select('question_id, repeatable_instance_id, value_text, value_numeric, value_date, value_boolean, value_jsonb')
+            .eq('report_id', reportId)
+            .in('repeatable_instance_id', instanceIds)
+            .in('question_id', siteQuestionIds);
+
+          if (answersError) throw answersError;
+
+          for (const row of (answersData as any[]) ?? []) {
+            const instanceId = String(row?.repeatable_instance_id ?? '').trim();
+            const questionId = String(row?.question_id ?? '').trim();
+            if (!instanceId || !questionId) continue;
+
+            const perInstance = nextAnswers[instanceId] ?? {};
+            perInstance[questionId] = {
+              value_text: typeof row?.value_text === 'string' ? row.value_text : '',
+              value_numeric: row?.value_numeric != null ? String(row.value_numeric) : '',
+              value_date: typeof row?.value_date === 'string' ? row.value_date : '',
+              value_boolean: typeof row?.value_boolean === 'boolean' ? row.value_boolean : null,
+              na: row?.value_jsonb?.na === true,
+              omitted_sensitive: row?.value_jsonb?.omitted_sensitive === true,
+              source: (row?.value_jsonb?.source === 'company_profile' || row?.value_jsonb?.source === 'user')
+                ? row.value_jsonb.source
+                : undefined,
+            };
+            nextAnswers[instanceId] = perInstance;
+          }
+        }
+
+        if (!cancelled) {
+          setSiteInstances(normalizedInstances);
+          setSiteAnswersByInstance(nextAnswers);
+        }
+      } catch (e: any) {
+        if (!cancelled) {
+          setSiteInstances([]);
+          setSiteAnswersByInstance({});
+          setSiteInstancesError(e?.message ?? 'Failed to load Sites instances');
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingSiteInstances(false);
+        }
+      }
+    };
+
+    void run();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isB1Section, normalizedSectionCode, reportId, siteQuestionIds, sitesGroupCode]);
+
+  useEffect(() => {
+    const debugPrefix = '[SitesPrefillDebug]';
+    const firstInstanceId = siteInstances[0]?.id ?? null;
+    const siteQuestionsSnapshot = siteQuestions.map((question: any) => ({
+      question_id: String(question?.question_id ?? '').trim(),
+      vsme_datapoint_id: String(question?.vsme_datapoint_id ?? '').trim(),
+      answer_type: String(question?.answer_type ?? '').trim(),
+    }));
+    const firstSiteAnswersSnapshot = firstInstanceId
+      ? Object.entries(siteAnswersByInstance[firstInstanceId] ?? {}).map(([questionId, answer]) => ({
+          question_id: questionId,
+          value_text: String(answer?.value_text ?? ''),
+          source: answer?.source ?? null,
+        }))
+      : [];
+
+    console.info(`${debugPrefix} effect entered`, {
+      reportId,
+      normalizedSectionCode,
+      siteInstancesLength: siteInstances.length,
+      firstSiteInstanceId: firstInstanceId,
+      sitePrefillDoneRefCurrent: sitePrefillDoneRef.current,
+      companyAddress: reportInfo.companyAddress ?? null,
+      companyCity: reportInfo.companyCity ?? null,
+      companyPostalCode: reportInfo.companyPostalCode ?? null,
+      companyCountry: reportInfo.companyCountry ?? null,
+      siteQuestions: siteQuestionsSnapshot,
+      firstSiteAnswers: firstSiteAnswersSnapshot,
+    });
+
+    if (!isB1Section || !reportId) {
+      console.info(`${debugPrefix} effect early return`, {
+        reason: 'not_b1_or_missing_report_id',
+        isB1Section,
+        reportId,
+      });
+      return;
+    }
+    if (sitePrefillDoneRef.current) {
+      console.info(`${debugPrefix} effect early return`, {
+        reason: 'prefill_already_done',
+        sitePrefillDoneRefCurrent: sitePrefillDoneRef.current,
+      });
+      return;
+    }
+    if (loadingSiteInstances) {
+      console.info(`${debugPrefix} effect early return`, {
+        reason: 'site_instances_still_loading',
+      });
+      return;
+    }
+
+    if (loadingHeader) {
+      console.info(`${debugPrefix} effect early return`, {
+        reason: 'report_header_still_loading',
+      });
+      return;
+    }
+
+    const hasCompanyProfileSnapshot =
+      hasOwn(reportInfo, 'companyAddress') &&
+      hasOwn(reportInfo, 'companyCity') &&
+      hasOwn(reportInfo, 'companyPostalCode') &&
+      hasOwn(reportInfo, 'companyCountry');
+
+    if (!hasCompanyProfileSnapshot) {
+      console.info(`${debugPrefix} effect early return`, {
+        reason: 'report_info_not_ready',
+      });
+      return;
+    }
+
+    const requiredSitePrefillDatapoints = ['ADDRESSOFSITE', 'CITYOFSITE', 'POSTALCODEOFSITE', 'COUNTRYOFSITE'];
+    const availableSiteQuestionDatapoints = new Set(
+      siteQuestions.map((question: any) => normalizeDatapointId(question?.vsme_datapoint_id)).filter(Boolean),
+    );
+    const missingRequiredSiteDatapoints = requiredSitePrefillDatapoints.filter(
+      (datapointId) => !availableSiteQuestionDatapoints.has(datapointId),
+    );
+
+    if (missingRequiredSiteDatapoints.length > 0) {
+      console.info(`${debugPrefix} effect early return`, {
+        reason: 'required_site_questions_not_ready',
+        missingRequiredSiteDatapoints,
+      });
+      return;
+    }
+
+    if (siteInstances.length === 0) {
+      console.info(`${debugPrefix} effect early return`, {
+        reason: 'no_site_instances',
+      });
+      return;
+    }
+
+    if (siteInstances.length !== 1) {
+      console.info(`${debugPrefix} effect early return`, {
+        reason: 'site_instance_count_not_equal_to_one',
+        siteInstancesLength: siteInstances.length,
+      });
+      sitePrefillDoneRef.current = true;
+      return;
+    }
+
+    const companyAddress = String(reportInfo.companyAddress ?? '').trim();
+    const companyCity = String(reportInfo.companyCity ?? '').trim();
+    const companyPostalCode = String(reportInfo.companyPostalCode ?? '').trim();
+    const companyCountryRaw = String(reportInfo.companyCountry ?? '').trim();
+    const companyCountry = /^[A-Z]{2}$/.test(companyCountryRaw.toUpperCase()) ? companyCountryRaw.toUpperCase() : '';
+
+    const companyPrefillByDatapoint: Record<string, string> = {
+      ADDRESSOFSITE: companyAddress,
+      CITYOFSITE: companyCity,
+      POSTALCODEOFSITE: companyPostalCode,
+      COUNTRYOFSITE: companyCountry,
+    };
+
+    console.info(`${debugPrefix} computed company prefill map`, {
+      AddressOfSite: companyPrefillByDatapoint.ADDRESSOFSITE,
+      CityOfSite: companyPrefillByDatapoint.CITYOFSITE,
+      PostalCodeOfSite: companyPrefillByDatapoint.POSTALCODEOFSITE,
+      CountryOfSite: companyPrefillByDatapoint.COUNTRYOFSITE,
+      companyCountryRaw,
+      companyCountryNormalized: companyCountry,
+    });
+
+    const instanceId = siteInstances[0]?.id;
+    if (!instanceId) {
+      console.info(`${debugPrefix} effect early return`, {
+        reason: 'first_site_instance_missing_id',
+      });
+      sitePrefillDoneRef.current = true;
+      return;
+    }
+
+    const currentAnswers = siteAnswersByInstance[instanceId] ?? {};
+    console.info(`${debugPrefix} first-site current answers`, {
+      instanceId,
+      answers: Object.entries(currentAnswers).map(([questionId, answer]) => ({
+        question_id: questionId,
+        value_text: String(answer?.value_text ?? ''),
+        source: answer?.source ?? null,
+      })),
+    });
+
+    const hasAnyUserManagedField = Object.values(currentAnswers).some((answer) => answer?.source === 'user');
+
+    const prefillTargets = hasAnyUserManagedField
+      ? []
+      : siteQuestions
+          .map((question: any) => {
+            const questionId = String(question?.question_id ?? '').trim();
+            if (!questionId) return null;
+
+            const datapointId = normalizeDatapointId(question?.vsme_datapoint_id);
+            const nextValue = companyPrefillByDatapoint[datapointId] ?? '';
+            if (!nextValue) return null;
+
+            const existing = currentAnswers[questionId];
+            if (existing !== undefined) {
+              // User has explicitly set this field — never overwrite
+              if (existing.source === 'user') return null;
+              // Legacy row (no source) with a non-empty value — treat as user-entered
+              if (
+                existing.source === undefined &&
+                (
+                  String(existing.value_text ?? '').trim() !== '' ||
+                  String(existing.value_numeric ?? '').trim() !== '' ||
+                  String(existing.value_date ?? '').trim() !== ''
+                )
+              ) return null;
+              // source === 'company_profile', or empty legacy row: eligible — fall through
+            }
+
+            return {
+              questionId,
+              datapointId,
+              answerType: String(question?.answer_type ?? '').toLowerCase(),
+              value: nextValue,
+            };
+          })
+          .filter((row): row is { questionId: string; datapointId: string; answerType: string; value: string } => row !== null);
+
+    console.info(`${debugPrefix} final prefill candidates`, {
+      instanceId,
+      candidates: prefillTargets.map((target) => ({
+        question_id: target.questionId,
+        datapoint_id: target.datapointId,
+        answer_type: target.answerType,
+        value: target.value,
+      })),
+    });
+
+    if (prefillTargets.length === 0) {
+      console.info(`${debugPrefix} effect early return`, {
+        reason: hasAnyUserManagedField ? 'has_user_managed_field' : 'no_prefill_candidates_after_filtering',
+      });
+      sitePrefillDoneRef.current = true;
+      return;
+    }
+
+    let cancelled = false;
+
+    const run = async () => {
+      const supabase = createSupabaseBrowserClient();
+      const successfulQuestionIds = new Set<string>();
+
+      for (const target of prefillTargets) {
+        if (cancelled) {
+          console.info(`${debugPrefix} async prefill aborted`, {
+            reason: 'effect_cancelled_before_rpc',
+          });
+          return;
+        }
+
+        const payload: Record<string, any> = {
+          p_report_id: reportId,
+          p_question_id: target.questionId,
+          p_repeatable_instance_id: instanceId,
+          p_source: 'company_profile',
+        };
+
+        if (target.answerType === 'number' || target.answerType === 'numeric') {
+          payload.p_value_numeric = Number(target.value);
+        } else if (target.answerType === 'integer') {
+          payload.p_value_integer = Number(target.value);
+        } else if (target.answerType === 'date') {
+          payload.p_value_date = target.value;
+        } else if (target.answerType === 'boolean') {
+          payload.p_value_boolean = target.value.trim().toLowerCase() === 'true';
+        } else {
+          payload.p_value_text = target.value;
+        }
+
+        console.info(`${debugPrefix} rpc prefill save start`, {
+          datapoint_id: target.datapointId,
+          payload,
+        });
+
+        const { error: rpcError } = await supabase.rpc('save_repeatable_site_answer', payload);
+        if (rpcError) {
+          console.error(`${debugPrefix} rpc prefill save failed`, {
+            datapoint_id: target.datapointId,
+            payload,
+            error: rpcError,
+          });
+          continue;
+        }
+
+        console.info(`${debugPrefix} rpc prefill save success`, {
+          datapoint_id: target.datapointId,
+          payload,
+        });
+
+        successfulQuestionIds.add(target.questionId);
+      }
+
+      if (cancelled || successfulQuestionIds.size === 0) {
+        console.info(`${debugPrefix} effect early return`, {
+          reason: cancelled ? 'effect_cancelled_after_rpc_loop' : 'no_successful_rpc_writes',
+          successfulCount: successfulQuestionIds.size,
+        });
+        sitePrefillDoneRef.current = true;
+        return;
+      }
+
+      setSiteAnswersByInstance((prev) => {
+        const currentInstance = { ...(prev[instanceId] ?? {}) };
+
+        for (const target of prefillTargets) {
+          if (!successfulQuestionIds.has(target.questionId)) continue;
+
+          const current = currentInstance[target.questionId] ?? {};
+          if (target.answerType === 'number' || target.answerType === 'numeric' || target.answerType === 'integer') {
+            currentInstance[target.questionId] = {
+              ...current,
+              value_text: '',
+              value_numeric: target.value,
+              value_date: '',
+              value_boolean: null,
+              na: false,
+              omitted_sensitive: false,
+              source: 'company_profile',
+            };
+          } else if (target.answerType === 'date') {
+            currentInstance[target.questionId] = {
+              ...current,
+              value_text: '',
+              value_numeric: '',
+              value_date: target.value,
+              value_boolean: null,
+              na: false,
+              omitted_sensitive: false,
+              source: 'company_profile',
+            };
+          } else if (target.answerType === 'boolean') {
+            currentInstance[target.questionId] = {
+              ...current,
+              value_text: '',
+              value_numeric: '',
+              value_date: '',
+              value_boolean: target.value.trim().toLowerCase() === 'true',
+              na: false,
+              omitted_sensitive: false,
+              source: 'company_profile',
+            };
+          } else {
+            currentInstance[target.questionId] = {
+              ...current,
+              value_text: target.value,
+              value_numeric: '',
+              value_date: '',
+              value_boolean: null,
+              na: false,
+              omitted_sensitive: false,
+              source: 'company_profile',
+            };
+          }
+        }
+
+        return {
+          ...prev,
+          [instanceId]: currentInstance,
+        };
+      });
+
+      const updatedInstance = {
+        ...(siteAnswersByInstance[instanceId] ?? {}),
+        ...prefillTargets
+          .filter((target) => successfulQuestionIds.has(target.questionId))
+          .reduce((acc, target) => {
+            if (target.answerType === 'number' || target.answerType === 'numeric' || target.answerType === 'integer') {
+              acc[target.questionId] = {
+                ...(acc[target.questionId] ?? {}),
+                value_text: '',
+                value_numeric: target.value,
+                value_date: '',
+                value_boolean: null,
+                na: false,
+                omitted_sensitive: false,
+                source: 'company_profile',
+              };
+            } else if (target.answerType === 'date') {
+              acc[target.questionId] = {
+                ...(acc[target.questionId] ?? {}),
+                value_text: '',
+                value_numeric: '',
+                value_date: target.value,
+                value_boolean: null,
+                na: false,
+                omitted_sensitive: false,
+                source: 'company_profile',
+              };
+            } else if (target.answerType === 'boolean') {
+              acc[target.questionId] = {
+                ...(acc[target.questionId] ?? {}),
+                value_text: '',
+                value_numeric: '',
+                value_date: '',
+                value_boolean: target.value.trim().toLowerCase() === 'true',
+                na: false,
+                omitted_sensitive: false,
+                source: 'company_profile',
+              };
+            } else {
+              acc[target.questionId] = {
+                ...(acc[target.questionId] ?? {}),
+                value_text: target.value,
+                value_numeric: '',
+                value_date: '',
+                value_boolean: null,
+                na: false,
+                omitted_sensitive: false,
+                source: 'company_profile',
+              };
+            }
+            return acc;
+          }, {} as Record<string, LocalAnswer>),
+      };
+
+      console.info(`${debugPrefix} first-site snapshot after local update`, {
+        instanceId,
+        answers: Object.entries(updatedInstance).map(([questionId, answer]) => ({
+          question_id: questionId,
+          value_text: String(answer?.value_text ?? ''),
+          source: answer?.source ?? null,
+        })),
+      });
+
+      sitePrefillDoneRef.current = true;
+
+      await refreshCta();
+    };
+
+    void run();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isB1Section,
+    loadingSiteInstances,
+    refreshCta,
+    reportId,
+    reportInfo.companyAddress,
+    reportInfo.companyCity,
+    reportInfo.companyCountry,
+    reportInfo.companyPostalCode,
+    loadingHeader,
+    siteAnswersByInstance,
+    siteInstances,
+    siteQuestions,
+  ]);
+
+  const addSiteInstance = useCallback(async () => {
+    if (!reportId || !isB1Section || !sitesGroupCode) return;
+
+    const supabase = createSupabaseBrowserClient();
+    const nextSortOrder = siteInstances.length === 0
+      ? 1
+      : Math.max(...siteInstances.map((row) => Number.isFinite(row.sort_order) ? row.sort_order : 0)) + 1;
+    const nextAxisIdentifier = `${REPEATABLE_SITES_AXIS_CODE}_${crypto.randomUUID()}`;
+
+    setSiteInstancesError(null);
+
+    const { data, error: insertError } = await supabase
+      .from('report_repeatable_instance')
+      .insert({
+        report_id: reportId,
+        section_code: normalizedSectionCode,
+        group_code: sitesGroupCode,
+        axis_identifier: nextAxisIdentifier,
+        label: `Site ${nextSortOrder}`,
+        sort_order: nextSortOrder,
+      })
+      .select('id, sort_order, label, created_at')
+      .single();
+
+    if (insertError) {
+      setSiteInstancesError(insertError.message ?? 'Failed to add Site instance');
+      return;
+    }
+
+    const nextInstance: RepeatableSiteInstance = {
+      id: String((data as any)?.id ?? '').trim(),
+      sort_order: Number.isFinite(Number((data as any)?.sort_order)) ? Number((data as any)?.sort_order) : nextSortOrder,
+      label: (data as any)?.label == null ? null : String((data as any)?.label),
+      created_at: (data as any)?.created_at == null ? null : String((data as any)?.created_at),
+    };
+
+    if (!nextInstance.id) {
+      setSiteInstancesError('Failed to create Site instance');
+      return;
+    }
+
+    setSiteInstances((prev) => [...prev, nextInstance].sort((a, b) => a.sort_order - b.sort_order || a.id.localeCompare(b.id)));
+    setSiteAnswersByInstance((prev) => ({ ...prev, [nextInstance.id]: prev[nextInstance.id] ?? {} }));
+  }, [isB1Section, normalizedSectionCode, reportId, siteInstances, sitesGroupCode]);
+
+  const removeSiteInstance = useCallback(async (instanceId: string) => {
+    if (!reportId || !instanceId) return;
+
+    const supabase = createSupabaseBrowserClient();
+    setSiteInstancesError(null);
+
+    const { error: deleteInstanceError } = await supabase
+      .from('report_repeatable_instance')
+      .delete()
+      .eq('report_id', reportId)
+      .eq('id', instanceId);
+
+    if (deleteInstanceError) {
+      setSiteInstancesError(deleteInstanceError.message ?? 'Failed to remove Site instance');
+      return;
+    }
+
+    setSiteInstances((prev) => prev.filter((row) => row.id !== instanceId));
+    setSiteAnswersByInstance((prev) => {
+      const next = { ...prev };
+      delete next[instanceId];
+      return next;
+    });
+  }, [reportId]);
+
+  const saveSiteAnswer = useCallback(async (
+    instanceId: string,
+    question: any,
+    value: string | boolean | undefined,
+  ) => {
+    if (!reportId || !instanceId) return;
+
+    const questionId = String(question?.question_id ?? '').trim();
+    if (!questionId) return;
+
+    const datapointId = normalizeDatapointId(question?.vsme_datapoint_id);
+    if (!REPEATABLE_SITES_DATAPOINT_IDS.has(datapointId)) {
+      return;
+    }
+
+    const answerType = String(question?.answer_type ?? '').toLowerCase();
+    const savingKey = `site:${instanceId}:${questionId}`;
+    const isPrefillable = SITES_PREFILLABLE_DATAPOINT_IDS.has(datapointId);
+
+    setSavingById((prev) => ({ ...prev, [savingKey]: true }));
+    setErrorById((prev) => ({ ...prev, [savingKey]: null }));
+
+    try {
+      const payload: Record<string, any> = {
+        p_report_id: reportId,
+        p_question_id: questionId,
+        p_repeatable_instance_id: instanceId,
+      };
+
+      const isEmpty = value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
+      if (isEmpty && isPrefillable) {
+        // Preserve the row with empty text + source='user' so re-prefill is blocked on reload
+        payload.p_value_text = '';
+        payload.p_source = 'user';
+      } else if (isEmpty) {
+        payload.p_clear = true;
+      } else if (answerType === 'number' || answerType === 'numeric') {
+        payload.p_value_numeric = Number(value);
+        if (isPrefillable) payload.p_source = 'user';
+      } else if (answerType === 'integer') {
+        payload.p_value_integer = Number(value);
+        if (isPrefillable) payload.p_source = 'user';
+      } else if (answerType === 'date') {
+        payload.p_value_date = String(value);
+        if (isPrefillable) payload.p_source = 'user';
+      } else if (answerType === 'boolean') {
+        payload.p_value_boolean = typeof value === 'boolean' ? value : String(value).trim().toLowerCase() === 'true';
+        if (isPrefillable) payload.p_source = 'user';
+      } else {
+        payload.p_value_text = String(value);
+        if (isPrefillable) payload.p_source = 'user';
+      }
+
+      const supabase = createSupabaseBrowserClient();
+      const { error: rpcError } = await supabase.rpc('save_repeatable_site_answer', payload);
+      if (rpcError) throw rpcError;
+
+      setSiteAnswersByInstance((prev) => {
+        const currentInstance = { ...(prev[instanceId] ?? {}) };
+
+        if (isEmpty) {
+          currentInstance[questionId] = {
+            value_text: '',
+            value_numeric: '',
+            value_date: '',
+            value_boolean: null,
+            na: false,
+            source: isPrefillable ? 'user' : undefined,
+          };
+        } else if (answerType === 'number' || answerType === 'numeric' || answerType === 'integer') {
+          currentInstance[questionId] = {
+            ...(currentInstance[questionId] ?? {}),
+            value_text: '',
+            value_numeric: String(value),
+            value_date: '',
+            value_boolean: null,
+            na: false,
+            source: isPrefillable ? 'user' : undefined,
+          };
+        } else if (answerType === 'date') {
+          currentInstance[questionId] = {
+            ...(currentInstance[questionId] ?? {}),
+            value_text: '',
+            value_numeric: '',
+            value_date: String(value),
+            value_boolean: null,
+            na: false,
+            source: isPrefillable ? 'user' : undefined,
+          };
+        } else if (answerType === 'boolean') {
+          currentInstance[questionId] = {
+            ...(currentInstance[questionId] ?? {}),
+            value_text: '',
+            value_numeric: '',
+            value_date: '',
+            value_boolean: typeof value === 'boolean' ? value : String(value).trim().toLowerCase() === 'true',
+            na: false,
+            source: isPrefillable ? 'user' : undefined,
+          };
+        } else {
+          currentInstance[questionId] = {
+            ...(currentInstance[questionId] ?? {}),
+            value_text: String(value),
+            value_numeric: '',
+            value_date: '',
+            value_boolean: null,
+            na: false,
+            source: isPrefillable ? 'user' : undefined,
+          };
+        }
+
+        return {
+          ...prev,
+          [instanceId]: currentInstance,
+        };
+      });
+
+      await refreshCta();
+      setSavedAtById((prev) => ({ ...prev, [savingKey]: Date.now() }));
+      setTimeout(() => {
+        setSavedAtById((prev) => {
+          if ((prev[savingKey] ?? 0) === 0) return prev;
+          const next = { ...prev };
+          if (Date.now() - (next[savingKey] ?? 0) >= 1500) delete next[savingKey];
+          return next;
+        });
+      }, 1500);
+    } catch (e: any) {
+      setErrorById((prev) => ({ ...prev, [savingKey]: e?.message ?? 'Save failed' }));
+    } finally {
+      setSavingById((prev) => ({ ...prev, [savingKey]: false }));
+    }
+  }, [refreshCta, reportId]);
+
+  const toggleSiteOmitted = useCallback(async (
+    instanceId: string,
+    questionId: string,
+    nextOmitted: boolean,
+  ) => {
+    if (!reportId || !instanceId || !questionId) return;
+    const savingKey = `site:${instanceId}:${questionId}`;
+    setSavingById((prev) => ({ ...prev, [savingKey]: true }));
+    setErrorById((prev) => ({ ...prev, [savingKey]: null }));
+    try {
+      const supabase = createSupabaseBrowserClient();
+      const { error: rpcError } = await supabase.rpc('save_repeatable_site_answer', {
+        p_report_id: reportId,
+        p_question_id: questionId,
+        p_repeatable_instance_id: instanceId,
+        p_set_omitted: nextOmitted,
+      });
+      if (rpcError) throw rpcError;
+      setSiteAnswersByInstance((prev) => ({
+        ...prev,
+        [instanceId]: {
+          ...(prev[instanceId] ?? {}),
+          [questionId]: {
+            ...(prev[instanceId]?.[questionId] ?? {}),
+            omitted_sensitive: nextOmitted,
+          },
+        },
+      }));
+      setOpenSiteFieldOptionsKey(null);
+      await refreshCta();
+    } catch (e: any) {
+      setErrorById((prev) => ({ ...prev, [savingKey]: e?.message ?? 'Save failed' }));
+    } finally {
+      setSavingById((prev) => ({ ...prev, [savingKey]: false }));
+    }
+  }, [refreshCta, reportId]);
+
   const b3ComputedTotalsModel = useMemo(() => {
     if (normalizedSectionCode !== 'B3') {
       return {
@@ -1575,7 +2488,8 @@ export default function VsmeSectionClient() {
             .from('disclosure_answer')
             .delete()
             .eq('report_id', reportId)
-            .eq('question_id', questionId);
+            .eq('question_id', questionId)
+            .is('repeatable_instance_id', null);
 
           if (error || cancelled) {
             b3DerivedPersistSignatureRef.current = '';
@@ -1625,9 +2539,12 @@ export default function VsmeSectionClient() {
           value_jsonb: branch.state === 'na' ? { na: true } : {},
         };
 
-        const { error } = await supabase
-          .from('disclosure_answer')
-          .upsert(payload, { onConflict: 'report_id,question_id' });
+        let error: any = null;
+        try {
+          await persistFlatDisclosureAnswer(payload);
+        } catch (nextError) {
+          error = nextError;
+        }
 
         if (error || cancelled) {
           b3DerivedPersistSignatureRef.current = '';
@@ -1673,7 +2590,7 @@ export default function VsmeSectionClient() {
     return () => {
       cancelled = true;
     };
-  }, [normalizedSectionCode, reportId, b3DerivedPersistModel]);
+  }, [normalizedSectionCode, persistFlatDisclosureAnswer, reportId, b3DerivedPersistModel]);
 
   // Persist-time intensity model (reads allQuestions only — no local overrides)
   const b3IntensityPersistModel = useMemo(() => {
@@ -1767,7 +2684,8 @@ export default function VsmeSectionClient() {
             .from('disclosure_answer')
             .delete()
             .eq('report_id', reportId)
-            .eq('question_id', questionId);
+            .eq('question_id', questionId)
+            .is('repeatable_instance_id', null);
 
           if (error || cancelled) {
             b3IntensityPersistSignatureRef.current = '';
@@ -1802,9 +2720,12 @@ export default function VsmeSectionClient() {
             value_jsonb: { na: true },
           };
 
-          const { error } = await supabase
-            .from('disclosure_answer')
-            .upsert(payload, { onConflict: 'report_id,question_id' });
+          let error: any = null;
+          try {
+            await persistFlatDisclosureAnswer(payload);
+          } catch (nextError) {
+            error = nextError;
+          }
 
           if (error || cancelled) {
             b3IntensityPersistSignatureRef.current = '';
@@ -1838,9 +2759,12 @@ export default function VsmeSectionClient() {
           value_jsonb: {},
         };
 
-        const { error } = await supabase
-          .from('disclosure_answer')
-          .upsert(payload, { onConflict: 'report_id,question_id' });
+        let error: any = null;
+        try {
+          await persistFlatDisclosureAnswer(payload);
+        } catch (nextError) {
+          error = nextError;
+        }
 
         if (error || cancelled) {
           b3IntensityPersistSignatureRef.current = '';
@@ -1866,7 +2790,7 @@ export default function VsmeSectionClient() {
 
     void run();
     return () => { cancelled = true; };
-  }, [normalizedSectionCode, reportId, b3IntensityPersistModel]);
+  }, [normalizedSectionCode, persistFlatDisclosureAnswer, reportId, b3IntensityPersistModel]);
 
   const displayedQuestionCount = useMemo(() => {
     if (!isBSection) return sectionQuestions.length;
@@ -2267,7 +3191,8 @@ export default function VsmeSectionClient() {
           .from('disclosure_answer')
           .delete()
           .eq('report_id', reportId)
-          .eq('question_id', questionId);
+          .eq('question_id', questionId)
+          .is('repeatable_instance_id', null);
         if (deleteError) throw deleteError;
 
         setAnswersById((prev) => ({
@@ -2341,10 +3266,7 @@ export default function VsmeSectionClient() {
         payload.value_text = value;
       }
 
-      const { error: upsertError } = await supabase
-        .from('disclosure_answer')
-        .upsert(payload, { onConflict: 'report_id,question_id' });
-      if (upsertError) throw upsertError;
+      await persistFlatDisclosureAnswer(payload);
 
       setAnswersById((prev) => {
         const current = prev[questionId] ?? {};
@@ -2441,19 +3363,19 @@ export default function VsmeSectionClient() {
         na: true,
         omitted_sensitive: false,
       });
-      const { error } = await supabase
-        .from('disclosure_answer')
-        .upsert(
-          {
-            report_id: reportId,
-            question_id: questionId,
-            value_jsonb: {
-              ...currentJson,
-              na: true,
-            },
+      let error: any = null;
+      try {
+        await persistFlatDisclosureAnswer({
+          report_id: reportId,
+          question_id: questionId,
+          value_jsonb: {
+            ...currentJson,
+            na: true,
           },
-          { onConflict: 'report_id,question_id' },
-        );
+        });
+      } catch (nextError) {
+        error = nextError;
+      }
     if (error) console.error('toggle NA on failed', error);
     else {
       setCta((prev) => applyOptimisticCtaSectionTransition(prev, currentQuestion, previousState, nextState));
@@ -2486,6 +3408,7 @@ export default function VsmeSectionClient() {
       .select('value_jsonb')
       .eq('report_id', reportId)
       .eq('question_id', questionId)
+      .is('repeatable_instance_id', null)
       .maybeSingle();
 
     if (readErr) {
@@ -2506,7 +3429,8 @@ export default function VsmeSectionClient() {
       .from('disclosure_answer')
       .update({ value_jsonb: nextValueJsonb })
       .eq('report_id', reportId)
-      .eq('question_id', questionId);
+      .eq('question_id', questionId)
+      .is('repeatable_instance_id', null);
 
     if (error) console.error('toggle NA off failed', error);
     else {
@@ -2562,6 +3486,7 @@ export default function VsmeSectionClient() {
       .from('disclosure_answer')
       .select('question_id')
       .eq('report_id', reportId)
+      .is('repeatable_instance_id', null)
       .contains('value_jsonb', { omitted_sensitive: true });
 
     if (omittedAnswersErr) throw omittedAnswersErr;
@@ -2596,6 +3521,7 @@ export default function VsmeSectionClient() {
       .select('value_jsonb')
       .eq('report_id', reportId)
       .eq('question_id', summaryQuestionId)
+      .is('repeatable_instance_id', null)
       .maybeSingle();
 
     if (existingSummaryErr) throw existingSummaryErr;
@@ -2611,44 +3537,39 @@ export default function VsmeSectionClient() {
           .from('disclosure_answer')
           .delete()
           .eq('report_id', reportId)
-          .eq('question_id', summaryQuestionId);
+          .eq('question_id', summaryQuestionId)
+          .is('repeatable_instance_id', null);
 
         if (deleteErr) throw deleteErr;
       } else {
-        const { error: clearErr } = await supabase
-          .from('disclosure_answer')
-          .upsert(
-            {
-              report_id: reportId,
-              question_id: summaryQuestionId,
-              value_text: null,
-              value_numeric: null,
-              value_date: null,
-              value_boolean: null,
-              value_jsonb: nextValueJsonb,
-            },
-            { onConflict: 'report_id,question_id' },
-          );
-
-        if (clearErr) throw clearErr;
-      }
-    } else {
-      const { error: upsertErr } = await supabase
-        .from('disclosure_answer')
-        .upsert(
-          {
+        try {
+          await persistFlatDisclosureAnswer({
             report_id: reportId,
             question_id: summaryQuestionId,
-            value_text: serialized,
+            value_text: null,
             value_numeric: null,
             value_date: null,
             value_boolean: null,
-            value_jsonb: Object.keys(nextValueJsonb).length > 0 ? nextValueJsonb : {},
-          },
-          { onConflict: 'report_id,question_id' },
-        );
-
-      if (upsertErr) throw upsertErr;
+            value_jsonb: nextValueJsonb,
+          });
+        } catch (clearErr) {
+          throw clearErr;
+        }
+      }
+    } else {
+      try {
+        await persistFlatDisclosureAnswer({
+          report_id: reportId,
+          question_id: summaryQuestionId,
+          value_text: serialized,
+          value_numeric: null,
+          value_date: null,
+          value_boolean: null,
+          value_jsonb: Object.keys(nextValueJsonb).length > 0 ? nextValueJsonb : {},
+        });
+      } catch (upsertErr) {
+        throw upsertErr;
+      }
     }
 
     setAnswersById((prev) => ({
@@ -2677,7 +3598,7 @@ export default function VsmeSectionClient() {
         };
       }),
     );
-  }, [reportId]);
+  }, [persistFlatDisclosureAnswer, reportId]);
 
   const toggleSensitive = async (
     questionId: string,
@@ -2698,6 +3619,7 @@ export default function VsmeSectionClient() {
         .select('value_jsonb')
         .eq('report_id', reportId)
         .eq('question_id', questionId)
+        .is('repeatable_instance_id', null)
         .maybeSingle();
 
       if (readErr) throw readErr;
@@ -2725,18 +3647,15 @@ export default function VsmeSectionClient() {
         ...(nextSensitive && clearNaOnMark ? { na: false } : {}),
       });
 
-      const { error: upsertErr } = await supabase
-        .from('disclosure_answer')
-        .upsert(
-          {
-            report_id: reportId,
-            question_id: questionId,
-            value_jsonb: Object.keys(nextValueJsonb).length > 0 ? nextValueJsonb : {},
-          },
-          { onConflict: 'report_id,question_id' },
-        );
-
-      if (upsertErr) throw upsertErr;
+      try {
+        await persistFlatDisclosureAnswer({
+          report_id: reportId,
+          question_id: questionId,
+          value_jsonb: Object.keys(nextValueJsonb).length > 0 ? nextValueJsonb : {},
+        });
+      } catch (upsertErr) {
+        throw upsertErr;
+      }
 
       setCta((prev) => applyOptimisticCtaSectionTransition(prev, currentQuestion, previousState, nextState));
 
@@ -2837,6 +3756,10 @@ export default function VsmeSectionClient() {
       customHeader?: any;
       compactShellClassName?: string;
       noLeftAccent?: boolean;
+      hideProgressCounter?: boolean;
+      inlineRow?: boolean;
+      inlineLabel?: string;
+      inlineStateKey?: string;
     },
   ) => {
     const isCompact = mode === 'compact';
@@ -2846,6 +3769,10 @@ export default function VsmeSectionClient() {
     const customHeader = options?.customHeader ?? null;
     const compactShellClassName = options?.compactShellClassName ?? null;
     const noLeftAccent = options?.noLeftAccent === true;
+    const hideProgressCounter = options?.hideProgressCounter === true;
+    const inlineRow = options?.inlineRow === true;
+    const inlineStateKey = String(options?.inlineStateKey ?? '').trim();
+    const isInlineUiOnly = inlineRow && inlineStateKey.length > 0;
     const isB1CompanySizeCard = normalizedSectionCode === 'B1' && noLeftAccent && !isCompact;
     const inputBlockSpacingClass = 'mt-1.5';
     const questionTextClass = isCompact ? 'text-sm font-semibold' : (isB1CompanySizeCard ? 'text-sm font-medium' : 'text-base font-semibold');
@@ -2858,7 +3785,9 @@ export default function VsmeSectionClient() {
     const questionId = String(q.question_id ?? '');
     const questionCode = String(q.code ?? '').trim().toUpperCase();
     const t = String(q.answer_type ?? '').toLowerCase();
-    const a = answersById[questionId] ?? {};
+    const baseAnswer = answersById[questionId] ?? {};
+    const inlineAnswer = isInlineUiOnly ? (subsidiaryUiAnswersByKey[inlineStateKey] ?? {}) : null;
+    const a = (inlineAnswer ?? baseAnswer) as LocalAnswer;
     const isAutoGeneratedSensitiveSummary =
       normalizeDatapointId(q?.vsme_datapoint_id) === OMITTED_SENSITIVE_SUMMARY_DATAPOINT_ID;
     const isLockedPreviousReportReuseQuestion =
@@ -2913,20 +3842,39 @@ export default function VsmeSectionClient() {
       }
     }
 
-    const optionsMenuIsOpen = openQuestionOptionsId === questionId;
-    const showSensitiveConfirm = pendingSensitiveConfirmById[questionId] === true;
+    const inlineLabel = String(options?.inlineLabel ?? renderedQuestionText ?? '').trim() || renderedQuestionText;
+
+    const optionsMenuIsOpen = isInlineUiOnly
+      ? openSubsidiaryFieldOptionsKey === inlineStateKey
+      : openQuestionOptionsId === questionId;
+    const showSensitiveConfirm = isInlineUiOnly ? false : pendingSensitiveConfirmById[questionId] === true;
     const canOpenQuestionOptions = !isAutoGeneratedSensitiveSummary;
+    const naLabelClass = 'text-xs font-normal text-gray-500';
     const answerStateToggle = (
       <label className={[
         'relative z-0 inline-flex items-center gap-2 shrink-0 whitespace-nowrap select-none',
         isReadOnly ? 'cursor-not-allowed opacity-70' : 'cursor-pointer',
       ].join(' ')}>
-        <span className="text-xs font-normal text-gray-500">Not applicable</span>
+        <span className={naLabelClass}>Not applicable</span>
         <div className="relative">
           <input
             type="checkbox"
             checked={isNa}
-            onChange={(e) => void toggleNA(questionId, e.target.checked)}
+            onChange={(e) => {
+              const nextChecked = e.target.checked;
+              if (isInlineUiOnly) {
+                setSubsidiaryUiAnswersByKey((prev) => ({
+                  ...prev,
+                  [inlineStateKey]: {
+                    ...(prev[inlineStateKey] ?? {}),
+                    na: nextChecked,
+                    ...(nextChecked ? { omitted_sensitive: false } : {}),
+                  },
+                }));
+                return;
+              }
+              void toggleNA(questionId, nextChecked);
+            }}
             className="sr-only peer"
             disabled={isReadOnly}
           />
@@ -2961,6 +3909,10 @@ export default function VsmeSectionClient() {
         <button
           type="button"
           onClick={() => {
+            if (isInlineUiOnly) {
+              setOpenSubsidiaryFieldOptionsKey((current) => (current === inlineStateKey ? null : inlineStateKey));
+              return;
+            }
             setOpenQuestionOptionsId((current) => {
               const nextOpen = current === questionId ? null : questionId;
               if (nextOpen !== questionId) {
@@ -2984,6 +3936,19 @@ export default function VsmeSectionClient() {
             <button
               type="button"
               onClick={() => {
+                if (isInlineUiOnly) {
+                  const nextSensitive = !isSensitive;
+                  setSubsidiaryUiAnswersByKey((prev) => ({
+                    ...prev,
+                    [inlineStateKey]: {
+                      ...(prev[inlineStateKey] ?? {}),
+                      omitted_sensitive: nextSensitive,
+                      ...(nextSensitive ? { na: false } : {}),
+                    },
+                  }));
+                  setOpenSubsidiaryFieldOptionsKey(null);
+                  return;
+                }
                 if (!isSensitive && isNa) {
                   setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
                   return;
@@ -2998,6 +3963,171 @@ export default function VsmeSectionClient() {
         ) : null}
       </div>
     ) : null;
+
+    if (inlineRow) {
+      const updateInlineAnswer = (patch: Partial<LocalAnswer>) => {
+        if (isInlineUiOnly) {
+          setSubsidiaryUiAnswersByKey((prev) => ({
+            ...prev,
+            [inlineStateKey]: {
+              ...(prev[inlineStateKey] ?? {}),
+              ...patch,
+            },
+          }));
+          return;
+        }
+        setAnswersById((prev) => ({
+          ...prev,
+          [questionId]: {
+            ...(prev[questionId] ?? {}),
+            ...patch,
+          },
+        }));
+      };
+
+      const persistInline = (value: any) => {
+        if (isInlineUiOnly) return;
+        void saveAnswer(questionId, q.answer_type, value);
+      };
+
+      return (
+        <li key={questionId} className="relative isolate">
+          {sensitiveConfirmOverlay}
+          <div className="relative grid grid-cols-[minmax(120px,180px)_minmax(0,1fr)_auto_28px] items-center gap-x-3 py-1.5">
+            <div className="text-xs font-medium text-gray-700 pl-1 leading-snug">{inlineLabel}</div>
+
+            <div className="min-w-0 flex-1">
+              {isNa ? (
+                <div className="text-xs text-gray-700 font-medium">Marked as Not applicable (answer preserved)</div>
+              ) : !isSensitive ? (
+                <>
+                  {(t === 'text' || t === 'string') && !isEnumText && (
+                    <input
+                      type="text"
+                      value={a.value_text ?? ''}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        updateInlineAnswer({ value_text: v });
+                        if (String(q.vsme_datapoint_id ?? '') === 'template_currency') {
+                          setReportCurrency(normalizeCurrency(v));
+                        }
+                      }}
+                      onBlur={(e) => persistInline(e.target.value)}
+                      className={textInputClass}
+                      autoComplete="off"
+                      placeholder={getPlaceholder(q, a)}
+                      disabled={isReadOnly}
+                    />
+                  )}
+
+                  {t === 'boolean' && (
+                    <select
+                      value={effectiveBooleanValue === true ? 'true' : effectiveBooleanValue === false ? 'false' : ''}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        updateInlineAnswer({ value_boolean: v === 'true' ? true : v === 'false' ? false : null });
+                        persistInline(v);
+                      }}
+                      className={selectInputClass}
+                      disabled={isReadOnly}
+                    >
+                      <option value="">— Select —</option>
+                      <option value="true">Yes</option>
+                      <option value="false">No</option>
+                    </select>
+                  )}
+
+                  {(t === 'number' || t === 'integer' || t === 'numeric') && (
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        value={a.value_numeric ?? ''}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          if (
+                            normalizedSectionCode === 'B3' &&
+                            String(q?.code ?? '').trim().toUpperCase() === 'TOTALENERGYCONSUMPTION'
+                          ) {
+                            setB3TotalEnergyUserInteracted(true);
+                          }
+                          updateInlineAnswer({ value_numeric: v });
+                        }}
+                        onBlur={(e) => persistInline(e.target.value)}
+                        className={numberInputClass}
+                        placeholder={getPlaceholder(q, a)}
+                        disabled={isReadOnly}
+                      />
+                      {displayUnit ? <span className="text-xs text-gray-500 shrink-0">{displayUnit}</span> : null}
+                    </div>
+                  )}
+
+                  {t === 'date' && (
+                    <input
+                      type="date"
+                      value={a.value_date ?? ''}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        updateInlineAnswer({ value_date: v });
+                      }}
+                      onBlur={(e) => persistInline(e.target.value)}
+                      className={dateInputClass}
+                      disabled={isReadOnly}
+                    />
+                  )}
+
+                  {(t === 'select' || t === 'enum' || t === 'multi_select' || isEnumText) && (
+                    !Array.isArray(allowed) || allowed.length === 0 ? (
+                      <input
+                        type="text"
+                        value={a.value_text ?? ''}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          updateInlineAnswer({ value_text: v });
+                          if (String(q.vsme_datapoint_id ?? '') === 'template_currency') {
+                            setReportCurrency(normalizeCurrency(v));
+                          }
+                          persistInline(v);
+                        }}
+                        className={isB1CompanySizeCard ? 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded' : 'w-full px-3 py-2 border border-gray-300 rounded'}
+                        autoComplete="off"
+                        placeholder="Type…"
+                        disabled={isReadOnly}
+                      />
+                    ) : (
+                      <select
+                        value={a.value_text ?? ''}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          updateInlineAnswer({ value_text: v });
+                          if (String(q.vsme_datapoint_id ?? '') === 'template_currency') {
+                            setReportCurrency(normalizeCurrency(v));
+                          }
+                          persistInline(v);
+                        }}
+                        className={isB1CompanySizeCard ? 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded bg-white' : 'w-full px-3 py-2 border border-gray-300 rounded bg-white'}
+                        disabled={isReadOnly}
+                      >
+                        <option value="">— Select —</option>
+                        {allowed.map((v) => (
+                          <option key={v} value={v}>
+                            {v}
+                          </option>
+                        ))}
+                      </select>
+                    )
+                  )}
+                </>
+              ) : (
+                <div className="text-xs font-medium text-amber-700">Omitted due to sensitive/confidential information</div>
+              )}
+            </div>
+
+            {!isSensitive ? <div className="shrink-0 justify-self-end">{answerStateToggle}</div> : null}
+            {questionOptionsMenu ? <div className="shrink-0 justify-self-end">{questionOptionsMenu}</div> : null}
+          </div>
+        </li>
+      );
+    }
 
     return (
       <li
@@ -3019,7 +4149,7 @@ export default function VsmeSectionClient() {
             isCompact ? (
               <div className="flex items-center justify-between gap-4">
                 <div className="flex items-baseline flex-1 min-w-0">
-                  <span className={numberTextClass}>{idx + 1}/{total}</span>
+                  {!hideProgressCounter ? <span className={numberTextClass}>{idx + 1}/{total}</span> : null}
                   {!hideQuestionTitle && (
                     <span className={[questionTextClass, isNa ? 'text-slate-600' : 'text-gray-800'].join(' ')}>
                       {renderedQuestionText}
@@ -3034,7 +4164,7 @@ export default function VsmeSectionClient() {
             ) : (
               <div className={isB1CompanySizeCard ? 'grid grid-cols-[50px_minmax(0,1fr)_36px] gap-x-2 items-start' : 'grid grid-cols-[56px_minmax(0,1fr)_36px] gap-x-3 items-start'}>
                 <div className="col-start-1 row-start-1 pt-0.5">
-                  <span className={numberTextClass}>{idx + 1}/{total}</span>
+                  {!hideProgressCounter ? <span className={numberTextClass}>{idx + 1}/{total}</span> : null}
                 </div>
                 <div className="col-start-2 row-start-1 min-w-0">
                   {!hideQuestionTitle && (
@@ -3655,9 +4785,295 @@ export default function VsmeSectionClient() {
                   const renderGroup = (group: any, startIndex: number, total: number) => {
                     const isPairGroup = group.kind === 'pair';
                     const shouldRenderPairLayout = isPairGroup && group.visibleQuestions.length >= 2;
+                    const groupCodeRaw = String(group?.code ?? '').trim().toLowerCase();
                     const groupCode = String(group?.code ?? '').trim().toUpperCase();
                     const groupTitle = String(group?.title ?? '').trim().toUpperCase();
                     const isCompanySizeGroup = normalizedSectionCode === 'B1' && (groupCode === 'COMPANY_SIZE' || groupTitle === 'COMPANY SIZE');
+                    const isRepeatableSubsidiariesGroupForRender = normalizedSectionCode === 'B1' && groupCodeRaw === 'subsidiaries';
+                    const isRepeatableSitesGroupForRender = normalizedSectionCode === 'B1' && !!sitesGroupCode && groupCode === sitesGroupCode;
+
+                    if (isRepeatableSubsidiariesGroupForRender) {
+                      return (
+                        <div key={group.key} className={[
+                          normalizedSectionCode === 'B1' ? 'space-y-1.5 rounded-lg border bg-white px-3 py-2' : 'space-y-3 rounded-xl border bg-white p-4 shadow-sm',
+                          normalizedSectionCode === 'B1' ? 'border-gray-300 border-l-[3px] border-l-blue-400' : 'border-gray-300',
+                          isCompanySizeGroup ? 'mx-auto max-w-[640px]' : '',
+                        ].join(' ')}>
+                          <div className="flex items-center justify-between gap-2 px-1 pb-2 text-base font-semibold text-gray-900 border-b border-gray-100">
+                            <div>{group.title}</div>
+                            <button
+                              type="button"
+                              className="rounded border border-gray-300 px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                            >
+                              Add subsidiary
+                            </button>
+                          </div>
+
+                          <div className="px-1 text-xs leading-relaxed text-gray-500">
+                            If you report only for your own company, mark the subsidiaries fields as Not applicable. If your report includes subsidiaries, add them below and provide their details.
+                          </div>
+
+                          <div className="rounded border border-gray-200 bg-gray-50/60 px-2 py-2">
+                            <div className="text-sm font-semibold text-gray-800">Subsidiary 1</div>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    if (isRepeatableSitesGroupForRender) {
+                      return (
+                        <div key={group.key} className="space-y-2 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
+                          <div className="flex items-center justify-between gap-2 border-b border-gray-100 px-1 pb-2">
+                            <div className="text-base font-semibold text-gray-900">{group.title}</div>
+                            <button
+                              type="button"
+                              onClick={() => { void addSiteInstance(); }}
+                              className="rounded border border-gray-300 px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                            >
+                              Add site
+                            </button>
+                          </div>
+
+                          <div className="px-1 text-xs leading-relaxed text-gray-500">
+                            Add all your sites, such as your registered office, warehouses, or other locations where your company operates. If you have more than one site, use the “Add site” button.
+                          </div>
+
+                          {siteInstancesError ? (
+                            <div className="rounded border border-red-200 bg-red-50 px-2 py-1 text-xs text-red-700">{siteInstancesError}</div>
+                          ) : null}
+
+                          {loadingSiteInstances ? (
+                            <div className="px-1 py-1 text-xs text-gray-500">Loading sites...</div>
+                          ) : siteInstances.length === 0 ? (
+                            <div className="px-1 py-1 text-xs text-gray-500">No sites added yet.</div>
+                          ) : (
+                            <div className="space-y-3">
+                              {siteInstances.map((instance, instanceIndex) => {
+                                const instanceLabel = `Site ${instanceIndex + 1}`;
+                                const instanceAnswers = siteAnswersByInstance[instance.id] ?? {};
+                                const prefillableQuestionIdsForNote = siteQuestions
+                                  .filter((question: any) => SITES_PREFILLABLE_DATAPOINT_IDS.has(normalizeDatapointId(question?.vsme_datapoint_id)))
+                                  .map((question: any) => String(question?.question_id ?? '').trim())
+                                  .filter(Boolean);
+                                const presentPrefillableAnswers = prefillableQuestionIdsForNote
+                                  .map((questionId) => instanceAnswers[questionId])
+                                  .filter((answer): answer is LocalAnswer => answer !== undefined);
+                                const hasCompanyProfilePrefill =
+                                  presentPrefillableAnswers.length > 0 &&
+                                  presentPrefillableAnswers.every((answer) => answer?.source === 'company_profile');
+
+                                return (
+                                  <div key={`${instance.id}-${instanceIndex}`} className="space-y-2 rounded border border-gray-200 bg-gray-50 px-2 py-2">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <div className="text-xs font-semibold text-gray-900">{instanceLabel}</div>
+                                      {siteInstances.length > 1 ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => { void removeSiteInstance(instance.id); }}
+                                          className="rounded border border-red-200 px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50"
+                                        >
+                                          Remove site
+                                        </button>
+                                      ) : null}
+                                    </div>
+
+                                    <div className="divide-y divide-gray-100">
+                                      {siteQuestions.map((q: any, idx: number) => {
+                                        const questionId = String((q as any)?.question_id ?? '').trim();
+                                        if (!questionId) return null;
+
+                                        const t = String(q?.answer_type ?? '').toLowerCase();
+                                        const perInstanceAnswer = siteAnswersByInstance[instance.id] ?? {};
+                                        const a = perInstanceAnswer[questionId] ?? {};
+                                        const savingKey = `site:${instance.id}:${questionId}`;
+                                        const isSaving = savingById[savingKey] === true;
+                                        const saveError = errorById[savingKey];
+                                        const isSensitive = a.omitted_sensitive === true;
+                                        const fieldOptionsKey = `${instance.id}:${questionId}`;
+                                        const isCountry = normalizeDatapointId(q?.vsme_datapoint_id) === 'COUNTRYOFSITE';
+                                        const fieldLabel = String(q.question_text ?? q.title ?? '').trim();
+                                        const inputCls = 'h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400 outline-none focus:border-blue-400';
+                                        const selectCls = 'h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded bg-white outline-none focus:border-blue-400';
+
+                                        return (
+                                          <div key={`${instance.id}-${questionId}-${idx}`} className="relative grid grid-cols-[minmax(120px,180px)_minmax(0,1fr)_28px] items-center gap-x-3 py-1.5">
+                                            <div className="text-xs font-medium text-gray-700 pl-1 leading-snug">{fieldLabel}</div>
+
+                                            <div className="min-w-0">
+                                              {isSensitive ? (
+                                                <div className="text-xs font-medium text-amber-700">Omitted due to sensitive/confidential information</div>
+                                              ) : (
+                                                <>
+                                                  {(t === 'text' || t === 'string') && (
+                                                    <input
+                                                      type="text"
+                                                      value={a.value_text ?? ''}
+                                                      onChange={(e) => {
+                                                        const v = e.target.value;
+                                                        setSiteAnswersByInstance((prev) => ({
+                                                          ...prev,
+                                                          [instance.id]: {
+                                                            ...(prev[instance.id] ?? {}),
+                                                            [questionId]: {
+                                                              ...(prev[instance.id]?.[questionId] ?? {}),
+                                                              value_text: v,
+                                                            },
+                                                          },
+                                                        }));
+                                                      }}
+                                                      onBlur={(e) => { void saveSiteAnswer(instance.id, q, e.target.value); }}
+                                                      className={inputCls}
+                                                      placeholder={getPlaceholder(q, a)}
+                                                    />
+                                                  )}
+
+                                                  {(t === 'number' || t === 'numeric' || t === 'integer') && (
+                                                    <input
+                                                      type="number"
+                                                      value={a.value_numeric ?? ''}
+                                                      onChange={(e) => {
+                                                        const v = e.target.value;
+                                                        setSiteAnswersByInstance((prev) => ({
+                                                          ...prev,
+                                                          [instance.id]: {
+                                                            ...(prev[instance.id] ?? {}),
+                                                            [questionId]: {
+                                                              ...(prev[instance.id]?.[questionId] ?? {}),
+                                                              value_numeric: v,
+                                                            },
+                                                          },
+                                                        }));
+                                                      }}
+                                                      onBlur={(e) => { void saveSiteAnswer(instance.id, q, e.target.value); }}
+                                                      className={inputCls}
+                                                      placeholder={getPlaceholder(q, a)}
+                                                    />
+                                                  )}
+
+                                                  {t === 'date' && (
+                                                    <input
+                                                      type="date"
+                                                      value={a.value_date ?? ''}
+                                                      onChange={(e) => {
+                                                        const v = e.target.value;
+                                                        setSiteAnswersByInstance((prev) => ({
+                                                          ...prev,
+                                                          [instance.id]: {
+                                                            ...(prev[instance.id] ?? {}),
+                                                            [questionId]: {
+                                                              ...(prev[instance.id]?.[questionId] ?? {}),
+                                                              value_date: v,
+                                                            },
+                                                          },
+                                                        }));
+                                                      }}
+                                                      onBlur={(e) => { void saveSiteAnswer(instance.id, q, e.target.value); }}
+                                                      className={inputCls.replace('placeholder:text-xs placeholder:italic placeholder:text-gray-400 ', '')}
+                                                    />
+                                                  )}
+
+                                                  {t === 'boolean' && (
+                                                    <select
+                                                      value={a.value_boolean === true ? 'true' : a.value_boolean === false ? 'false' : ''}
+                                                      onChange={(e) => {
+                                                        const v = e.target.value;
+                                                        const boolValue = v === 'true' ? true : v === 'false' ? false : null;
+                                                        setSiteAnswersByInstance((prev) => ({
+                                                          ...prev,
+                                                          [instance.id]: {
+                                                            ...(prev[instance.id] ?? {}),
+                                                            [questionId]: {
+                                                              ...(prev[instance.id]?.[questionId] ?? {}),
+                                                              value_boolean: boolValue,
+                                                            },
+                                                          },
+                                                        }));
+                                                        void saveSiteAnswer(instance.id, q, boolValue === null ? undefined : boolValue);
+                                                      }}
+                                                      className={selectCls}
+                                                    >
+                                                      <option value="">— Select —</option>
+                                                      <option value="true">Yes</option>
+                                                      <option value="false">No</option>
+                                                    </select>
+                                                  )}
+
+                                                  {(t === 'select' || t === 'enum') && (
+                                                    <select
+                                                      value={a.value_text ?? ''}
+                                                      onChange={(e) => {
+                                                        const v = e.target.value;
+                                                        setSiteAnswersByInstance((prev) => ({
+                                                          ...prev,
+                                                          [instance.id]: {
+                                                            ...(prev[instance.id] ?? {}),
+                                                            [questionId]: {
+                                                              ...(prev[instance.id]?.[questionId] ?? {}),
+                                                              value_text: v,
+                                                            },
+                                                          },
+                                                        }));
+                                                      }}
+                                                      onBlur={(e) => { void saveSiteAnswer(instance.id, q, e.target.value); }}
+                                                      className={selectCls}
+                                                    >
+                                                      <option value="">{isCountry ? 'Select country' : '— Select —'}</option>
+                                                      {(q.config_jsonb?.allowed_values ?? []).map((v: string) => (
+                                                        <option key={v} value={v}>{v}</option>
+                                                      ))}
+                                                    </select>
+                                                  )}
+                                                </>
+                                              )}
+                                              {(isSaving || saveError) ? (
+                                                <div className="mt-0.5 text-xs">
+                                                  {isSaving ? <span className="text-gray-500">Saving…</span> : null}
+                                                  {!isSaving && saveError ? <span className="text-red-600">{saveError}</span> : null}
+                                                </div>
+                                              ) : null}
+                                            </div>
+
+                                            <div className="relative flex items-center justify-end shrink-0" data-question-options-root>
+                                              <button
+                                                type="button"
+                                                onClick={() => setOpenSiteFieldOptionsKey((prev) => prev === fieldOptionsKey ? null : fieldOptionsKey)}
+                                                className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
+                                                aria-label="Field options"
+                                              >
+                                                <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
+                                                  <span className="h-1 w-1 rounded-full bg-current" />
+                                                  <span className="h-1 w-1 rounded-full bg-current" />
+                                                  <span className="h-1 w-1 rounded-full bg-current" />
+                                                </span>
+                                              </button>
+                                              {openSiteFieldOptionsKey === fieldOptionsKey ? (
+                                                <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => { void toggleSiteOmitted(instance.id, questionId, !isSensitive); }}
+                                                    className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
+                                                  >
+                                                    {isSensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
+                                                  </button>
+                                                </div>
+                                              ) : null}
+                                            </div>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+
+                                    {hasCompanyProfilePrefill ? (
+                                      <div className="px-1 pt-1 text-[11px] text-gray-400">Prefilled from company info.</div>
+                                    ) : null}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    }
 
                     return (
                       <div key={group.key} className={[
@@ -4855,10 +6271,99 @@ export default function VsmeSectionClient() {
                       return renderGroup(group, startIndex, total);
                     });
 
+                    const subsidiariesStandaloneDatapoints = new Set([
+                      'NAMEOFTHESUBSIDIARY',
+                      'REGISTEREDADDRESSOFTHESUBSIDIARY',
+                    ]);
+                    const subsidiariesStandalone = standaloneWithoutCompanyInfo.filter((q: any) => {
+                      const dp = normalizeDatapointId(q?.vsme_datapoint_id);
+                      return subsidiariesStandaloneDatapoints.has(dp);
+                    });
+                    const subsidiaryNameQuestion = subsidiariesStandalone.find(
+                      (q: any) => normalizeDatapointId(q?.vsme_datapoint_id) === 'NAMEOFTHESUBSIDIARY',
+                    );
+                    const subsidiaryAddressQuestion = subsidiariesStandalone.find(
+                      (q: any) => normalizeDatapointId(q?.vsme_datapoint_id) === 'REGISTEREDADDRESSOFTHESUBSIDIARY',
+                    );
+                    const visibleSubsidiaryRows = Math.max(1, subsidiaryRowCount);
+                    const otherStandalone = standaloneWithoutCompanyInfo.filter((q: any) => {
+                      const dp = normalizeDatapointId(q?.vsme_datapoint_id);
+                      return !subsidiariesStandaloneDatapoints.has(dp);
+                    });
+
+                    const renderedSubsidiariesBlock = subsidiariesStandalone.length > 0 ? (
+                      <div className={[
+                        normalizedSectionCode === 'B1' ? 'space-y-1.5 rounded-lg border bg-white px-3 py-2' : 'space-y-3 rounded-xl border bg-white p-4 shadow-sm',
+                        normalizedSectionCode === 'B1' ? 'border-gray-300 border-l-[3px] border-l-blue-400' : 'border-gray-300',
+                      ].join(' ')}>
+                        <div className="flex items-center justify-between gap-2 px-1 pb-2 text-base font-semibold text-gray-900 border-b border-gray-100">
+                          <div>Subsidiaries</div>
+                          <button
+                            type="button"
+                            onClick={() => setSubsidiaryRowCount((prev) => prev + 1)}
+                            className="rounded border border-gray-300 px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                          >
+                            Add subsidiary
+                          </button>
+                        </div>
+
+                        <div className="px-1 text-xs leading-relaxed text-gray-500">
+                          If you report only for your own company, mark the subsidiaries fields as Not applicable. If your report includes subsidiaries, add them below and provide their details.
+                        </div>
+
+                        <div className="space-y-3">
+                          {Array.from({ length: visibleSubsidiaryRows }).map((_, rowIndex) => {
+                            const subsidiaryNumber = rowIndex + 1;
+                            const isPersistedFirstRow = rowIndex === 0;
+                            const nameInlineStateKey = isPersistedFirstRow ? undefined : `subsidiary:${subsidiaryNumber}:name`;
+                            const addressInlineStateKey = isPersistedFirstRow ? undefined : `subsidiary:${subsidiaryNumber}:address`;
+
+                            return (
+                              <div key={`subsidiary-row-${subsidiaryNumber}`} className="rounded border border-gray-200 bg-gray-50/60 px-2 py-2">
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="text-xs font-semibold text-gray-900">Subsidiary {subsidiaryNumber}</div>
+                                  {visibleSubsidiaryRows > 1 ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => setSubsidiaryRowCount((prev) => Math.max(1, prev - 1))}
+                                      className="rounded border border-red-200 px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50"
+                                    >
+                                      Remove subsidiary
+                                    </button>
+                                  ) : null}
+                                </div>
+                                <ul className="divide-y divide-gray-100">
+                                  {subsidiaryNameQuestion
+                                    ? renderQuestionCard(subsidiaryNameQuestion, 0, 2, 'full', {
+                                        hideGuidanceText: true,
+                                        noLeftAccent: true,
+                                        inlineRow: true,
+                                        inlineLabel: 'Subsidiary name',
+                                        inlineStateKey: nameInlineStateKey,
+                                      })
+                                    : null}
+
+                                  {subsidiaryAddressQuestion
+                                    ? renderQuestionCard(subsidiaryAddressQuestion, 1, 2, 'full', {
+                                        hideGuidanceText: true,
+                                        noLeftAccent: true,
+                                        inlineRow: true,
+                                        inlineLabel: 'Registered address',
+                                        inlineStateKey: addressInlineStateKey,
+                                      })
+                                    : null}
+                                </ul>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : null;
+
                     const standaloneStartIndex = runningIndex;
-                    const renderedStandalone = standaloneWithoutCompanyInfo.length > 0 ? (
+                    const renderedStandalone = otherStandalone.length > 0 ? (
                       <ul className="space-y-2">
-                        {standaloneWithoutCompanyInfo.map((q: any, idx: number) =>
+                        {otherStandalone.map((q: any, idx: number) =>
                           renderQuestionCard(q, standaloneStartIndex + idx, total, 'full', { noLeftAccent: true }),
                         )}
                       </ul>
@@ -4868,6 +6373,7 @@ export default function VsmeSectionClient() {
                       <>
                         {companyInfoBlock}
                         {renderedGroups}
+                        {renderedSubsidiariesBlock}
                         {renderedStandalone}
                       </>
                     );
