@@ -103,6 +103,18 @@ Future versions may support deliberate report-specific unit overrides.
 
 This is not a normal MVP path.
 
+Additional clarification:
+
+Answer provenance metadata such as value_jsonb.source does not affect unit resolution.
+
+For example:
+
+source = company_profile
+source = user
+source = system
+
+must all resolve the same unit for the same datapoint unless an explicit disclosure_answer.unit override exists.
+
 5. Currency Model
 
 Currency is handled via datapoint:
@@ -189,6 +201,18 @@ Additional clarification:
 Questionnaire grouping, composite cards, conditional visibility, Omitted state, N/A state, or INACTIVE state do not change unit ownership.
 They affect rendering or answer-state interpretation, not canonical unit definition.
 
+Additional clarification:
+
+Repeatable entity flows do not change unit ownership.
+
+A datapoint inside a repeatable row still resolves its unit from the same RPC/datapoint contract as a non-repeatable datapoint.
+
+Examples:
+
+Site-related text fields may have no unit.
+Subsidiary name/address fields may have no unit.
+Numeric repeatable fields, if introduced later, must still use vsme_datapoint.unit.
+
 7. Unit Alignment with VSME Standard
 
 Units must match VSME recommended units.
@@ -227,6 +251,10 @@ example_answer
 user input
 composite card layout
 grouped questionnaire structure
+repeatable row structure
+value_jsonb.source
+prefill origin
+clear behavior
 
 Grouped/table-style rendering does not redefine unit authority.
 
@@ -269,6 +297,8 @@ derive units from template_currency
 guess units
 hardcode units
 treat grouped/multi-member cards as having their own independent unit logic
+treat repeatable rows as having their own independent unit logic
+treat prefill/source metadata as unit context
 
 RPC is authoritative.
 
@@ -281,6 +311,9 @@ It does not change canonical unit resolution.
 If a datapoint is display-only or derived by product logic, the readonly presentation must still use the RPC-resolved unit where a unit is applicable.
 
 If a datapoint is INACTIVE and not rendered, absence of visible unit in UI does not imply absence of canonical unit in the datapoint contract.
+
+If a field is cleared, unit resolution does not change.
+Clear affects answer value/state only, not unit.
 
 10. Composite / Multi-Member Pattern Clarification
 
@@ -333,6 +366,10 @@ but if a datapoint is exported, its unit must still follow the same canonical un
 
 Unit uncertainty must never be introduced by activation logic.
 
+Additional clarification:
+
+Empty repeatable rows should not be exported, but this does not change unit authority for any repeatable datapoint that is exported.
+
 12. Validation Queries
 
 Audit datapoints without unit:
@@ -373,6 +410,7 @@ Expected result:
 
 units are present where applicable
 unit values match canonical datapoint expectations unless an explicit override exists
+
 13. Guardrails
 
 Never:
@@ -383,8 +421,11 @@ allow inconsistent units per report by default
 change unit implicitly per answer
 infer unit from template_currency
 infer unit from composite/grouped layout
+infer unit from repeatable row layout
+infer unit from prefill/source metadata
 treat hidden or readonly input presentation as unit authority
 treat answer-state flags as unit overrides
+treat clear/delete behavior as unit behavior
 
 Always:
 
@@ -392,6 +433,7 @@ define unit in vsme_datapoint
 resolve unit via RPC
 treat vsme_datapoint.unit as canonical
 treat disclosure_answer.unit as optional override slot, not normal MVP behavior
+
 14. Summary
 
 Unit authority:
@@ -423,6 +465,9 @@ completion semantics
 N/A / Omitted answer-state semantics
 ACTIVE / INACTIVE runtime semantics
 grouped or composite UI presentation
+repeatable entity presentation
+prefill/source ownership semantics
+clear/delete behavior
 
 These layers may change what is shown,
 but they do not change where unit truth comes from.

@@ -2,7 +2,7 @@
 
 This file defines the storage contract for answers in disclosure_answer,
 including explicit N/A support, explicit Omitted (Sensitive) support, metadata handling, conditional behavior,
-and help-text separation.
+derived datapoint behavior, provenance handling, and help-text separation.
 
 UI must follow this contract.
 DB/RPC logic assumes this contract.
@@ -27,6 +27,27 @@ Do not add another uniqueness rule and do not attempt to “fix” this as part 
 
 Schema is considered stable.
 
+Additional clarification:
+
+For flat / non-repeatable answers, the logical answer identity is:
+
+(report_id, question_id)
+
+For repeatable entity answers, the logical answer identity is:
+
+(report_id, question_id, repeatable_instance_id)
+
+Repeatable answers are still stored in disclosure_answer.
+
+Repeatable storage does not create a second answer-state model.
+
+The same canonical answer-state rules apply to both:
+
+flat answers
+repeatable answers
+
+where supported by the product flow.
+
 ---
 
 # 2. Canonical Answer States
@@ -45,6 +66,12 @@ AND
 - value_jsonb.na is not true
 AND
 - value_jsonb.omitted_sensitive is not true
+
+Important clarification:
+
+- empty string does not count as a valid typed value
+- NULL does not count as a valid typed value
+- both empty string and NULL are treated as no value for answer-state evaluation
 
 Answered (with value)
 
@@ -104,6 +131,49 @@ NA and Omitted must never both be true at the same time.
 
 ---
 
+## ACTIVE vs INACTIVE (storage vs runtime)
+
+Answer-state semantics apply only to ACTIVE datapoints.
+
+INACTIVE is not an answer state.
+
+INACTIVE is not represented in disclosure_answer.
+
+INACTIVE means the datapoint is currently outside effective completion scope due to activation / applicability logic.
+
+A datapoint may have a stored disclosure_answer row while being INACTIVE.
+
+A datapoint may also have stored typed values, N/A metadata, or Omitted metadata while being INACTIVE.
+
+While INACTIVE:
+
+- stored typed values may remain preserved
+- stored value_jsonb.na may remain preserved
+- stored value_jsonb.omitted_sensitive may remain preserved
+- stored value_jsonb.source may remain preserved
+- the datapoint is excluded from completion scope
+- the datapoint must not count as Missing
+- the datapoint must not count as Answered
+- the datapoint must not count as N/A
+- the datapoint must not count as Omitted
+- the stored state has no effective completion meaning until the datapoint becomes ACTIVE again
+
+Important:
+
+Stored state is historical / preserved answer data.
+
+Effective runtime state is determined only after activation logic determines that the datapoint is ACTIVE.
+
+Activation is determined by runtime logic such as:
+
+RPC completion logic
+question interaction rules
+parent / child applicability logic
+
+Activation must not be inferred from the existence of a disclosure_answer row.
+
+---
+
 # 3. Typed Value Storage (authoritative)
 
 Valid typed value must be stored in the correct column according to question.answer_type.
@@ -130,8 +200,25 @@ Storage always follows answer_type.
 
 Important clarification:
 
+For answer-state evaluation, empty string must be treated as absence of value.
+
+This means:
+
+- empty string does not count as Answered
+- empty string is equivalent to NULL for progress purposes
+- select / enum fields stored in value_text follow the same rule
+- empty string is an allowed cleared-storage representation for selected datatypes, but not an answered value
+
+Important clarification:
+
 Typed values may remain physically stored while value_jsonb.omitted_sensitive = true.
 In that case, the stored value is preserved but is not authoritative for answer-state classification until Omitted is removed.
+
+Additional clarification:
+
+Typed values may also remain physically stored while a datapoint is INACTIVE.
+
+In that case, the stored value is preserved but has no effective completion meaning while the datapoint remains INACTIVE.
 
 ---
 
@@ -172,6 +259,22 @@ Important:
 When a question is set to N/A, typed value columns must not be treated as authoritative for progress.
 Current preferred behavior is to clear typed value columns when switching to N/A.
 
+Important clarification:
+
+Setting N/A must not remove or overwrite value_jsonb.source.
+
+Source is provenance metadata and must be preserved across N/A toggles.
+
+If typed values are preserved physically while na = true, they remain hidden from answer-state interpretation until N/A is removed.
+
+Additional clarification:
+
+Setting N/A does not change activation.
+
+N/A is an answer-state flag only.
+
+If a datapoint later becomes INACTIVE, the stored N/A flag may remain preserved, but it has no effective completion meaning while inactive.
+
 ---
 
 ## NA OFF
@@ -187,6 +290,12 @@ Rules:
 - Must preserve metadata keys other than na
 
 If no typed value remains after NA OFF, the answer becomes Missing.
+
+Important clarification:
+
+Removing N/A must not remove or overwrite value_jsonb.source.
+
+If a previously preserved typed value still exists after NA OFF, that typed value becomes authoritative again.
 
 ---
 
@@ -232,6 +341,20 @@ When a question is set to Omitted:
 - typed values are ignored for answer-state classification while omitted_sensitive = true
 - Omitted counts as completed for progress even if no typed value exists
 
+Important clarification:
+
+Setting Omitted must not remove or overwrite value_jsonb.source.
+
+Source is provenance metadata and must be preserved across Omitted toggles.
+
+Additional clarification:
+
+Setting Omitted does not change activation.
+
+Omitted is an answer-state flag only.
+
+If a datapoint later becomes INACTIVE, the stored Omitted flag may remain preserved, but it has no effective completion meaning while inactive.
+
 ---
 
 ## OMITTED OFF
@@ -249,6 +372,12 @@ Rules:
 If a typed value remains after OMITTED OFF, the answer becomes Answered.
 
 If no typed value remains after OMITTED OFF, the answer becomes Missing unless N/A is explicitly set.
+
+Important clarification:
+
+Removing Omitted must not remove or overwrite value_jsonb.source.
+
+If a previously preserved typed value still exists after OMITTED OFF, that typed value becomes authoritative again.
 
 ---
 
@@ -308,6 +437,36 @@ Omitted is not automatically propagated between parent and child.
 
 If a child is inactive, it must not be interpreted as Omitted while inactive.
 
+Important clarification:
+
+Stored answer data may remain in disclosure_answer even while a child is INACTIVE.
+
+Such stored data is preserved, but has no effective completion meaning while the datapoint is outside ACTIVE scope.
+
+Preferred forward contract:
+
+Parent changes should not create child answers.
+
+Parent changes should not delete child answers.
+
+Parent changes should not mutate child answer states.
+
+When a child becomes INACTIVE:
+
+- stored child values may remain preserved
+- stored N/A may remain preserved
+- stored Omitted may remain preserved
+- stored source metadata may remain preserved
+- completion ignores the stored child state while inactive
+
+When a child becomes ACTIVE again:
+
+- preserved child values become available again
+- preserved flags become effective again according to normal answer-state priority
+- no destructive restore operation should be necessary
+
+This preferred non-destructive model supersedes older destructive pilot behavior for new conditional logic.
+
 ---
 
 # 7. Save Rules (UI)
@@ -332,6 +491,61 @@ If switching from Omitted to typed answer:
 
 - typed value becomes authoritative
 - omitted_sensitive flag should be removed in the same save flow
+
+Recommended provenance behavior:
+
+If user edits or manually enters a value, UI should set:
+
+value_jsonb.source = 'user'
+
+This applies both to first manual entry and to editing of a previously prefilled value.
+
+Additional clarification:
+
+If source update is not explicitly supplied by the write flow, existing source metadata must be preserved.
+
+A normal typed-value write must not blindly overwrite unrelated metadata.
+
+---
+
+## System-generated writes
+
+Some answers may be written by deterministic system logic rather than direct user input.
+
+Examples:
+
+- derived datapoints
+- omitted summary datapoints
+- system-maintained helper values explicitly defined by product logic
+
+System-generated writes may set:
+
+value_jsonb.source = 'system'
+
+Rules:
+
+- Must follow the same typed value storage contract
+- Must write to the correct typed column
+- Must merge value_jsonb rather than overwrite it
+- Must preserve unrelated metadata keys
+- Must not overwrite explicit user answer-state flags unless the specific product contract explicitly allows it
+- Must not overwrite value_jsonb.na on a user-controlled target
+- Must not overwrite value_jsonb.omitted_sensitive on a user-controlled target
+- Must not erase source unless explicitly intended
+
+Important clarification:
+
+source = 'system' is provenance metadata only.
+
+It does not create a separate answer state.
+
+It does not change completion semantics.
+
+It does not override answer-state priority.
+
+Answer-state priority remains:
+
+Omitted > N/A > Answered > Missing
 
 ---
 
@@ -360,6 +574,35 @@ Deleting rows is allowed for clearing values,
 but must not be used as part of N/A toggle logic.
 
 Deleting rows is also not the preferred behavior for Omitted toggle logic, because Omitted may preserve hidden typed values.
+
+Updated clarification for prefillable fields:
+
+For fields that participate in company-profile prefill logic, clear must not be implemented as row deletion.
+
+Instead, clear behavior is datatype-specific:
+
+- text / string / select / enum → empty string
+- numeric / number → NULL
+- integer → NULL
+- date → NULL
+- boolean → NULL
+
+Rules for prefillable fields:
+
+- clear must keep the row in DB
+- clear must preserve the row as user-owned
+- value_jsonb.source should be set to 'user'
+
+Rationale:
+
+If a prefillable row were deleted on clear, later prefill could repopulate the field and override explicit user intent to keep it empty.
+
+Important clarification:
+
+For select / enum fields, empty string is a cleared storage value, not a valid selected option.
+UI must treat it as no selection.
+
+For non-prefillable fields, delete-row behavior may still be used where appropriate.
 
 ---
 
@@ -395,6 +638,26 @@ Important note:
 
 Legacy get_vsme_ctas_for_report is retained for backward compatibility only.
 New UI consumers must use get_vsme_ctas_for_report_v2.
+
+Important clarification:
+
+Completion semantics apply only to ACTIVE in-scope datapoints included by the authoritative completion dataset.
+
+INACTIVE datapoints, technical datapoints, and other explicitly excluded datapoints must not be locally reintroduced into completion math by UI.
+
+Additional clarification:
+
+System-generated datapoints follow the same answer-state rules as user-entered datapoints when they are ACTIVE and completion-eligible.
+
+source = 'system' does not automatically include or exclude a datapoint from completion.
+
+Completion inclusion still depends on:
+
+- ACTIVE completion scope
+- datapoint eligibility
+- typed value presence
+- value_jsonb.na
+- value_jsonb.omitted_sensitive
 
 ---
 
@@ -536,6 +799,62 @@ Example:
 
 { "source": "company_profile" }
 
+Important clarification:
+
+source is provenance metadata only.
+
+It does not affect:
+
+- answer-state priority
+- completion semantics
+- scope inclusion
+- activation logic
+
+Answer-state priority remains:
+
+Omitted > N/A > Answered > Missing
+
+regardless of source.
+
+Additional source rules:
+
+- source must be preserved when NA is set or removed
+- source must be preserved when Omitted is set or removed
+- user edit should set source = 'user'
+- prefill should set source = 'company_profile'
+- system-generated writes may set source = 'system' where explicitly defined by product logic
+
+---
+
+## Legacy Rows (backward compatibility)
+
+Legacy rows are rows that do not contain value_jsonb.source.
+
+Interpretation rules:
+
+Case A
+
+- no source
+- no typed value
+
+→ treat as prefill-eligible
+
+Case B
+
+- no source
+- has typed value
+
+→ treat as user-entered / protected from prefill overwrite
+
+Clarification:
+
+For this purpose:
+
+- empty string counts as no typed value
+- NULL counts as no typed value
+
+This legacy interpretation is required for backward compatibility with rows created before provenance tracking was introduced.
+
 ---
 
 ## Metadata Merge Rule (critical)
@@ -608,6 +927,30 @@ Prefill must skip rows where:
 - value_jsonb.na = true
 - value_jsonb.omitted_sensitive = true
 
+Updated clarification:
+
+Prefill eligibility is effectively evaluated per field, not per repeatable instance.
+
+A field is eligible for prefill if:
+
+- no effective value exists
+OR
+- value_jsonb.source = 'company_profile'
+
+A field is not eligible for prefill if:
+
+- value_jsonb.source = 'user'
+- a legacy row exists with a typed value
+- value_jsonb.na = true
+- value_jsonb.omitted_sensitive = true
+
+Legacy handling:
+
+- no source + empty → eligible
+- no source + value → not eligible
+
+This model is required so prefill is idempotent and does not overwrite user-controlled data.
+
 ---
 
 ## Editing Prefilled Values
@@ -623,6 +966,11 @@ value_jsonb.source = 'user'
 This change is optional and informational only.
 
 Prefill metadata does not affect progress logic.
+
+Updated clarification:
+
+Once a field has been user-edited and source becomes user,
+that field must no longer be treated as prefill-eligible unless future product logic explicitly defines a different ownership reset mechanism.
 
 ---
 
@@ -651,6 +999,10 @@ disclosure_question → WHAT is asked
 disclosure_answer → WHAT was answered
 
 These responsibilities must never be mixed.
+
+Additional clarification:
+
+Provenance metadata such as source belongs to disclosure_answer and must not be inferred from disclosure_question or from UI-only state.
 
 ---
 
@@ -684,6 +1036,10 @@ get_vsme_ctas_for_report_v2
 If answer_state is shown, it must follow authoritative state priority:
 
 Omitted > N/A > Answered > Missing
+
+Important clarification:
+
+If the debug panel shows stored rows for INACTIVE datapoints, those rows are for inspection only and must not be interpreted as evidence that the datapoint currently counts toward completion.
 
 ---
 
@@ -730,6 +1086,12 @@ Only missing answers may be prefilled.
 
 Rows explicitly marked N/A or Omitted must be skipped.
 
+Updated clarification:
+
+Rows with source = user must be treated as non-prefillable.
+
+Legacy rows with value but without source must also be protected from prefill overwrite.
+
 ---
 
 Legacy progress field naming risk
@@ -757,6 +1119,298 @@ The intended default behavior is:
 - preserve typed values
 - hide them from normal UI
 - restore normal Answered semantics when Omitted is removed
+
+---
+
+Clear-vs-delete risk
+
+Deleting a prefillable row as part of clear behavior will re-enable prefill and may override explicit user intent to keep the field empty.
+
+For prefillable fields, use datatype-specific clear storage instead of row deletion.
+
+---
+
+Legacy row interpretation risk
+
+Rows created before source tracking was introduced must be interpreted conservatively.
+
+Legacy rows with existing values must not be treated as safe overwrite candidates for prefill.
+
+---
+
+Select empty-state risk
+
+For select / enum fields, empty string is a cleared storage representation, not a valid selected option.
+
+UI must not confuse cleared storage with an allowed option value.
+
+---
+
+Inactive stored-state risk
+
+A stored answer row on an INACTIVE datapoint must not be interpreted as current completion state.
+
+INACTIVE datapoints must remain excluded from completion totals regardless of stored typed values, N/A flags, or Omitted flags.
+
+---
+
+System-write overwrite risk
+
+System-generated writes must not overwrite user-controlled N/A or Omitted states unless a specific product contract explicitly allows it.
+
+System-generated writes must merge metadata and preserve unrelated keys.
+
+---
+
+Derived value authority risk
+
+UI must not directly persist derived datapoints where an RPC owns the derived recompute contract.
+
+For B3 Scope 1 + Scope 2 totals and intensity, persistence authority belongs to:
+
+recompute_b3_derived_values(p_report_id uuid)
+
+---
+
+# 16. Derived Datapoints Contract
+
+Some datapoints are derived from other datapoints and may be persisted in disclosure_answer.
+
+Examples include:
+
+- TotalGrossLocationBasedScope1AndScope2GHGEmissions
+- TotalGrossMarketBasedScope1AndScope2GHGEmissions
+- Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
+- Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
+
+Derived datapoints are still normal disclosure_answer rows.
+
+They do not create a separate storage model.
+
+They may be:
+
+- returned in render dataset
+- counted in completion if ACTIVE and completion-eligible
+- exported from persisted snapshot values
+- written by system recompute logic
+
+---
+
+## Authority
+
+Derived datapoints may be written by DB/RPC logic.
+
+Current B3 example:
+
+recompute_b3_derived_values(p_report_id uuid)
+
+Derived datapoints must not be written directly by UI when a server-side recompute contract exists.
+
+UI may trigger recomputation, but must not persist derived values itself.
+
+Important:
+
+UI helper calculations are not storage authority.
+
+UI preview values are not report snapshot values unless persisted by the authoritative server-side recompute flow.
+
+---
+
+## Provenance
+
+Derived datapoints written by system logic may use:
+
+value_jsonb.source = 'system'
+
+This is informational provenance only.
+
+It does not affect:
+
+- answer-state priority
+- completion semantics
+- scope inclusion
+- activation logic
+
+---
+
+## Interaction with User Answer States
+
+User answer-state flags take precedence over derived values.
+
+If a derived datapoint has:
+
+value_jsonb.omitted_sensitive = true
+
+then answer-state is Omitted regardless of stored value.
+
+If a derived datapoint has:
+
+value_jsonb.na = true
+
+then answer-state is N/A regardless of stored value.
+
+Derived recompute must not overwrite:
+
+- value_jsonb.na
+- value_jsonb.omitted_sensitive
+
+unless a specific future product contract explicitly allows it.
+
+---
+
+## B3 Derived Storage Contract
+
+Current B3 derived totals:
+
+TotalGrossLocationBasedScope1AndScope2GHGEmissions
+TotalGrossMarketBasedScope1AndScope2GHGEmissions
+
+are stored in:
+
+value_numeric
+
+Current B3 intensity datapoints:
+
+Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
+Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
+
+are stored in:
+
+value_text
+
+Current reason:
+
+The intensity datapoints are currently treated as text answer_type in the existing UI/catalog compatibility path.
+
+This may be revisited only through an explicit schema/catalog migration.
+
+---
+
+## B3 Derived Recompute Behavior
+
+B3 derived recompute is deterministic.
+
+Source inputs:
+
+GrossScope1GreenhouseGasEmissions
+GrossLocationBasedScope2GreenhouseGasEmissions
+GrossMarketBasedScope2GreenhouseGasEmissions
+Turnover
+
+Derived outputs:
+
+TotalGrossLocationBasedScope1AndScope2GHGEmissions
+TotalGrossMarketBasedScope1AndScope2GHGEmissions
+Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
+Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
+
+Recompute should be triggered after successful source changes, including:
+
+- Turnover save
+- Turnover N/A toggle
+- Turnover Omitted toggle
+- Scope 1 save
+- Scope 2 location-based save
+- Scope 2 market-based save
+- source N/A toggles
+- source Omitted toggles
+- B3 load safety sync
+
+---
+
+## B3 Additive Total Rules
+
+Additive totals are partial-tolerant.
+
+Rules:
+
+numeric + numeric → numeric sum
+numeric + N/A → numeric
+numeric + missing → numeric
+N/A + numeric → numeric
+missing + numeric → numeric
+N/A + N/A → N/A
+any Omitted input → Missing
+missing + missing → Missing
+N/A + missing → Missing
+missing + N/A → Missing
+
+Important:
+
+Omitted is stricter than N/A.
+
+Omitted blocks computation because it may represent an existing value that is intentionally hidden.
+
+Computing a derived value from an Omitted source may indirectly disclose sensitive information.
+
+---
+
+## B3 Intensity Rules
+
+Intensity is strict.
+
+Intensity is computed only when:
+
+- corresponding total is numeric
+- Turnover is numeric
+- Turnover > 0
+- Turnover is not N/A
+- Turnover is not Omitted
+
+Otherwise:
+
+intensity = Missing
+
+Specific cases:
+
+total Missing → intensity Missing
+total N/A → intensity Missing
+Turnover Missing → intensity Missing
+Turnover N/A → intensity Missing
+Turnover Omitted → intensity Missing
+Turnover = 0 → intensity Missing
+Turnover < 0 → intensity Missing
+
+Intensity must never be automatically set to N/A.
+
+Intensity must never be automatically set to Omitted.
+
+The user may manually mark intensity as N/A where product UX supports it.
+
+---
+
+## Recompute Write Behavior
+
+Derived recompute must:
+
+- be deterministic
+- be idempotent
+- write to the correct typed column
+- preserve unrelated metadata
+- set value_jsonb.source = 'system' where appropriate
+- clear typed values when the derived result is Missing and no user flag is being preserved
+- not overwrite existing user N/A on the derived target
+- not overwrite existing user Omitted on the derived target
+
+If the derived target already has:
+
+value_jsonb.na = true
+
+or
+
+value_jsonb.omitted_sensitive = true
+
+then recompute must preserve that state and skip system overwrite for that target.
+
+---
+
+## Export Implication
+
+Persisted derived datapoints are part of the report snapshot.
+
+Export must use persisted disclosure_answer values.
+
+Export must not recompute B3 derived totals or intensity from UI helper logic.
 
 ---
 

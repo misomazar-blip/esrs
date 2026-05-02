@@ -32,6 +32,12 @@ Important architectural rule:
 RLS governs access first.
 Scope, render logic, completion logic, grouping logic, and UI composition are secondary and must never widen access.
 
+Additional clarification:
+
+Answer-state metadata such as `na`, `omitted_sensitive`, and `source` does not affect access rights.
+
+RLS is based on company/report/topic authorization, not answer-state or provenance metadata.
+
 ---
 
 # 2. Roles (semantics)
@@ -133,7 +139,7 @@ Important implication:
 Even if a question exists in render RPC dataset by report scope,
 the user must still be authorized to see its topic.
 
-Question grouping metadata, composite-card logic, technical rows, and conditional rendering never override topic access.
+Question grouping metadata, composite-card logic, technical rows, repeatable row logic, and conditional rendering never override topic access.
 
 ---
 
@@ -153,10 +159,15 @@ does NOT override RLS. RLS applies first.
 Important implication:
 
 - `get_vsme_questions_for_report_v2`
-- `get_vsme_ctas_for_report`
+- `get_vsme_ctas_for_report_v2`
 - helper prefill RPCs
+- repeatable helper RPCs
 
 must all operate only within reports already visible to the authenticated user.
+
+Legacy note:
+
+`get_vsme_ctas_for_report` may still exist for backward compatibility, but new UI consumers must use `get_vsme_ctas_for_report_v2`.
 
 ---
 
@@ -217,11 +228,26 @@ Important note for current UI patterns:
 - composite cards
 - technical/member datapoints
 - conditional child behavior
+- repeatable entity flows
 - derived datapoint synchronization
 
 all still persist through `disclosure_answer` and therefore remain fully subject to the same topic/report/company access rules.
 
-There is no special bypass for composite-card or cross-section behavior.
+There is no special bypass for composite-card, repeatable, or cross-section behavior.
+
+Additional clarification:
+
+`value_jsonb.source` provenance metadata must never be used to grant or deny access.
+
+For example:
+
+- `source = 'company_profile'`
+- `source = 'user'`
+- `source = 'system'`
+
+do not alter RLS.
+
+RLS is based on report/company/topic access only.
 
 ---
 
@@ -343,12 +369,44 @@ RPC must behave as if executed by the authenticated user.
 Important rule for current architecture:
 
 - render RPC (`get_vsme_questions_for_report_v2`)
-- completion/progress RPC (`get_vsme_ctas_for_report`)
+- completion/progress RPC (`get_vsme_ctas_for_report_v2`)
 
 may expose different datasets for the same report,
 but both must remain bounded by the same tenant/topic access rules.
 
 Different progress totals must never imply broader visibility.
+
+Legacy note:
+
+`get_vsme_ctas_for_report` is retained only for backward compatibility and must not be extended for new access behavior.
+
+---
+
+# 10.1 Helper write RPCs
+
+Helper write RPCs must follow the same access boundaries as direct answer writes.
+
+Examples:
+
+- `prefill_company_profile_into_open_reports`
+- `save_repeatable_site_answer`
+- any future repeatable answer save helper
+
+Rules:
+
+- must verify the authenticated user has access to the target company/report
+- must not write across company boundaries
+- must not bypass topic edit permissions where the helper writes `disclosure_answer`
+- must respect report status rules, especially submitted reports
+- must merge `value_jsonb` metadata rather than overwrite it
+- must not use `source`, `na`, or `omitted_sensitive` as access-control substitutes
+
+Important clarification:
+
+Prefill ownership rules protect answer content from overwrite.
+They do not grant write permission.
+
+A user must still have the required company/report/topic access for the write path.
 
 ---
 
@@ -395,6 +453,7 @@ This is especially important for:
 - shared ESRS/VSME catalogs
 - typed answer enforcement
 - grouped/composite section flows
+- repeatable entity flows
 - derived / synchronized datapoints
 
 ---
@@ -447,6 +506,23 @@ because actual report answers and report-linked data remain RLS-protected.
 
 ---
 
+## 13.3 Repeatable instance policies
+
+If `report_repeatable_instance` is used in the active schema,
+its access policy must align with the parent report/company access model.
+
+Required stance:
+
+- SELECT only for users who can access the parent report/company
+- INSERT / UPDATE / DELETE only for users who can edit the relevant report/topic flow
+- no global readability
+- no cross-company leakage
+
+If exact policies are not yet documented from introspection,
+confirm them before expanding repeatable functionality.
+
+---
+
 # 14. Non-negotiables
 
 - No disabling RLS in production
@@ -457,6 +533,8 @@ because actual report answers and report-linked data remain RLS-protected.
 - No cross-tenant data leakage under any scenario
 - No render/completion logic may widen access beyond report/topic membership
 - Shared questionnaire metadata must never be treated as access authority
+- Helper write RPCs must not become authorization bypasses
+- Repeatable entity flows must inherit report/company/topic access constraints
 
 ---
 
@@ -475,7 +553,12 @@ For each role scenario verify:
 - No cross-company data leakage
 - RPC question list respects topic permissions
 - Progress RPC reflects only visible / authorized in-scope questions
+- CTA v2 progress reflects only authorized completion scope
 - Composite / grouped UI does not expose unauthorized answer data via helper rows
+- Repeatable UI does not expose unauthorized row/answer data
+- Prefill helper does not write across companies
+- Prefill helper does not overwrite user-owned values
+- Repeatable save helper respects company/report/topic permissions
 - Derived / synchronized datapoints still respect normal answer permissions
 
 ---

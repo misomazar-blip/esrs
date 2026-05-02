@@ -23,6 +23,15 @@ Unit labels (EUR, COUNT, etc.)
 N/A toggle
 Advanced actions menu (⋯)
 Omitted / readonly state presentation when applicable
+
+Additional current patterns also included in Form Layer:
+
+repeatable blocks (e.g. Sites, Subsidiaries)
+repeatable row headers
+repeatable add / remove row actions
+prefill informational hints
+soft validation / helper messaging where product logic uses it
+
 1.2 Summary / Navigation Layer
 
 Used for overview and navigation.
@@ -41,6 +50,7 @@ Rules:
 Must align visually with Form layer
 Must not use structural blue accent bars
 Must remain secondary to the Form layer
+
 2. CANONICAL WRAPPERS
 2.1 Group Card (PRIMARY PATTERN)
 
@@ -60,6 +70,11 @@ Rules:
 Blue left accent MUST be present
 Defines visual grouping
 Inner cards must NOT repeat the accent
+
+Group cards may also contain repeatable flows.
+This does not introduce a new wrapper family.
+Repeatable structures must live inside the same canonical group-card shell.
+
 2.2 Question Card (INSIDE GROUP)
 
 Used for individual questions inside a group.
@@ -83,6 +98,7 @@ N/A
 Omitted / readonly
 derived / display-only where defined by product logic
 temporarily hidden by activation logic (card not rendered at all)
+prefilled informational hint where applicable
 
 These states may change inner content and utility styling, but must not introduce a new card shell variant.
 
@@ -100,26 +116,77 @@ Rules:
 
 Must visually match a group card
 MUST include blue left accent
+
+2.4 Repeatable Block Pattern
+
+Used for repeatable entity collections inside the Form Layer.
+
+Examples:
+
+Sites
+Subsidiaries
+
+Rules:
+
+repeatable collections belong inside an existing canonical group card
+the collection itself must not invent a second competing outer shell
+repeatable rows must read as structured children of the group card
+repeatable rows must follow the same border / spacing / typography language as normal inner question content
+
+Typical repeatable structure:
+
+group title
+group guidance text
+optional prefill/helper text
+Add row action
+repeatable row list
+
+2.5 Repeatable Row Pattern
+
+Used for a single repeatable instance.
+
+Examples:
+
+Site 1
+Subsidiary 1
+
+Rules:
+
+row header must feel like a compact sub-structure label, not a new section title
+row shell may use the same visual family as an inner question card or a compact bordered block
+row shell must not introduce blue left accent
+row shell must not compete visually with the parent group card
+remove-row action must be clearly available when product logic allows removal
+
+Recommended visual interpretation:
+
+repeatable row = compact bordered child block inside the group card
+
 3. TYPOGRAPHY HIERARCHY
 Canonical levels
 Section / Card Title
 text-base font-semibold
 Clear but not oversized
 Used for group card titles, Report Status title, Sections title
+
 Group Header (Sections panel)
 text-sm font-semibold
 Parent level in navigation
+
 Question Title
 text-sm font-medium
 Primary readable element in form
+
 Section Item
 text-sm font-normal
 Used for B1, B2, C1…
 Must be visually lighter than group header
+
 Guidance Text
 text-xs
 Neutral gray (not dominant)
 Must wrap cleanly
+
 Utility Text
 
 Includes:
@@ -129,12 +196,15 @@ Omitted / sensitive label
 Units (EUR, COUNT)
 Meta info
 Save state
+Prefilled from company profile
+readonly ownership / helper note where applicable
 
 Rules:
 
 text-[10px] → text-xs
 Smaller and lighter
 Never compete with question title
+
 Inline State / Helper Text
 
 Includes:
@@ -144,12 +214,19 @@ omitted confirmation result text
 computed-value helper text
 display-only informational messages
 preserved-value / inactive explanation where shown in support-oriented views
+soft validation hints for partial repeatable rows where product logic chooses to show them
 
 Rules:
 
 same visual tier as guidance or slightly lighter
 must not look like an error unless it is an actual error state
 must remain calm, explanatory, and secondary to the title
+
+Additional clarification:
+
+Prefill hints, readonly ownership messaging, and soft row-completeness hints all belong to utility/helper tiers.
+They must never be promoted to title tier.
+
 4. ACCENT RULES
 Blue Accent (border-l)
 
@@ -166,6 +243,9 @@ Sections panel
 Report Status card
 Sticky header
 Navigation CTA
+Repeatable row shells
+Prefill labels
+Repeatable row headers
 
 Purpose:
 
@@ -180,6 +260,10 @@ No additional accent rule is introduced for INACTIVE logic either.
 
 INACTIVE must be expressed by non-rendering in the normal answering flow, not by inventing a dimmed/ghost structural card style in the main form.
 
+No additional accent rule is introduced for prefilled or user-owned fields.
+
+Ownership/provenance is informational, not structural.
+
 5. QUESTION HEADER LAYOUT
 
 Each question has a top row:
@@ -193,6 +277,7 @@ RIGHT:
 
 N/A toggle
 Advanced actions trigger (⋯) where supported
+
 Rules
 N/A is utility, not primary content
 Must be visually lighter (color + font-weight)
@@ -213,6 +298,13 @@ When a question is display-only or derived:
 header hierarchy remains unchanged
 utility controls may be reduced or hidden if the product logic does not allow direct editing
 this must not cause the title row to collapse into a different visual pattern
+
+Additional clarification for prefilled questions:
+
+a prefill hint may appear below the header or near the field utility zone
+it must not crowd the title row
+it must not compete with N/A or advanced actions
+
 6. GUIDANCE TEXT RULES
 Always placed BELOW the header row
 Must NOT visually collide with N/A toggle or advanced actions trigger
@@ -227,17 +319,24 @@ If additional helper text exists for Omitted, computed, or readonly states, it m
 
 If a question is display-only or readonly due to product logic, the explanatory text should remain in this same zone instead of being moved into a visually separate component family.
 
+Additional clarification:
+
+For repeatable group flows, group-level guidance belongs directly under the group title, while row-specific helper messages belong inside the relevant repeatable row.
+These two explanatory levels must remain visually distinct but related.
+
 7. INPUT + UNIT PATTERN
 Input
 Full width
 Compact height
 Same style across all questions
 Typography must remain consistent across standard inputs
+
 Unit (EUR, COUNT, etc.)
 Positioned on the right
 Smaller font
 Lighter color (utility level)
 Never visually dominant
+
 Readonly / Omitted State
 
 When a question is Omitted:
@@ -257,6 +356,25 @@ When a question is computed/read-only because product logic derives the value fr
 the value area should still visually occupy the input zone
 helper text may explain why the value is readonly
 disabled appearance must not look broken or unavailable unless that is the intended product meaning
+
+Additional clarification for prefilled fields:
+
+a prefilled field should use the same input family as a normal field
+prefill must not create a distinct input design
+the difference is communicated through utility-level hinting only
+
+Additional clarification for cleared prefillable fields:
+
+if a user intentionally clears a prefilled field and the field becomes user-owned empty state,
+the field should still render as a normal empty input
+it must not visually revert to a “prefilled” look
+ownership change is behavioral first, visual only where lightweight hinting is explicitly desired
+
+Additional clarification for select / enum fields:
+
+empty string is treated as cleared / no-selection storage state
+UI must present this as an empty placeholder state, not as a valid option label
+
 8. SPACING & DENSITY
 
 Goals:
@@ -271,15 +389,19 @@ Consistent vertical rhythm between question cards
 Group cards slightly more prominent via padding + accent
 Inputs visually aligned across questions
 Spacing must express hierarchy
+
 Within group (questions)
 Keep compact spacing
 Example: space-y-1.5 / space-y-2
+
 Between groups (group cards)
 Must be larger than spacing between questions
 Example: space-y-4 / space-y-5
+
 Summary / Navigation layer
 Separation should be created primarily via spacing, not divider lines
 Avoid visual noise
+
 Special states
 
 For N/A, Omitted, readonly, or display-only states:
@@ -294,6 +416,13 @@ For activation-driven non-rendering:
 removing an INACTIVE child card must collapse space cleanly
 no placeholder shell or empty gap should remain in the normal form flow
 parent/child rhythm must still look intentional after child disappearance
+
+Additional repeatable spacing clarification:
+
+spacing between repeatable rows must be tighter than spacing between top-level group cards
+spacing between fields inside a repeatable row must remain aligned with normal question spacing
+Add row controls must sit close enough to the collection to feel attached, but far enough from the last row to remain clickable and calm
+
 9. SUMMARY / NAVIGATION ALIGNMENT
 
 Report Status card, Sections panel, and Sticky header must:
@@ -302,6 +431,7 @@ Use same border radius and border color
 Follow same typography hierarchy
 Stay slightly more compact than form layer
 Avoid heavy accent usage
+
 Sections panel
 
 Rules:
@@ -310,6 +440,7 @@ Must behave like a compact navigation list
 Must NOT look like stacked cards
 No horizontal dividers between section groups
 Group separation should be done via spacing only
+
 Hierarchy inside Sections
 Group row = parent
 Section row = child
@@ -322,6 +453,7 @@ Open parent row may use subtle highlight only
 Active child row may be stronger than parent, but must remain within the same compact list rhythm
 Group totals may be visually stronger than child-row progress values
 Child-row progress/meta values must not visually compete with labels
+
 Report Status
 
 Rules:
@@ -329,6 +461,7 @@ Rules:
 Same content width as report column
 Typography aligned with Sections panel
 No accent usage
+
 Sticky header
 
 Rules:
@@ -367,6 +500,7 @@ Must NOT align to the wider page shell
 Must use controlled width
 Must NOT behave as a full-stretch flex-1 banner
 May be visually stronger than surrounding summary/navigation elements, but must remain system-consistent
+
 11. NON-NEGOTIABLE RULES
 No per-component styling deviations
 No ad-hoc font size changes
@@ -380,16 +514,29 @@ Special answer states such as N/A, Omitted, readonly, and derived/display-only m
 Additional non-negotiable rule:
 
 INACTIVE questions must disappear cleanly from normal answering flow rather than being represented by ad-hoc placeholder cards, warning shells, or ghost rows
+
+Additional non-negotiable rule:
+
+Repeatable flows such as Sites and Subsidiaries must reuse the same canonical wrapper, spacing, and typography system.
+They must not become a parallel mini-design-system.
+
+Additional non-negotiable rule:
+
+Prefill indication must remain lightweight and informational.
+Do not invent badges, ribbons, accent bars, or special shells that visually outweigh the question itself.
+
 12. IMPLEMENTATION PRINCIPLE
 
 When adding or modifying UI:
 
 Identify:
 Is this Form Layer or Summary Layer?
+
 Apply:
 Existing wrapper pattern
 Existing typography hierarchy
 Existing spacing hierarchy
+
 NEVER:
 Invent new visual variants
 Slightly tweak spacing “just for this case”
@@ -401,6 +548,7 @@ same question shell
 same header hierarchy
 same utility-text tier
 same spacing rhythm
+
 Only change:
 content visibility
 readonly behavior
@@ -415,6 +563,15 @@ Preserve rhythm by:
 rendering ACTIVE questions cleanly
 collapsing INACTIVE questions fully
 keeping parent/group spacing coherent after children disappear
+
+When introducing repeatable entity flows:
+
+Preserve rhythm by:
+keeping the parent group card canonical
+rendering repeatable rows as compact internal structures
+keeping add/remove actions in utility or secondary CTA hierarchy
+keeping field labels, inputs, N/A, and helper messaging in the same family as normal questions
+
 13. Advanced Actions Menu Pattern
 
 Some question-level actions are exposed through a compact advanced actions trigger (⋯).
@@ -495,6 +652,139 @@ Additional clarification:
 
 When a computed value is shown because underlying detail fields are driving it,
 the readonly value should still feel like part of the same input family rather than a separate analytics widget.
+
+16. Prefill Hint Pattern
+
+When a field value originates from company profile prefill:
+
+the field may show a lightweight informational hint such as:
+Prefilled from Company info
+or
+Prefilled from company profile
+
+Rules:
+
+hint must remain utility-level
+hint must not look like validation
+hint must not look like warning
+hint must not create a separate card shell
+hint should disappear after user-owned edit when product logic tracks ownership that way
+
+Placement guidance:
+
+below guidance text and above the input zone
+or
+near the input utility zone if spacing remains calm
+
+The hint must never disturb the core header hierarchy.
+
+17. Repeatable Entity Pattern
+
+Some sections render repeatable entity collections instead of a single fixed question list.
+
+Examples:
+
+Sites
+Subsidiaries
+
+Rules:
+
+the collection uses one canonical parent group card
+row headers may use labels such as:
+Site 1
+Site 2
+Subsidiary 1
+Subsidiary 2
+
+row headers must be visually lighter than the main group title
+Add entity action must be secondary CTA, not primary page CTA
+Remove entity action must be clearly available but visually utility-level
+
+Field layout inside repeatable rows should still follow canonical question rhythm:
+
+Label | Input | N/A toggle | utility/actions
+
+Additional clarification:
+
+Per-field N/A inside repeatable rows remains utility-tier.
+It must not visually dominate the row header or the field label.
+
+18. Sites Pattern
+
+Sites are the higher-complexity repeatable reference pattern.
+
+Typical characteristics:
+
+prefill-supported fields
+multiple fields per row
+country select
+optional GPS logic
+company-profile provenance hinting
+
+Rules:
+
+site rows must still feel like the same system as normal B1 questions
+country select must look like a normal select, not a custom widget family
+GPS fields may have different behavior logic, but must remain visually aligned with the same field system
+prefill hints belong to utility/helper tier only
+
+Additional clarification:
+
+Differences in business logic between site fields must not result in mismatched font sizes, mismatched label weights, or visibly different shell families inside the same row.
+
+19. Subsidiaries Pattern
+
+Subsidiaries are the lower-complexity repeatable reference pattern.
+
+Typical characteristics:
+
+two fields per row
+no prefill
+no GPS
+soft validation in MVP
+repeatable add/remove flow
+
+Rules:
+
+Subsidiaries must visually align with Sites where the structural role is the same
+Subsidiary row headers must use the same typography tier as Site row headers
+field labels such as Subsidiary name and Registered address must align with the same label typography used elsewhere in the repeatable system
+add/remove behavior must feel like the same interaction family as repeatable Sites
+
+Additional clarification:
+
+Even when Subsidiaries have fewer fields and simpler logic than Sites,
+they must not look visually “unfinished” or like a different product area.
+
+20. Soft Validation / Partial Row Pattern
+
+For MVP repeatable flows, partial rows may be allowed.
+
+Rules:
+
+soft validation messaging must be calm and secondary
+it must not turn the row into an error-heavy object unless there is a true blocking error
+fully empty rows should not visually pretend to be completed
+partially filled rows may show helper text, but should remain within the normal card rhythm
+
+Additional clarification:
+
+Export / completion semantics remain data-contract concerns.
+UI messaging may guide the user, but must not visually fake completion or non-completion using ad-hoc presentation outside the existing design vocabulary.
+
+21. Clear / Empty Ownership Pattern
+
+For prefillable fields, a user may intentionally clear a value and keep the field empty.
+
+Rules:
+
+the field should render as a normal empty field
+it should not automatically regain prefill styling
+it should not show a broken / invalid shell solely because it is intentionally empty
+ownership semantics are primarily behavioral and metadata-driven, not structurally visual
+
+If product logic chooses to show ownership-related helper messaging,
+that messaging must remain utility-level and optional.
 
 FINAL PRINCIPLE
 

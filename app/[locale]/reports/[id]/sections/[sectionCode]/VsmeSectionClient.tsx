@@ -185,6 +185,12 @@ const REPEATABLE_SITES_TECHNICAL_DATAPOINT_IDS = new Set([
   'IDENTIFIEROFSITETYPEDAXIS',
   'LISTOFSITESTABLE',
 ]);
+const B3_DERIVED_RECOMPUTE_TRIGGER_DATAPOINT_IDS = new Set([
+  'TURNOVER',
+  'GROSSSCOPE1GREENHOUSEGASEMISSIONS',
+  'GROSSLOCATIONBASEDSCOPE2GREENHOUSEGASEMISSIONS',
+  'GROSSMARKETBASEDSCOPE2GREENHOUSEGASEMISSIONS',
+]);
 
 type LocalAnswer = {
   value_text?: string;
@@ -385,6 +391,21 @@ export default function VsmeSectionClient() {
         : null,
     );
   }, [reportId]);
+  const triggerB3DerivedRecompute = useCallback(async (question: any) => {
+    if (!reportId) return;
+
+    const datapointId = normalizeDatapointId(question?.vsme_datapoint_id);
+    if (!B3_DERIVED_RECOMPUTE_TRIGGER_DATAPOINT_IDS.has(datapointId)) return;
+
+    const supabase = createSupabaseBrowserClient();
+    const { error } = await supabase.rpc('recompute_b3_derived_values', {
+      p_report_id: reportId,
+    });
+
+    if (error) {
+      console.error('B3 derived recompute failed', { datapointId, error });
+    }
+  }, [reportId]);
 
   const persistFlatDisclosureAnswer = useCallback(async (payload: Record<string, any>) => {
     const supabase = createSupabaseBrowserClient();
@@ -470,6 +491,7 @@ export default function VsmeSectionClient() {
     fuels: null,
   });
   const b3HydrationDoneRef = useRef(false);
+  const b3SafetySyncDoneRef = useRef(false);
   const sitePrefillDoneRef = useRef(false);
   const [reportCurrency, setReportCurrency] = useState<string | null>(null);
   const [scrolledPastThreshold, setScrolledPastThreshold] = useState(false);
@@ -691,6 +713,42 @@ export default function VsmeSectionClient() {
       cancelled = true;
     };
   }, [reportId, sectionCode]);
+  useEffect(() => {
+    if (normalizedSectionCode !== 'B3' || !reportId || allQuestions.length === 0) {
+      if (normalizedSectionCode !== 'B3') {
+        b3SafetySyncDoneRef.current = false;
+      }
+      return;
+    }
+
+    if (b3SafetySyncDoneRef.current) return;
+    b3SafetySyncDoneRef.current = true;
+
+    let cancelled = false;
+
+    const run = async () => {
+      const supabase = createSupabaseBrowserClient();
+      const { error } = await supabase.rpc('recompute_b3_derived_values', {
+        p_report_id: reportId,
+      });
+
+      if (error) {
+        console.error('B3 safety recompute failed', error);
+        b3SafetySyncDoneRef.current = false;
+        return;
+      }
+
+      if (!cancelled) {
+        await refreshCta();
+      }
+    };
+
+    void run();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [normalizedSectionCode, reportId, allQuestions.length, refreshCta]);
 
   useEffect(() => {
     if (!isBSection) {
@@ -2260,17 +2318,19 @@ export default function VsmeSectionClient() {
     if (!locationIntQ && !marketIntQ) return empty;
 
     // Read Turnover with local-override awareness
-    const getTurnoverState = (): { isNa: boolean; numeric: number | null } => {
-      if (!turnoverQ) return { isNa: false, numeric: null };
+    const getTurnoverState = (): { isNa: boolean; isOmitted: boolean; numeric: number | null } => {
+      if (!turnoverQ) return { isNa: false, isOmitted: false, numeric: null };
       const qId = String(turnoverQ.question_id ?? '').trim();
       const hasLocal = Object.prototype.hasOwnProperty.call(answersById, qId);
       const local = hasLocal ? (answersById[qId] ?? {}) : {};
       const hasLocalNa = Object.prototype.hasOwnProperty.call(local, 'na');
       const isNa = hasLocalNa ? local.na === true : turnoverQ?.value_jsonb?.na === true;
+      const hasLocalOmitted = Object.prototype.hasOwnProperty.call(local, 'omitted_sensitive');
+      const isOmitted = hasLocalOmitted ? local.omitted_sensitive === true : turnoverQ?.value_jsonb?.omitted_sensitive === true;
       const hasLocalNum = Object.prototype.hasOwnProperty.call(local, 'value_numeric');
       const raw = hasLocalNum ? local.value_numeric : turnoverQ?.value_numeric;
       const n = raw === undefined || raw === null || String(raw).trim() === '' ? null : Number(raw);
-      return { isNa, numeric: Number.isFinite(n) ? n : null };
+      return { isNa, isOmitted, numeric: Number.isFinite(n) ? n : null };
     };
 
     const tvState = getTurnoverState();
@@ -2286,7 +2346,7 @@ export default function VsmeSectionClient() {
       if (!ghgBranch || ghgBranch.state !== 'numeric' || ghgBranch.value === null) {
         return { questionId, title, unit, state: 'missing', value: null, warningKind: 'missing-inputs' };
       }
-      if (tvState.isNa || tvState.numeric === null) {
+      if (tvState.isNa || tvState.isOmitted || tvState.numeric === null || tvState.numeric < 0) {
         return { questionId, title, unit, state: 'missing', value: null, warningKind: 'missing-inputs' };
       }
       if (tvState.numeric === 0) {
@@ -2301,435 +2361,8 @@ export default function VsmeSectionClient() {
     };
   }, [normalizedSectionCode, allQuestions, sectionQuestions, answersById, b3ComputedTotalsModel]);
 
-  const b3DerivedPersistModel = useMemo(() => {
-    if (normalizedSectionCode !== 'B3') {
-      return {
-        location: null as null | { questionId: string; state: 'numeric' | 'na' | 'missing'; value: number | null },
-        market: null as null | { questionId: string; state: 'numeric' | 'na' | 'missing'; value: number | null },
-      };
-    }
-
-    const byCode = new Map<string, any>();
-    for (const q of allQuestions as any[]) {
-      const section = String(q?.section_code ?? q?.sectionCode ?? q?.section ?? '').trim().toUpperCase();
-      if (section !== 'B3') continue;
-      const code = String(q?.code ?? '').trim().toUpperCase();
-      if (code) byCode.set(code, q);
-    }
-
-    const sourceCodes = {
-      scope1: 'GROSSSCOPE1GREENHOUSEGASEMISSIONS',
-      scope2Location: 'GROSSLOCATIONBASEDSCOPE2GREENHOUSEGASEMISSIONS',
-      scope2Market: 'GROSSMARKETBASEDSCOPE2GREENHOUSEGASEMISSIONS',
-    } as const;
-
-    const totalCodes = {
-      location: 'TOTALGROSSLOCATIONBASEDSCOPE1ANDSCOPE2GHGEMISSIONS',
-      market: 'TOTALGROSSMARKETBASEDSCOPE1ANDSCOPE2GHGEMISSIONS',
-    } as const;
-
-    const getPersistedSourceState = (q: any) => {
-      if (!q) return null;
-
-      const isNa = q?.value_jsonb?.na === true;
-      const numericRaw = q?.value_numeric;
-      const numeric = numericRaw === undefined || numericRaw === null || String(numericRaw).trim() === ''
-        ? null
-        : Number(numericRaw);
-
-      return {
-        isNa,
-        numeric: Number.isFinite(numeric) ? numeric : null,
-      };
-    };
-
-    const deriveBranchTotal = (sources: any[]) => {
-      const states = sources
-        .map((q) => getPersistedSourceState(q))
-        .filter((v): v is { isNa: boolean; numeric: number | null } => v !== null);
-
-      if (states.length === 0) {
-        return { state: 'missing' as const, value: null as number | null };
-      }
-
-      const allNa = states.every((s) => s.isNa === true);
-      if (allNa) {
-        return { state: 'na' as const, value: null as number | null };
-      }
-
-      const activeNumericValues = states
-        .filter((s) => s.isNa !== true && s.numeric !== null)
-        .map((s) => s.numeric as number);
-
-      if (activeNumericValues.length > 0) {
-        const sum = activeNumericValues.reduce((acc, value) => acc + value, 0);
-        return { state: 'numeric' as const, value: sum };
-      }
-
-      return { state: 'missing' as const, value: null as number | null };
-    };
-
-    const scope1Question = byCode.get(sourceCodes.scope1);
-    const scope2LocationQuestion = byCode.get(sourceCodes.scope2Location);
-    const scope2MarketQuestion = byCode.get(sourceCodes.scope2Market);
-
-    const locationTotalQuestion = byCode.get(totalCodes.location);
-    const marketTotalQuestion = byCode.get(totalCodes.market);
-
-    const location = locationTotalQuestion
-      ? {
-          questionId: String(locationTotalQuestion?.question_id ?? '').trim(),
-          ...deriveBranchTotal([scope1Question, scope2LocationQuestion]),
-        }
-      : null;
-
-    const market = marketTotalQuestion
-      ? {
-          questionId: String(marketTotalQuestion?.question_id ?? '').trim(),
-          ...deriveBranchTotal([scope1Question, scope2MarketQuestion]),
-        }
-      : null;
-
-    return { location, market };
-  }, [normalizedSectionCode, allQuestions]);
-
-  const b3DerivedPersistSignatureRef = useRef<string>('');
-
-  useEffect(() => {
-    if (normalizedSectionCode !== 'B3' || !reportId) {
-      b3DerivedPersistSignatureRef.current = '';
-      return;
-    }
-
-    const branches = [b3DerivedPersistModel.location, b3DerivedPersistModel.market]
-      .filter((b): b is { questionId: string; state: 'numeric' | 'na' | 'missing'; value: number | null } => Boolean(b?.questionId));
-
-    if (branches.length === 0) return;
-
-    const signature = JSON.stringify(
-      branches.map((b) => ({ questionId: b.questionId, state: b.state, value: b.value })),
-    );
-
-    if (b3DerivedPersistSignatureRef.current === signature) return;
-    b3DerivedPersistSignatureRef.current = signature;
-
-    let cancelled = false;
-
-    const run = async () => {
-      const supabase = createSupabaseBrowserClient();
-
-      for (const branch of branches) {
-        const questionId = branch.questionId;
-        if (!questionId) continue;
-
-        if (branch.state === 'missing') {
-          const { error } = await supabase
-            .from('disclosure_answer')
-            .delete()
-            .eq('report_id', reportId)
-            .eq('question_id', questionId)
-            .is('repeatable_instance_id', null);
-
-          if (error || cancelled) {
-            b3DerivedPersistSignatureRef.current = '';
-            if (error) console.error('B3 derived total delete failed', { questionId, error });
-            continue;
-          }
-
-          setAnswersById((prev) => ({
-            ...prev,
-            [questionId]: {
-              ...(prev[questionId] ?? {}),
-              value_text: '',
-              value_numeric: '',
-              value_date: '',
-              value_boolean: null,
-              na: false,
-            },
-          }));
-
-          setAllQuestions((prev) =>
-            prev.map((q: any) => {
-              if (String(q?.question_id ?? '') !== questionId) return q;
-              const currentJson = (q?.value_jsonb ?? {}) as any;
-              const nextJson = { ...currentJson };
-              delete nextJson.na;
-              return {
-                ...q,
-                value_text: '',
-                value_numeric: '',
-                value_date: '',
-                value_boolean: null,
-                value_jsonb: Object.keys(nextJson).length > 0 ? nextJson : {},
-              };
-            }),
-          );
-
-          continue;
-        }
-
-        const payload: any = {
-          report_id: reportId,
-          question_id: questionId,
-          value_text: null,
-          value_date: null,
-          value_boolean: null,
-          value_numeric: branch.state === 'numeric' ? branch.value : null,
-          value_jsonb: branch.state === 'na' ? { na: true } : {},
-        };
-
-        let error: any = null;
-        try {
-          await persistFlatDisclosureAnswer(payload);
-        } catch (nextError) {
-          error = nextError;
-        }
-
-        if (error || cancelled) {
-          b3DerivedPersistSignatureRef.current = '';
-          if (error) console.error('B3 derived total upsert failed', { questionId, error });
-          continue;
-        }
-
-        setAnswersById((prev) => ({
-          ...prev,
-          [questionId]: {
-            ...(prev[questionId] ?? {}),
-            value_text: '',
-            value_numeric: branch.state === 'numeric' && branch.value !== null ? String(branch.value) : '',
-            value_date: '',
-            value_boolean: null,
-            na: branch.state === 'na',
-          },
-        }));
-
-        setAllQuestions((prev) =>
-          prev.map((q: any) => {
-            if (String(q?.question_id ?? '') !== questionId) return q;
-            return {
-              ...q,
-              value_text: '',
-              value_numeric: branch.state === 'numeric' ? branch.value : null,
-              value_date: '',
-              value_boolean: null,
-              value_jsonb: branch.state === 'na' ? { ...(q?.value_jsonb ?? {}), na: true } : (() => {
-                const currentJson = (q?.value_jsonb ?? {}) as any;
-                const nextJson = { ...currentJson };
-                delete nextJson.na;
-                return Object.keys(nextJson).length > 0 ? nextJson : {};
-              })(),
-            };
-          }),
-        );
-      }
-    };
-
-    void run();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [normalizedSectionCode, persistFlatDisclosureAnswer, reportId, b3DerivedPersistModel]);
-
-  // Persist-time intensity model (reads allQuestions only — no local overrides)
-  const b3IntensityPersistModel = useMemo(() => {
-    type IntensityPersistBranch = { questionId: string; state: 'numeric' | 'na' | 'missing'; value: number | null };
-    const empty = { location: null as IntensityPersistBranch | null, market: null as IntensityPersistBranch | null };
-    if (normalizedSectionCode !== 'B3') return empty;
-
-    const normalizeDp = (v: unknown) => String(v ?? '').trim().toUpperCase();
-    const normalizeCode = (v: unknown) => String(v ?? '').trim().toUpperCase();
-
-    let locationIntQ: any = null;
-    let marketIntQ: any = null;
-    let turnoverQ: any = null;
-    let locationTotalQ: any = null;
-    let marketTotalQ: any = null;
-
-    for (const q of allQuestions as any[]) {
-      const dp = normalizeDp(q?.vsme_datapoint_id);
-      const sc = String(q?.section_code ?? q?.sectionCode ?? q?.section ?? '').trim().toUpperCase();
-      const code = normalizeCode(q?.code);
-      if (dp === 'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUELOCATIONBASED' && !locationIntQ) locationIntQ = q;
-      if (dp === 'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUEMARKETBASED' && !marketIntQ) marketIntQ = q;
-      if (dp === 'TURNOVER' && !turnoverQ) turnoverQ = q;
-      if (sc === 'B3' && code === 'TOTALGROSSLOCATIONBASEDSCOPE1ANDSCOPE2GHGEMISSIONS' && !locationTotalQ) locationTotalQ = q;
-      if (sc === 'B3' && code === 'TOTALGROSSMARKETBASEDSCOPE1ANDSCOPE2GHGEMISSIONS' && !marketTotalQ) marketTotalQ = q;
-    }
-
-    if (!locationIntQ && !marketIntQ) return empty;
-
-    const getPersistedState = (q: any): { isNa: boolean; numeric: number | null } | null => {
-      if (!q) return null;
-      const isNa = q?.value_jsonb?.na === true;
-      const raw = q?.value_numeric;
-      const n = raw === undefined || raw === null || String(raw).trim() === '' ? null : Number(raw);
-      return { isNa, numeric: Number.isFinite(n) ? n : null };
-    };
-
-    const ghgLocState = getPersistedState(locationTotalQ);
-    const ghgMktState = getPersistedState(marketTotalQ);
-    const tvState = getPersistedState(turnoverQ);
-
-    const computePersistBranch = (
-      intQ: any,
-      ghgState: { isNa: boolean; numeric: number | null } | null,
-    ): IntensityPersistBranch | null => {
-      if (!intQ) return null;
-      const questionId = String(intQ.question_id ?? '').trim();
-      if (intQ?.value_jsonb?.na === true) return { questionId, state: 'na', value: null };
-      if (!ghgState || ghgState.isNa || ghgState.numeric === null) return { questionId, state: 'missing', value: null };
-      if (!tvState || tvState.isNa || tvState.numeric === null || tvState.numeric === 0) return { questionId, state: 'missing', value: null };
-      return { questionId, state: 'numeric', value: ghgState.numeric / tvState.numeric };
-    };
-
-    return {
-      location: computePersistBranch(locationIntQ, ghgLocState),
-      market: computePersistBranch(marketIntQ, ghgMktState),
-    };
-  }, [normalizedSectionCode, allQuestions]);
-
-  const b3IntensityPersistSignatureRef = useRef<string>('');
-
-  useEffect(() => {
-    if (normalizedSectionCode !== 'B3' || !reportId) {
-      b3IntensityPersistSignatureRef.current = '';
-      return;
-    }
-
-    const branches = [b3IntensityPersistModel.location, b3IntensityPersistModel.market]
-      .filter((b): b is { questionId: string; state: 'numeric' | 'na' | 'missing'; value: number | null } => Boolean(b?.questionId));
-
-    if (branches.length === 0) return;
-
-    const signature = JSON.stringify(
-      branches.map((b) => ({ questionId: b.questionId, state: b.state, value: b.value })),
-    );
-
-    if (b3IntensityPersistSignatureRef.current === signature) return;
-    b3IntensityPersistSignatureRef.current = signature;
-
-    let cancelled = false;
-
-    const run = async () => {
-      const supabase = createSupabaseBrowserClient();
-
-      for (const branch of branches) {
-        const questionId = branch.questionId;
-        if (!questionId) continue;
-
-        if (branch.state === 'missing') {
-          const { error } = await supabase
-            .from('disclosure_answer')
-            .delete()
-            .eq('report_id', reportId)
-            .eq('question_id', questionId)
-            .is('repeatable_instance_id', null);
-
-          if (error || cancelled) {
-            b3IntensityPersistSignatureRef.current = '';
-            if (error) console.error('B3 intensity delete failed', { questionId, error });
-            continue;
-          }
-
-          setAnswersById((prev) => ({
-            ...prev,
-            [questionId]: { ...(prev[questionId] ?? {}), value_text: '', value_numeric: '', value_date: '', value_boolean: null, na: false },
-          }));
-          setAllQuestions((prev) =>
-            prev.map((q: any) => {
-              if (String(q?.question_id ?? '') !== questionId) return q;
-              const currentJson = (q?.value_jsonb ?? {}) as any;
-              const nextJson = { ...currentJson };
-              delete nextJson.na;
-              return { ...q, value_text: '', value_numeric: null, value_date: '', value_boolean: null, value_jsonb: Object.keys(nextJson).length > 0 ? nextJson : {} };
-            }),
-          );
-          continue;
-        }
-
-        if (branch.state === 'na') {
-          const payload: any = {
-            report_id: reportId,
-            question_id: questionId,
-            value_text: null,
-            value_numeric: null,
-            value_date: null,
-            value_boolean: null,
-            value_jsonb: { na: true },
-          };
-
-          let error: any = null;
-          try {
-            await persistFlatDisclosureAnswer(payload);
-          } catch (nextError) {
-            error = nextError;
-          }
-
-          if (error || cancelled) {
-            b3IntensityPersistSignatureRef.current = '';
-            if (error) console.error('B3 intensity NA upsert failed', { questionId, error });
-            continue;
-          }
-
-          setAnswersById((prev) => ({
-            ...prev,
-            [questionId]: { ...(prev[questionId] ?? {}), value_text: '', value_numeric: '', value_date: '', value_boolean: null, na: true },
-          }));
-          setAllQuestions((prev) =>
-            prev.map((q: any) => {
-              if (String(q?.question_id ?? '') !== questionId) return q;
-              const currentJson = (q?.value_jsonb ?? {}) as any;
-              return { ...q, value_text: '', value_numeric: null, value_date: '', value_boolean: null, value_jsonb: { ...currentJson, na: true } };
-            }),
-          );
-          continue;
-        }
-
-        // state === 'numeric': persist as value_text (intensity answer_type is text per spec)
-        const textValue = branch.value !== null ? String(branch.value) : '';
-        const payload: any = {
-          report_id: reportId,
-          question_id: questionId,
-          value_text: textValue,
-          value_numeric: null,
-          value_date: null,
-          value_boolean: null,
-          value_jsonb: {},
-        };
-
-        let error: any = null;
-        try {
-          await persistFlatDisclosureAnswer(payload);
-        } catch (nextError) {
-          error = nextError;
-        }
-
-        if (error || cancelled) {
-          b3IntensityPersistSignatureRef.current = '';
-          if (error) console.error('B3 intensity upsert failed', { questionId, error });
-          continue;
-        }
-
-        setAnswersById((prev) => ({
-          ...prev,
-          [questionId]: { ...(prev[questionId] ?? {}), value_text: textValue, value_numeric: '', value_date: '', value_boolean: null, na: false },
-        }));
-        setAllQuestions((prev) =>
-          prev.map((q: any) => {
-            if (String(q?.question_id ?? '') !== questionId) return q;
-            const currentJson = (q?.value_jsonb ?? {}) as any;
-            const nextJson = { ...currentJson };
-            delete nextJson.na;
-            return { ...q, value_text: textValue, value_numeric: null, value_date: '', value_boolean: null, value_jsonb: Object.keys(nextJson).length > 0 ? nextJson : {} };
-          }),
-        );
-      }
-    };
-
-    void run();
-    return () => { cancelled = true; };
-  }, [normalizedSectionCode, persistFlatDisclosureAnswer, reportId, b3IntensityPersistModel]);
+  // Phase 2: B3 derived totals and intensity are persisted by server-side
+  // recompute_b3_derived_values. UI keeps render-time helpers only.
 
   const displayedQuestionCount = useMemo(() => {
     if (!isBSection) return sectionQuestions.length;
@@ -3123,6 +2756,9 @@ export default function VsmeSectionClient() {
       value === undefined ||
       value === null ||
       (typeof value === 'string' && value.trim() === '');
+    const currentQuestion = (allQuestions as any[]).find(
+      (q: any) => String(q?.question_id ?? '') === questionId,
+    );
 
     try {
       if (!isNumericType && (value === undefined || value === '')) {
@@ -3175,9 +2811,6 @@ export default function VsmeSectionClient() {
         return;
       }
 
-      const currentQuestion = (allQuestions as any[]).find(
-        (q: any) => String(q?.question_id ?? '') === questionId,
-      );
       const currentJson = (((currentQuestion as any)?.value_jsonb ?? {}) as any) || {};
       const nextValueJsonb = { ...currentJson };
       delete nextValueJsonb.na;
@@ -3206,6 +2839,7 @@ export default function VsmeSectionClient() {
       }
 
       await persistFlatDisclosureAnswer(payload);
+      await triggerB3DerivedRecompute(currentQuestion);
 
       setAnswersById((prev) => {
         const current = prev[questionId] ?? {};
@@ -3335,6 +2969,7 @@ export default function VsmeSectionClient() {
           };
         }),
       );
+      await triggerB3DerivedRecompute(currentQuestion);
       await refreshCta();
     }
       
@@ -3390,6 +3025,7 @@ export default function VsmeSectionClient() {
           };
         }),
       );
+      await triggerB3DerivedRecompute(currentQuestion);
       await refreshCta();
     }
   };
@@ -3628,9 +3264,10 @@ export default function VsmeSectionClient() {
       );
 
       await syncOmittedSensitiveSummary();
-  await refreshCta();
+      await triggerB3DerivedRecompute(currentQuestion);
+      await refreshCta();
 
-  setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
+      setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
       setNaRemovedInfoById((prev) => ({
         ...prev,
         [questionId]: nextSensitive && clearNaOnMark,
@@ -5818,7 +5455,7 @@ export default function VsmeSectionClient() {
                                               <div className="mt-2 text-xs text-amber-600 leading-relaxed">
                                                 Intensity cannot be calculated because GHG emissions or Turnover (in{' '}
                                                 <Link href={b1Href} className="underline font-medium hover:text-amber-800">section B1</Link>
-                                                ) is missing or marked as N/A. Please check the GHG totals in this section and Turnover in section B1. If intensity is not available for your report, you may mark this field as N/A.
+                                                ) is missing, zero, marked as Not applicable, or omitted. Please check the GHG totals in this section and Turnover in section B1. If intensity is not available for your report, you may mark this field as Not applicable.
                                               </div>
                                             ) : item.warningKind === 'zero-turnover' ? (
                                               <div className="mt-2 text-xs text-amber-600 leading-relaxed">

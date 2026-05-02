@@ -18,6 +18,7 @@ Before proposing any solution, read and respect these docs (source of truth):
 - docs/10_product_logic.md
 - docs/11_prefill_contract.md
 - docs/12_multi_member_datapoint_pattern.md
+- docs/13_ui_visual_pattern.md
 
 These documents define the authoritative system behaviour.
 
@@ -65,6 +66,18 @@ No client-side heuristics are allowed.
 
 All authoritative logic must live in DB / RPC.
 
+Current documented exception:
+
+Render-layer activation is still partly evaluated in UI using authoritative metadata and current answers because the render RPC does not yet expose explicit activation state.
+
+This is transitional.
+
+Completion-layer activation is authoritative in CTA v2 RPC.
+
+Target architecture:
+
+Activation should become fully DB/RPC-authoritative for render, completion, and export.
+
 ---
 
 # Non-Negotiables
@@ -91,6 +104,15 @@ Stable core tables include:
 - disclosure_answer
 - vsme_datapoint
 
+Repeatable persistence, where present, must still use the same answer-state model.
+
+Repeatable entity tables / columns such as:
+
+- report_repeatable_instance
+- disclosure_answer.repeatable_instance_id
+
+do not create a second answer model.
+
 ---
 
 # RLS Rules
@@ -108,6 +130,14 @@ UI must never be treated as a security boundary.
 
 All access must be enforced at the database layer.
 
+Helper RPCs must not become authorization bypasses.
+
+This includes:
+
+- prefill_company_profile_into_open_reports
+- save_repeatable_site_answer
+- future repeatable save helpers
+
 ---
 
 # RPC Authority
@@ -124,6 +154,9 @@ DB / RPC are the source of truth for:
 UI must never recompute these rules.
 
 UI is a projection layer, not a logic layer.
+
+Helper write RPCs may persist answers or metadata,
+but they are not scope or completion authorities.
 
 ---
 
@@ -244,6 +277,10 @@ Example metadata:
 
 { "source": "company_profile" }
 
+{ "source": "user" }
+
+{ "source": "system" }
+
 ---
 
 # JSON Merge Rule (CRITICAL)
@@ -266,6 +303,14 @@ Overwriting JSON destroys metadata such as:
 - future metadata fields
 
 This must never happen.
+
+Important:
+
+- setting N/A must not destroy source
+- setting Omitted must not destroy source
+- setting source must not destroy unrelated metadata keys
+- setting N/A must remove omitted_sensitive
+- setting Omitted must remove na
 
 ---
 
@@ -290,6 +335,15 @@ Implications:
 
 N/A and Omitted must never both be true.
 
+Empty string does not count as Answered.
+
+For answer-state purposes:
+
+- empty string = no typed value
+- NULL = no typed value
+- 0 = valid answered value
+- false = valid answered value
+
 ---
 
 # Completion Semantics (CRITICAL)
@@ -313,6 +367,38 @@ INACTIVE datapoints:
 - must not be counted as Missing
 - must not be counted as Completed
 
+Completion authority:
+
+get_vsme_ctas_for_report_v2
+
+UI must not compute displayed completion totals from render rows.
+
+---
+
+# ACTIVE / INACTIVE Semantics
+
+INACTIVE is not an answer state.
+
+INACTIVE means the datapoint is currently not applicable due to activation / interaction logic.
+
+While INACTIVE:
+
+- stored answer rows may remain in disclosure_answer
+- stored typed values may remain preserved
+- stored N/A / Omitted metadata may remain preserved
+- stored state is ignored for current completion semantics
+
+Parent changes must not:
+
+- create child answers
+- delete child answers
+- mutate child answer states
+
+If child becomes ACTIVE again:
+
+- preserved values remain available
+- preserved metadata remains available
+
 ---
 
 # N/A Semantics
@@ -330,20 +416,21 @@ Rules:
 
 Important clarification:
 
-Two valid N/A-producing flows exist.
+Two N/A-related flows exist historically.
 
 Manual N/A:
 
 User explicitly marks question as N/A.
 
-Conditional child deactivation (legacy behavior):
+Conditional child deactivation legacy behavior:
 
-System clears typed values and sets value_jsonb.na = true.
+Older / pilot behavior may clear typed values and set value_jsonb.na = true.
 
 Authoritative model going forward:
 
 - inactive questions should be excluded from completion scope
 - not treated as N/A for progress purposes
+- new work should prefer non-destructive inactive behavior
 
 ---
 
@@ -367,6 +454,89 @@ Omitted represents:
 
 It is a first-class answer state, not a UI-only flag.
 
+Omitted must not automatically propagate:
+
+- from parent to child
+- from child to parent
+- from member datapoint to aggregate
+- from aggregate to member datapoints
+
+---
+
+# Source / Provenance / Ownership Semantics
+
+value_jsonb.source is provenance / ownership metadata.
+
+Known values:
+
+- company_profile
+- user
+- system
+
+source does NOT affect:
+
+- answer-state priority
+- completion semantics
+- scope
+- activation
+- RLS
+
+source DOES affect:
+
+- prefill overwrite protection
+- ownership interpretation in helper write flows
+
+Rules:
+
+- user-owned values must not be overwritten by prefill
+- company_profile-owned values may be overwritten by prefill if still eligible
+- user edit should set source = "user"
+- prefill write should set source = "company_profile"
+- system-generated write may set source = "system" where explicitly defined
+- NA/Omitted toggles must preserve source
+
+Legacy rows:
+
+- no source + no typed value → prefill-eligible
+- no source + typed value → treat as user-entered / protected from prefill overwrite
+
+---
+
+# Clear Semantics
+
+Clearing a value without N/A or Omitted makes the field Missing.
+
+For prefillable / provenance-sensitive fields:
+
+clear must not delete the answer row.
+
+Instead:
+
+- keep row in DB
+- set source = "user"
+- store datatype-specific empty value
+
+Datatype-specific cleared representation:
+
+- text / string / select / enum → empty string
+- numeric / number → NULL
+- integer → NULL
+- date → NULL
+- boolean → NULL
+
+Reason:
+
+User must be able to intentionally remove prefilled data without it being reintroduced by the next prefill run.
+
+For non-prefillable fields:
+
+delete-row behavior may still be acceptable where no metadata must be preserved.
+
+For select / enum fields:
+
+empty string means cleared / no selection,
+not a valid selected option.
+
 ---
 
 # Company Profile Prefill
@@ -380,13 +550,26 @@ prefill_company_profile_into_open_reports(company_id)
 Rules:
 
 - Only applies to open / non-submitted reports
-- Only fills missing answers
-- Never overwrites typed answers
+- Evaluated per field, not per repeatable row / instance
+- Never overwrites user-owned values
 - Must skip answers where value_jsonb.na = true
 - Must skip answers where value_jsonb.omitted_sensitive = true
 - Must record provenance:
 
 value_jsonb.source = "company_profile"
+
+A field is eligible for prefill if:
+
+- no effective value exists
+OR
+- value_jsonb.source = "company_profile"
+
+A field is not eligible if:
+
+- value_jsonb.source = "user"
+- value_jsonb.na = true
+- value_jsonb.omitted_sensitive = true
+- legacy row without source already contains a typed value
 
 UI may show hint:
 
@@ -398,17 +581,19 @@ Prefill does not affect scope or progress.
 
 # Prefill Overwrite Prohibition (CRITICAL)
 
-Prefill logic must never overwrite existing typed answers.
+Prefill logic must never overwrite user-owned answers.
 
 Allowed:
 
 - create answer row if missing
-- fill empty typed value fields
+- fill eligible empty typed value fields
+- overwrite previously prefilled fields where source = company_profile
 
 Not allowed:
 
 - replacing user-entered values
-- overwriting typed columns with company data
+- overwriting fields with source = user
+- overwriting legacy rows with typed values and no source
 - filling answers already marked with:
   - value_jsonb.na = true
   - value_jsonb.omitted_sensitive = true
@@ -423,9 +608,13 @@ Reports represent immutable snapshots of answers.
 
 Changing company profile data must not modify existing report answers.
 
-Prefill only assists with initial answer creation.
+Prefill only assists with initial answer creation for eligible fields.
 
 Historical report data must remain stable.
+
+Submitted reports must not be rewritten by prefill.
+
+Open reports may receive deterministic prefills only for eligible fields.
 
 ---
 
@@ -491,6 +680,8 @@ Important:
 - only fact datapoints count toward completion
 - technical members do not carry completion semantics
 - omitted should apply only to eligible fact datapoints
+- technical datapoints must not be marked Omitted
+- UI table rows must not become alternative completion units
 
 ---
 
@@ -520,6 +711,18 @@ If a derived datapoint is marked Omitted:
 - Omitted state takes precedence for answer-state interpretation
 - underlying value may still be stored
 
+Default rule where no datapoint-specific logic exists:
+
+For N/A inputs:
+
+- if all required inputs are N/A → derived may become N/A
+- if some inputs are Missing and not all inputs are N/A → derived should be Missing
+
+For Omitted inputs:
+
+- Omitted does not globally propagate
+- if Omitted blocks computation → derived should default to Missing unless explicitly defined otherwise
+
 ---
 
 # Questionnaire Interaction Metadata
@@ -547,8 +750,50 @@ They only influence how in-scope questions are rendered.
 
 Updated rule:
 
-- ACTIVE vs INACTIVE is determined by interaction logic
+- ACTIVE vs INACTIVE may currently be evaluated in render UI from interaction metadata and current answers
 - only ACTIVE datapoints participate in completion
+- completion activation is authoritative in CTA v2 RPC
+- long-term target is DB/RPC-authoritative activation for render as well
+
+---
+
+# Repeatable Entity Pattern
+
+Some UI flows use repeatable entity rows.
+
+Examples:
+
+- Sites
+- Subsidiaries
+
+Repeatable flows may use:
+
+- report_repeatable_instance
+- disclosure_answer.repeatable_instance_id
+
+Rules:
+
+- repeatables do not create a second answer-state model
+- each field remains a normal disclosure_answer-backed datapoint answer
+- field states still resolve as Answered / N/A / Omitted / Missing while ACTIVE
+- repeatable UI row count is not completion authority
+- empty repeatable rows are not reporting facts
+- fully empty repeatable rows should not export
+- completion remains CTA/RPC-authoritative
+
+Sites:
+
+- may use field-level prefill
+- GPS is not prefilled because it is not part of company profile / Settings
+- field-level ownership matters
+
+Subsidiaries:
+
+- current datapoints are NameOfTheSubsidiary and RegisteredAddressOfTheSubsidiary
+- MVP uses repeatable UI block
+- no automatic implicit N/A when no row is added
+- soft validation only
+- no hard blocking for partial rows
 
 ---
 
@@ -563,10 +808,13 @@ Returns:
 - resolved unit
 - guidance_text
 - example_answer
+- datapoint_kind
+- answer metadata value_jsonb
 
-This RPC defines the authoritative question dataset.
+This RPC defines the authoritative render/question dataset.
 
-UI must rely entirely on this dataset for rendering.
+UI must rely on this dataset for rendering,
+but must not use it to compute completion totals.
 
 ---
 
@@ -591,6 +839,45 @@ but must reconcile with RPC results.
 
 ---
 
+## prefill_company_profile_into_open_reports
+
+Helper write RPC.
+
+Purpose:
+
+- deterministic company-profile prefill into eligible open report fields
+
+Must not:
+
+- overwrite user-owned fields
+- bypass RLS / tenant boundaries
+- affect scope or completion
+
+---
+
+## save_repeatable_site_answer
+
+Helper write RPC where implemented.
+
+Purpose:
+
+- persist repeatable site answer fields
+- preserve provenance / ownership metadata
+
+Important parameter:
+
+p_source TEXT
+
+Rules:
+
+- p_source = "company_profile" for prefill-owned writes
+- p_source = "user" for user writes
+- p_source = NULL preserves existing source
+- metadata must be merged
+- clear for prefillable fields must preserve row and set source = user
+
+---
+
 # Output Requirements for AI Patches
 
 When proposing changes:
@@ -602,6 +889,10 @@ When proposing changes:
 - respect existing RPC contracts
 - never move completion logic to client side
 - never reinterpret omitted or na logic in UI
+- preserve value_jsonb metadata
+- preserve source ownership semantics
+- avoid destructive parent-child mutations
+- avoid destructive clear behavior for prefillable fields
 
 Always include verification steps.
 

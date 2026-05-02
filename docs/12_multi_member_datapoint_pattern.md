@@ -1,4 +1,5 @@
 MULTI-MEMBER DATAPOINT PATTERN
+
 Purpose
 
 Some VSME datapoints require dimensional breakdowns.
@@ -85,6 +86,7 @@ Aggregate datapoints are fact datapoints and:
 may carry completion semantics
 may be counted in CTA completion dataset if ACTIVE
 may be marked as N/A or Omitted if product logic allows
+
 2.2 Member datapoint
 
 Represents a qualified numeric fact.
@@ -131,6 +133,12 @@ Rules:
 
 fact datapoints → may count toward completion
 xbrl_technical datapoints → must NOT count toward completion
+
+Additional clarification:
+
+Technical member datapoints may still be useful for deterministic render structure or XBRL-style dimensional layout,
+but they must not become standalone completion-bearing questions merely because the UI renders them in a table.
+
 3. Example — B3 Energy section
 
 Rows:
@@ -235,6 +243,17 @@ UI state must never redefine:
 completion
 scope
 answer-state
+
+Additional clarification:
+
+The table layout is a rendering abstraction.
+
+It does not create a new storage model.
+
+It does not create a row-level completion model.
+
+It does not replace the underlying datapoint-level answer contract.
+
 5. Calculation rules
 
 Two interaction modes exist.
@@ -254,6 +273,11 @@ User may enter total directly.
 Member values may remain empty.
 
 This allows simplified reporting when detailed data is unavailable.
+
+Additional clarification:
+
+The UI may guide the user into one mode at a time to avoid conflicting data entry,
+but the database itself still stores values per datapoint.
 
 6. Aggregate calculation
 
@@ -286,6 +310,13 @@ This ensures:
 no conflicting data states
 deterministic calculation behavior
 predictable persistence
+
+Additional clarification:
+
+Computed / readonly presentation is a UI behavior.
+
+The persisted aggregate datapoint remains a normal disclosure_answer row when saved.
+
 7. Persistence strategy
 
 Persistence occurs per datapoint.
@@ -312,6 +343,16 @@ recompute scope
 recompute completion
 infer units
 modify other datapoints implicitly (except controlled derived sync logic)
+
+Additional clarification:
+
+When composite-card logic updates a derived or aggregate datapoint,
+that update must still be treated as a normal answer write to the correct typed column.
+
+Any derived sync must be explicit and deterministic.
+
+It must not be hidden inside generic rendering logic.
+
 8. Clear semantics
 
 Empty string represents clear datapoint.
@@ -333,6 +374,47 @@ set Omitted automatically
 
 Those are explicit user actions.
 
+Updated clarification:
+
+The historical delete-row behavior above is acceptable only for datapoints where no metadata or ownership state must be preserved.
+
+Current broader answer contract distinguishes between:
+
+non-prefillable fields
+prefillable / provenance-sensitive fields
+
+For non-prefillable numeric composite datapoints:
+
+clearing may delete the row
+OR may keep a row with NULL typed value
+
+Both are Missing if no N/A or Omitted flag is present.
+
+For prefillable or provenance-sensitive fields:
+
+clearing must NOT delete the row.
+
+Instead:
+
+row remains in DB
+typed value is cleared according to datatype
+value_jsonb.source = 'user' where the user intentionally cleared the field
+
+Datatype-specific cleared representation:
+
+text / string / select / enum → empty string
+numeric / number → NULL
+integer → NULL
+date → NULL
+boolean → NULL
+
+Important clarification:
+
+Most B3 multi-member numeric datapoints are not currently company-profile prefilled.
+For those datapoints, delete-row clear behavior may still be acceptable.
+
+However, future reusable multi-member patterns must check whether the datapoint participates in prefill / ownership logic before using delete-row clear behavior.
+
 9. Zero handling
 
 Zero is a valid value.
@@ -346,6 +428,12 @@ Examples:
 0 + 0 → subtotal = 0
 
 Zero values must always be persisted.
+
+Additional clarification:
+
+0 must not be confused with NULL.
+
+false-like numeric checks must not be used to determine whether a numeric answer exists.
 
 10. Deterministic DB states
 
@@ -390,6 +478,12 @@ Consistency is handled at:
 
 UI layer (interaction rules)
 optional derived logic
+
+Additional clarification:
+
+A partially entered composite row may be visually incomplete,
+but completion semantics must still come from CTA v2 rather than local table interpretation.
+
 11. Debounced persistence
 
 Detail inputs use debounce persistence.
@@ -403,6 +497,13 @@ Reasons:
 avoid race conditions
 reduce DB writes
 ensure stable subtotal calculations
+
+Additional clarification:
+
+Debounced persistence must still converge to deterministic DB state.
+
+UI debounce timing must not affect final answer-state classification.
+
 12. Technical datapoints
 
 Some datapoints represent structural XBRL elements.
@@ -426,6 +527,13 @@ must have datapoint_kind = 'xbrl_technical'
 must NOT count toward completion
 must NOT be marked as Omitted
 may be required for deterministic render structure
+
+Additional clarification:
+
+Technical datapoints must also not be treated as N/A targets unless explicitly defined by a future product contract.
+
+They are structural, not user answer-state units.
+
 13. Completion semantics (CRITICAL ADDITION)
 
 Multi-member pattern does NOT define its own completion model.
@@ -449,6 +557,23 @@ A single visual table row may represent multiple datapoints.
 Completion is still calculated per datapoint, not per row.
 
 UI must never collapse multiple datapoints into a single completion unit.
+
+Additional clarification:
+
+Completed means:
+
+Answered + N/A + Omitted
+
+Missing means:
+
+Total − Completed
+
+where Total is the authoritative CTA completion denominator.
+
+Additional clarification:
+
+A composite table may contain values that are visually grouped together,
+but CTA v2 remains the only authority for displayed progress counts.
 
 14. Omitted / N/A behavior in composite cards
 
@@ -478,7 +603,57 @@ Omitted / N/A must NOT:
 propagate automatically across members
 propagate automatically to aggregate
 redefine calculation logic
-15. Reusability
+
+Additional clarification:
+
+If a user marks an aggregate datapoint as Omitted,
+member datapoints are not automatically Omitted.
+
+If a user marks a member datapoint as Omitted,
+the aggregate datapoint is not automatically Omitted.
+
+Any derived reaction must be explicitly defined per product flow.
+
+15. Derived / computed datapoints in multi-member flows
+
+Some aggregate or total datapoints may be computed from member datapoints.
+
+Examples:
+
+row total from renewable + non-renewable
+grand total from row totals
+GHG totals from Scope 1 / Scope 2 inputs
+intensity from emissions / turnover
+
+Current rule:
+
+Derived behavior is not globally standardized across all datapoints.
+
+Default recommendation where no explicit flow-specific rule exists:
+
+If all required inputs are N/A:
+
+→ derived datapoint may become N/A
+
+If some inputs are Missing and not all required inputs are N/A:
+
+→ derived datapoint should be Missing
+
+If an input is Omitted and the value is required for computation:
+
+→ derived datapoint should default to Missing unless datapoint-specific logic says otherwise
+
+Important semantic distinction:
+
+N/A means not applicable.
+
+Omitted means applicable but intentionally withheld.
+
+Therefore:
+
+Omitted must not globally auto-propagate to derived datapoints.
+
+16. Reusability
 
 This pattern is reusable for:
 
@@ -489,6 +664,17 @@ Scope emissions breakdowns
 Revenue segmentation
 
 Future table-style questionnaire inputs should follow this pattern.
+
+Additional reusable implementation rule:
+
+Before reusing this pattern for a new section, confirm:
+
+which datapoints are fact vs xbrl_technical
+which datapoints are completion-bearing
+which values are user-entered vs computed
+whether Omitted / N/A are allowed per datapoint
+whether clear should delete row or preserve metadata
+whether any fields participate in prefill / ownership logic
 
 Final principle
 

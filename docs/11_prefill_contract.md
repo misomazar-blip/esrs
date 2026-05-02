@@ -89,6 +89,62 @@ even when typed value columns are empty.
 
 ---
 
+## 3.1 Field-Level Eligibility (CRITICAL UPDATE)
+
+Prefill eligibility is evaluated **per field**, not per row / instance.
+
+A field is eligible for prefill if:
+
+- no effective value exists
+OR
+- value_jsonb.source = 'company_profile'
+
+A field is NOT eligible if:
+
+- value_jsonb.source = 'user'
+- value_jsonb.na = true
+- value_jsonb.omitted_sensitive = true
+
+This applies even within the same repeatable instance.
+
+Example:
+
+Site row:
+
+- address → prefilled
+- city → user edited
+
+→ prefill may update address, but must not touch city
+
+---
+
+## 3.2 Legacy Row Handling
+
+Legacy rows are rows without value_jsonb.source.
+
+Rules:
+
+Case A:
+
+- no source
+- no typed value
+
+→ eligible for prefill
+
+Case B:
+
+- no source
+- has typed value
+
+→ treat as user-entered → NOT eligible for prefill
+
+Important:
+
+- empty string is treated as no value
+- NULL is treated as no value
+
+---
+
 # 4. Overwrite Protection (CRITICAL)
 
 Prefill must never overwrite existing user answers.
@@ -97,13 +153,14 @@ Allowed:
 
 - create answer row if none exists
 - populate typed value column when empty
+- overwrite values previously set by prefill (source = company_profile)
 
 Not allowed:
 
 - replace user-entered values
-- overwrite typed columns containing data
+- overwrite fields where source = 'user'
 
-If any typed value exists, prefill must skip that answer.
+If any typed value exists and is owned by user, prefill must skip that field.
 
 User answers always take precedence.
 
@@ -157,6 +214,29 @@ This metadata does not affect:
 - validation
 - export readiness
 - scope determination
+
+---
+
+## 6.1 Ownership Model (NEW)
+
+Prefill establishes **ownership** of a field.
+
+Ownership states:
+
+- source = company_profile → system-owned (prefill-controlled)
+- source = user → user-owned (locked from prefill)
+
+Rules:
+
+- prefill may overwrite only system-owned fields
+- prefill must never overwrite user-owned fields
+- user edit must switch ownership to user
+
+This ensures prefill is:
+
+- idempotent
+- predictable
+- non-destructive
 
 ---
 
@@ -334,6 +414,30 @@ Reason:
 - Preserved hidden typed values must remain untouched
 
 Prefill must treat Omitted with the same or stricter protection than N/A.
+
+---
+
+# 16. Clear vs Prefill Interaction (NEW)
+
+For fields participating in prefill:
+
+Clearing a value must not re-enable prefill.
+
+Rules:
+
+- clear must keep the row in DB
+- clear must set source = 'user'
+- clear must store empty value ("" or NULL depending on type)
+
+Result:
+
+- field becomes user-owned
+- prefill must no longer apply
+
+Rationale:
+
+User must be able to intentionally remove prefilled data
+without it being reintroduced by subsequent prefill runs.
 
 ---
 

@@ -17,6 +17,7 @@ Always reference:
 - 10_product_logic.md
 - 11_prefill_contract.md
 - 12_multi_member_datapoint_pattern.md
+- 13_ui_visual_pattern.md
 - AI_CONTEXT.md
 
 Non-negotiables:
@@ -40,6 +41,14 @@ Non-negotiables:
 - Omitted is a first-class answer state and counts as completed
 - Omitted and N/A are mutually exclusive
 - Setting Omitted must preserve existing typed values by default unless product logic explicitly states otherwise
+- value_jsonb metadata must be merged, never blindly overwritten
+- source metadata must be preserved unless intentionally changed by the write flow
+- source = user must not be overwritten by prefill
+- prefill eligibility is per field, not per repeatable instance
+- clear behavior for prefillable fields must preserve user intent and source ownership
+- repeatable entity flows do not create a second answer-state model
+- repeatable UI row count must never become completion authority
+- helper write RPCs must not become authorization bypasses
 
 Preferred RPC for render/question loading:
 
@@ -62,6 +71,8 @@ disclosure_question → metadata definition
 disclosure_answer → report snapshot answers
 vsme_datapoint → canonical datapoint semantics
 report → scope configuration
+value_jsonb.source → provenance / ownership metadata, not answer-state authority
+ACTIVE / INACTIVE → runtime activation, not stored answer-state flag
 
 Questionnaire UX metadata:
 
@@ -80,6 +91,12 @@ They must never define:
 Scope authority always comes from RPC.
 
 Progress / completion totals always come from completion RPC, not raw question counting.
+
+Current activation split:
+
+- render activation is currently evaluated in UI from authoritative metadata and current answers
+- completion activation is authoritative in get_vsme_ctas_for_report_v2
+- target architecture is DB/RPC-authoritative activation for render, completion, and export
 
 ---
 
@@ -117,6 +134,11 @@ Critical rules:
 - inactive datapoints are excluded from completion scope.
 - Omitted is a valid completed state.
 - Omitted > N/A > Answered > Missing.
+- value_jsonb must be merged, not overwritten.
+- source metadata must be preserved unless intentionally changed.
+- source = user must not be overwritten by prefill.
+- repeatable flows remain disclosure_answer-backed and do not create a second answer model.
+- clear behavior for prefillable fields must not delete ownership metadata.
 
 Never mix these responsibilities.
 
@@ -152,6 +174,10 @@ Constraints:
 - No client-side unit logic
 - No client-side progress logic that overrides CTA
 - No client-side completion logic that reinterprets Answered / N/A / Omitted
+- No client-side overwrite of value_jsonb metadata
+- Preserve source ownership semantics
+- Preserve Omitted hidden typed values unless explicitly changing product logic
+- Preserve non-destructive inactive child behavior
 - Minimal change limited to this file
 
 Goal:
@@ -182,6 +208,14 @@ Do not confuse completed with answered_count.
 
 Do not infer Omitted from missing input visibility alone.
 Do not treat hidden inactive rows as Missing.
+
+Additional frontend rules:
+
+- If editing a prefilled value, set source = user where the save flow supports it.
+- If clearing a prefillable field, do not delete the row; preserve source = user.
+- If clearing non-prefillable fields, delete-row behavior may be acceptable only if no metadata must be preserved.
+- Repeatable row state must reconcile to DB row identity, not only local UI state.
+- Repeatable row count is not completion authority.
 
 ---
 
@@ -226,6 +260,16 @@ Example use cases:
 
 Do not introduce schema changes merely to work around answer-state handling if the existing `value_jsonb` contract already supports the required behavior.
 
+Do not introduce schema changes merely to work around prefill ownership unless source metadata is explicitly insufficient.
+
+If changing repeatable persistence:
+
+- confirm current report_repeatable_instance schema from introspection
+- confirm disclosure_answer.repeatable_instance_id existence
+- confirm uniqueness strategy
+- confirm RLS policies
+- update 02_db_schema.sql, 02_schema_map.md, 03_rpc_contracts.md, and 05_rls_policies.md
+
 ---
 
 # 4 – RPC Change Request
@@ -252,6 +296,9 @@ Constraints:
 - do not silently change render dataset into completion dataset
 - do not silently remove technical rows needed for deterministic rendering support
 - do not silently move completion logic into render RPC
+- preserve RLS / tenant boundaries
+- preserve value_jsonb metadata
+- preserve source ownership semantics where applicable
 
 Return:
 
@@ -275,6 +322,14 @@ If updating CTA v2 semantics, preserve these rules unless explicitly changing th
 - omitted_count counts explicit `value_jsonb.omitted_sensitive = true`
 - inactive datapoints are excluded from completion scope
 - technical datapoints are excluded from completion scope
+
+If updating helper write RPCs:
+
+- metadata must be merged, not overwritten
+- p_source = user must protect from future prefill overwrite
+- p_source = company_profile marks prefill-owned writes
+- p_source = NULL should preserve existing source where the contract says so
+- helper write RPCs must not become scope, progress, or activation authorities
 
 ---
 
@@ -308,6 +363,8 @@ Return:
 Never store metadata in disclosure_answer.
 
 Never use metadata-only changes to patch completion bugs that belong in CTA / answer-state logic.
+
+Never use question text or help text to infer unit, source, answer-state, or activation behavior.
 
 ---
 
@@ -355,6 +412,8 @@ Additional rule:
 
 - interaction logic may determine ACTIVE vs INACTIVE rendering state
 - but completion totals must still come from CTA RPC, not metadata interpretation alone
+- parent changes must not create, delete, or mutate child answer rows in new work
+- inactive children may retain stored values and metadata
 
 ---
 
@@ -388,6 +447,13 @@ Remember:
 
 shared metadata readability is not the same as tenant data visibility.
 
+Additional checks:
+
+- helper RPCs must not write across company boundaries
+- prefill helper must respect company/report access
+- repeatable helper must respect parent report/company access
+- source metadata must not be used as an access-control substitute
+
 ---
 
 # 8 – RPC Version Migration
@@ -420,6 +486,13 @@ Map fields explicitly:
 
 Do not preserve old ambiguous `answered` semantics in new UI code.
 
+Also verify:
+
+- Omitted is counted in completed
+- INACTIVE rows are excluded
+- xbrl_technical rows are excluded
+- temporary Scope 3 exclusions still behave as documented
+
 ---
 
 # 9 – SECURITY DEFINER Audit
@@ -442,6 +515,8 @@ Also verify:
 
 - no unintended RLS bypass
 - no unrestricted tenant data exposure
+- helper write functions include explicit membership checks where needed
+- repeatable helper functions cannot cross company/report boundary
 
 ---
 
@@ -477,6 +552,13 @@ If auditing slow UI after Omitted or interaction-state changes, verify whether t
 - client-side reconciliation
 
 before proposing structural changes.
+
+If auditing repeatable flows, also verify:
+
+- repeatable_instance joins
+- N+1 client fetching
+- excessive debounce writes
+- unnecessary CTA refreshes after local-only state changes
 
 ---
 
@@ -516,6 +598,8 @@ Always identify whether the bug is in:
 - UI source-of-truth mismatch
 - persistence logic
 - RLS / trigger layer
+- prefill ownership / source logic
+- repeatable instance identity
 
 Also verify whether the issue involves:
 
@@ -523,6 +607,9 @@ Also verify whether the issue involves:
 - inactive rows being counted incorrectly
 - typed values preserved but hidden under Omitted
 - stale sticky header mapping
+- source=user overwritten by prefill
+- clear deleted metadata that should have been preserved
+- repeatable row count confused with completion denominator
 
 ---
 
@@ -565,6 +652,10 @@ Also verify:
 7. If Omitted behavior exists, frontend respects state priority:
 
 - Omitted > N/A > Answered > Missing
+
+8. If source behavior exists, frontend type includes value_jsonb/source where needed.
+
+9. If repeatable behavior exists, frontend type includes repeatable_instance_id where needed.
 
 ---
 
@@ -614,6 +705,8 @@ Verify:
 4. single source of truth visibility function
 5. render logic uses same visibility state
 6. answer-state updates still follow disclosure_answer contract
+7. parent changes do not destructively mutate child answers
+8. CTA v2 excludes inactive datapoints
 
 Return:
 
@@ -630,6 +723,7 @@ Also verify:
 - whether child questions should be ACTIVE or INACTIVE
 - whether inactive children are still leaking into completion counts
 - whether Omitted is being incorrectly propagated between parent and child
+- whether N/A is being incorrectly propagated between parent and child
 
 ---
 
@@ -659,6 +753,8 @@ Constraints:
 - zero must be handled explicitly
 - technical/member rows may exist in render dataset
 - completion totals still come from CTA/progress layer
+- Omitted / N/A apply per eligible datapoint, not automatically across the whole card
+- clear behavior must respect metadata / source requirements
 
 Return:
 
@@ -670,6 +766,8 @@ Additional rules:
 
 - omitted behavior, if supported, applies only to eligible fact datapoints
 - technical/member rows must not become completion-bearing solely because they render inside one composite card
+- derived behavior under Missing / N/A / Omitted inputs must be explicit and deterministic
+- Omitted should not globally propagate into derived datapoints unless explicitly defined
 
 ---
 
@@ -708,6 +806,7 @@ Also verify:
 - inactive question exclusions
 - omitted_count handling
 - whether hidden readonly Omitted rows are being mistaken for Missing or vice versa
+- whether repeatable UI row count is being confused with datapoint completion denominator
 
 ---
 
@@ -733,6 +832,8 @@ Recommended functions to snapshot:
 - get_vsme_questions_for_report_v2
 - get_vsme_ctas_for_report
 - get_vsme_ctas_for_report_v2
+- prefill_company_profile_into_open_reports
+- save_repeatable_site_answer
 
 Return:
 
@@ -758,6 +859,10 @@ Prefer:
 - CTA as source of truth for displayed completion totals
 - separation of render and completion concerns
 - preserving stored typed values when Omitted is set, unless product logic explicitly requires something else
+- preserving source metadata across answer-state transitions
+- non-destructive parent-child activation behavior
+- per-field prefill eligibility
+- repeatable flows that remain datapoint/answer-row based
 
 Avoid:
 
@@ -770,5 +875,9 @@ Avoid:
 - treating render rows as authoritative progress totals
 - conflating Missing with Omitted
 - conflating inactive questions with N/A
+- overwriting value_jsonb
+- deleting prefillable rows to represent clear
+- letting prefill overwrite user-owned answers
+- treating repeatable UI row count as completion denominator
 
 DB and RPC remain the single source of truth.

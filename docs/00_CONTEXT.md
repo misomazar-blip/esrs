@@ -25,6 +25,13 @@ Missing answers are shown calmly.
 N/A is valid and counts as complete (not missing).
 Omitted (sensitive) is valid and counts as complete.
 
+Additional current product clarification:
+
+company-profile prefill is a UX acceleration mechanism only
+prefill must never become a second reporting authority
+repeatable entity flows (Sites, Subsidiaries) must still resolve to the same answer-state and persistence model as normal datapoints
+user intent must be preserved even when it means keeping a field empty after prefill was once available
+
 2. VSME Module Strategy
 
 Platform supports:
@@ -108,6 +115,12 @@ Omitted
 
 INACTIVE is not an answer-state flag.
 
+Additional clarification:
+
+INACTIVE is a runtime applicability outcome.
+It may coexist with preserved stored answer data in disclosure_answer,
+but it has no effective completion meaning while the datapoint remains inactive.
+
 4. Answer State Model
 
 Each in-scope ACTIVE question/datapoint can be in one of these states:
@@ -171,6 +184,12 @@ Including:
 0
 false
 
+Additional clarification:
+
+For answer-state evaluation, empty string must not count as an answered value.
+Operationally, empty string is treated like no typed value unless higher-priority flags
+(N/A or Omitted) are present.
+
 4.1 Stored State vs Effective Runtime State
 
 A datapoint may retain stored answer data in disclosure_answer even when it later becomes INACTIVE.
@@ -185,6 +204,11 @@ An INACTIVE datapoint therefore may retain stored answer data,
 but has no effective answer state for current completion evaluation.
 
 This preserves prior user input without destructive parent-driven mutations.
+
+Additional clarification:
+
+This same preservation principle also applies to user-owned cleared states in prefillable flows:
+the absence of current visible value must not be confused with permission to repopulate the field automatically.
 
 5. Question Metadata Model
 
@@ -315,6 +339,11 @@ unit resolution
 
 UI may update optimistically but must reconcile with RPC state.
 
+Additional clarification:
+
+Helper write flows such as prefill or repeatable-save RPCs are deterministic support actions.
+They must never become alternative authorities for scope, completion, or answer-state classification.
+
 9.1 Activation Evaluation Model
 
 Activation evaluation is currently split by usage.
@@ -333,6 +362,20 @@ get_vsme_ctas_for_report_v2 is the authority for completion-layer activation fil
 
 This is a transitional architecture.
 Render activation authority and completion activation authority are not yet unified in one layer.
+
+Additional target clarification:
+
+The long-term target remains:
+DB/RPC = single activation authority
+
+This means:
+
+render activation
+completion activation
+export activation
+
+should eventually resolve from explicit server-side activation state,
+with UI reduced to projection rather than evaluation.
 
 10. RPC Contract Versioning
 
@@ -372,6 +415,12 @@ prefill_company_profile_into_open_reports
 
 Used for deterministic prefill of missing B1 answers from company profile.
 
+Additional helper RPC note:
+
+Helper write RPCs may also carry answer provenance / ownership metadata
+where applicable.
+This includes repeatable save flows that write value_jsonb.source.
+
 10.1 CTA v2 Adoption
 
 For the following UI layers, CTA v2 is the authoritative completion source:
@@ -399,6 +448,7 @@ Ensures:
 auditability
 deterministic exports
 forward compatibility.
+
 12. Tech Stack
 
 Frontend:
@@ -431,6 +481,26 @@ This exception applies to render-layer ACTIVE / INACTIVE evaluation only.
 
 It does not change the core direction that scope and completion logic should remain RPC-authoritative.
 
+12.2 Current UX / Interaction Exception
+
+Repeatable entity sections (such as Sites and Subsidiaries) may carry richer local UI interaction logic
+than simple single-field questions.
+
+Examples include:
+
+repeatable add/remove row flows
+row-local save orchestration
+prefill hinting
+soft row-level validation / helper messaging
+row-local clear behavior
+
+This does not change the architectural rule that:
+
+scope remains RPC-authoritative
+completion remains RPC-authoritative
+answer-state remains disclosure_answer-based
+ownership / provenance remains metadata-driven rather than UI-derived
+
 13. Core Database Model (STABLE)
 
 Core tables:
@@ -451,6 +521,14 @@ Strict separation:
 Company profile ≠ report answers.
 
 Report-facing values always live in disclosure_answer.
+
+Additional current structures used in repeatable flows:
+
+report_repeatable_instance
+disclosure_answer.repeatable_instance_id
+
+These extend persistence shape for repeatable entities,
+but do not create a second answer-state model.
 
 14. Role Model
 
@@ -487,6 +565,11 @@ render activation is currently evaluated in UI because explicit activation state
 
 No new client-side scope or completion logic should be introduced beyond this current exception.
 
+Additional guardrail:
+
+Prefill ownership and provenance must not be inferred ad hoc in UI.
+Where source metadata exists, write flows must preserve and update it deterministically.
+
 16. Sections Panel – Scope-Derived Structure
 
 Sections panel uses CTA dataset as the authoritative source.
@@ -511,6 +594,7 @@ This guarantees:
 consistent progress
 correct exclusion of technical datapoints
 deterministic completion counts.
+
 17. Render Dataset vs Completion Dataset (CRITICAL)
 
 Two different datasets exist.
@@ -575,6 +659,17 @@ progress
 missing counts
 
 Render dataset must not be used to derive completion.
+
+Additional clarification:
+
+Presence in render dataset must not be used as a proxy for:
+
+visibility
+completion inclusion
+current activation state
+export inclusion
+
+These must remain governed by the relevant authoritative layer.
 
 18. Temporary B3 Scope-3 Handling
 
@@ -701,6 +796,7 @@ may be returned by RPC
 are never rendered as question cards
 never count toward completion totals
 cannot be marked as Omitted
+
 Parent → child behaviour
 
 Parent questions may control child visibility.
@@ -742,6 +838,14 @@ If the parent later becomes true again:
 
 child becomes ACTIVE again
 previously stored child values remain available
+
+Additional clarification:
+
+Repeatable entity flows such as Subsidiaries may be rendered through separate standalone/render splitting logic
+rather than direct question_group binding.
+This is a UI structuring choice only.
+It does not change answer-state or completion authority.
+
 20. Multi-Member Datapoint Pattern (Composite Cards)
 
 Some VSME datapoints use XBRL member structures.
@@ -801,6 +905,40 @@ Current enforcement status:
 
 na AND omitted_sensitive mutual exclusivity is currently treated as an application-level rule
 DB-level enforcement is not guaranteed unless explicitly defined elsewhere in schema / trigger logic
+
+Additional provenance clarification:
+
+source is informational ownership / provenance metadata only.
+
+Recognized current values include:
+
+company_profile
+user
+system
+
+source does not affect:
+
+scope
+completion semantics
+activation semantics
+answer-state priority
+
+Answer-state priority remains:
+
+Omitted > N/A > Answered > Missing
+
+regardless of source value.
+
+Legacy compatibility clarification:
+
+Rows without source metadata must be interpreted conservatively:
+
+no source + no typed value
+→ may be treated as prefill-eligible
+
+no source + typed value present
+→ must be treated as user-entered / protected from prefill overwrite
+
 22. Company Profile vs Report Snapshot Model
 
 Company profile:
@@ -824,6 +962,17 @@ Example:
 ListOfOmittedDisclosuresDeemedToBeClassifiedOrSensitiveInformation
 → auto-generated summary datapoint for omitted disclosures
 
+Additional clarification:
+
+Prefill ownership is now effectively evaluated per field, not per repeatable instance.
+A repeatable row may therefore contain a mix of:
+
+prefill-owned fields
+user-owned fields
+non-prefillable fields
+
+This is valid and does not introduce a second persistence model.
+
 22.1 Derived Datapoints
 
 Derived datapoint behavior is currently not standardized globally.
@@ -840,6 +989,13 @@ No global rule should be assumed.
 
 Derived datapoints must not be considered audit-stable unless explicitly defined per datapoint.
 
+Recommended current default:
+
+NA may propagate only where all required inputs are NA.
+Omitted does not globally propagate.
+If Omitted blocks computation and no explicit datapoint-specific rule exists,
+derived datapoint should default to Missing.
+
 22.2 Export Behavior for INACTIVE Datapoints
 
 Export behavior for INACTIVE datapoints is not yet explicitly defined in the current contract.
@@ -850,6 +1006,11 @@ UI rendering
 completion calculation
 
 Export treatment must be defined separately.
+
+Current directional note:
+
+empty repeatable rows should not be exported
+but broader export treatment for inactive datapoints remains an explicit open contract area
 
 23. VSC AI
 
@@ -890,6 +1051,15 @@ verification steps
 Scope must never be implemented client-side.
 Completion must never be implemented client-side.
 
+Additional current AI note:
+
+For repeatable entity features, AI patches must preserve:
+
+source metadata
+clear-vs-delete behavior
+per-field prefill ownership
+existing repeatable_instance persistence shape
+
 24. Docs Update Workflow
 
 Docs maintenance process:
@@ -899,6 +1069,7 @@ GPT performs light updates only.
 GPT returns the full updated file.
 Replace file in /docs.
 VSC AI reads /docs as source of truth.
+
 25. System Data Flow (Mental Model)
 
 This section describes the high-level data flow of the reporting system.
@@ -945,6 +1116,18 @@ Current implementation note:
 
 render activation is currently evaluated in UI
 completion activation is currently evaluated in CTA v2 RPC
+
+Additional interaction note:
+
+Some helper write flows now include provenance / ownership semantics:
+
+company profile prefill
+repeatable entity save flows
+manual clear behavior for prefillable fields
+
+These remain write-flow mechanics only.
+They do not alter the source-of-truth principle.
+
 26. RPC Responsibility Map
 
 The system uses a small set of authoritative RPC functions.
@@ -974,3 +1157,9 @@ inactive questions
 RPC layer is responsible for enforcing this separation.
 
 UI must never implement these filtering rules independently for completion.
+
+Additional current helper responsibility note:
+
+save_repeatable_site_answer and similar write helpers are persistence helpers only.
+They are not scope, progress, or activation authorities.
+They must preserve metadata and ownership semantics defined by the answer / prefill contracts.

@@ -55,6 +55,13 @@ Do NOT drop constraints without full migration planning
 
 Schema is considered stable.
 
+Additional repeatable note:
+
+If repeatable answer persistence uses repeatable_instance_id in the active schema,
+the uniqueness strategy must be verified from DB introspection before modifying write logic.
+
+Do not infer repeatable uniqueness rules client-side.
+
 3) Attachments / comments RLS model
 
 Tables affected:
@@ -79,7 +86,7 @@ access model is inconsistent with the rest of the system
 Future fix should:
 
 migrate policies to company_member-based access
-optionally align with topic permissions
+optionally align with topic permissions if needed
 
 Important:
 
@@ -88,6 +95,7 @@ Do not silently change RLS behavior without updating:
 05_rls_policies.md
 test matrix
 migration plan
+
 4) Company profile vs report snapshot model
 
 Company data (table company) represents current master data.
@@ -105,7 +113,7 @@ reports remain stable historical records
 
 Company profile data may only be used for:
 
-prefill of missing answers.
+prefill of missing / eligible answers.
 
 Prefill occurs via RPC:
 
@@ -116,6 +124,16 @@ This preserves:
 report integrity
 auditability
 deterministic exports
+
+Additional clarification:
+
+Open reports may receive deterministic prefills only for eligible fields.
+
+Submitted reports must never be rewritten by prefill.
+
+User-owned fields in open reports must still be treated as report snapshot data,
+not live company profile data.
+
 5) Prefill RPC scope limitations
 
 Helper RPC:
@@ -140,7 +158,23 @@ Requirements for expansion:
 
 deterministic mapping
 no client heuristics
-never overwrite typed answers
+never overwrite user-owned answers
+respect N/A and Omitted
+preserve source metadata
+remain per-field, not per-instance
+
+Additional current limitation:
+
+Prefill ownership is tracked using lightweight value_jsonb.source metadata rather than a separate ownership table.
+
+This is intentional for MVP.
+
+Future improvement may introduce:
+
+explicit provenance schema
+audit trail of prefill events
+field-level ownership reset mechanism
+
 6) Prefill does not affect submitted reports
 
 Prefill RPC intentionally ignores reports where:
@@ -201,7 +235,7 @@ Overrides typed value presence for answer-state interpretation.
 
 source
 
-Indicates origin of the answer value.
+Indicates origin / ownership of the answer value.
 
 Possible values:
 
@@ -209,11 +243,26 @@ company_profile
 user
 system
 
+source does not affect:
+
+scope
+activation
+completion
+answer-state priority
+RLS
+
+source does affect:
+
+prefill overwrite protection
+helper write ownership behavior
+
 Future evolution may introduce:
 
 stricter metadata schema
 additional metadata keys
 JSON schema validation
+DB-level metadata constraints
+
 8) JSON merge safety relies on application discipline
 
 Correct metadata updates must merge JSON objects, not overwrite them.
@@ -240,6 +289,17 @@ Introduce a DB trigger guardrail preventing destructive overwrites.
 
 This is not implemented yet.
 
+Additional risk:
+
+NA / Omitted / source interactions are currently protected by application save-flow discipline.
+
+Mutual exclusivity of:
+
+value_jsonb.na
+value_jsonb.omitted_sensitive
+
+is treated as application-level behavior unless DB-level enforcement is explicitly added and documented elsewhere.
+
 9) RPC helper coupling to question catalog
 
 Prefill RPC logic depends on deterministic mapping between:
@@ -264,6 +324,12 @@ non-deterministic behavior
 
 Prefill must remain catalog-driven.
 
+Additional current risk:
+
+Repeatable prefill flows require field-level eligibility.
+
+Instance-level gating caused previous instability and must not be reintroduced.
+
 10) Deterministic scope authority lives in RPC
 
 Scope determination is centralized in RPC functions, primarily:
@@ -284,6 +350,13 @@ This constraint simplifies:
 debugging
 auditability
 deterministic exports
+
+Known exception:
+
+Render-layer activation is currently still evaluated in UI from authoritative metadata and current answers because render RPC does not expose explicit activation state.
+
+This is documented as transitional architecture, not permission to implement broader client-side scope logic.
+
 11) Render dataset vs completion dataset
 
 Two RPC datasets exist and are intentionally different.
@@ -334,6 +407,11 @@ Legacy note:
 
 get_vsme_ctas_for_report remains temporarily for backward compatibility only.
 New UI must use get_vsme_ctas_for_report_v2.
+
+Additional known risk:
+
+Debug panels or support views may show stored rows from render dataset.
+Such views must not be interpreted as authoritative completion output.
 
 12) Pack expansion relies on datapoint mapping
 
@@ -421,6 +499,14 @@ They are purely UX structuring metadata.
 
 Scope and progress remain controlled by RPC logic.
 
+Current limitation:
+
+Some render-layer activation behavior is still evaluated in UI using these metadata tables.
+
+This is allowed only for the documented transitional render-activation flow.
+
+It must not become a second source of truth for completion.
+
 16) Cross-section derived datapoint coupling
 
 Some datapoints depend on values from other sections.
@@ -453,6 +539,23 @@ DB-level derived datapoint triggers
 deterministic recomputation RPC
 
 This is not implemented yet.
+
+Known limitation:
+
+Derived datapoint behavior is not globally standardized across all datapoints.
+
+Default recommendation where no datapoint-specific rule exists:
+
+all required inputs N/A
+→ derived may become N/A
+
+some inputs Missing and not all inputs are N/A
+→ derived should be Missing
+
+Omitted input blocks computation
+→ derived should default to Missing unless explicitly defined otherwise
+
+Omitted must not globally propagate into derived datapoints.
 
 17) Temporary B3 completion exclusions
 
@@ -559,6 +662,15 @@ Until then:
 
 render activation = UI responsibility
 completion activation = RPC responsibility
+
+Target direction:
+
+DB/RPC should become the single activation authority for:
+
+render
+completion
+export
+
 20) Stored answer vs effective state
 
 Answers stored in disclosure_answer may not reflect effective runtime state.
@@ -579,5 +691,160 @@ Effective answer-state must always be resolved using:
 Omitted > N/A > Answered > Missing
 
 and only for ACTIVE datapoints in completion dataset.
+
+21) Clear vs delete behavior
+
+Older simple answer flows may delete disclosure_answer rows when a value is cleared.
+
+This remains acceptable only where no metadata or ownership state must be preserved.
+
+Known limitation:
+
+Prefillable / provenance-sensitive fields cannot use delete-row clear behavior,
+because deletion may make the field eligible for prefill again.
+
+Current rule:
+
+For prefillable fields:
+
+clear must keep row in DB
+clear must set source = user
+clear must store datatype-specific empty value
+
+Datatype-specific clear representation:
+
+text / string / select / enum → empty string
+numeric / number → NULL
+integer → NULL
+date → NULL
+boolean → NULL
+
+For non-prefillable fields:
+
+delete-row behavior may still be acceptable.
+
+Future improvement:
+
+standardize clear behavior across all save helpers.
+
+22) Repeatable entity model
+
+Repeatable entity flows are currently supported through UI/helper patterns.
+
+Examples:
+
+Sites
+Subsidiaries
+
+Where present, they may use:
+
+report_repeatable_instance
+disclosure_answer.repeatable_instance_id
+
+Known limitation:
+
+Repeatable entity support is still evolving.
+
+Rules:
+
+repeatables do not create a second answer-state model
+completion remains CTA/RPC-authoritative
+field-level answer state still uses disclosure_answer
+empty repeatable rows are not reporting facts
+fully empty repeatable rows should not export
+
+Open areas:
+
+export representation for explicit N/A / Omitted inside repeatable rows
+validation strictness for partial rows
+future parent activation for subsidiaries
+repeatable uniqueness details if schema differs between environments
+
+23) Subsidiaries MVP validation
+
+Subsidiaries currently use a soft-validation MVP model.
+
+Current datapoints:
+
+NameOfTheSubsidiary
+RegisteredAddressOfTheSubsidiary
+
+Current product behavior:
+
+repeatable UI block
+no parent question required yet
+no automatic implicit N/A when no row is added
+no hard blocking for partial rows
+field-level Answered / N/A / Missing semantics remain authoritative
+
+Known limitation:
+
+If the user does not add anything, the related datapoints may remain Missing unless explicitly marked N/A.
+
+Future improvement may introduce:
+
+parent question
+explicit activation condition
+stricter row validation
+export-specific validation
+
+24) Export behavior for INACTIVE datapoints
+
+Export behavior for INACTIVE datapoints is not yet fully defined as a separate contract.
+
+Confirmed today:
+
+UI rendering excludes INACTIVE questions from normal active flow.
+Completion excludes INACTIVE datapoints from totals.
+Stored answers may remain preserved while INACTIVE.
+
+Not yet fully defined:
+
+whether stored values for INACTIVE datapoints are exported
+how INACTIVE + Omitted should appear in export
+how INACTIVE repeatable rows should appear in export
+whether export should use activation state, completion dataset, or separate export dataset
+
+Current guidance:
+
+Do not infer export behavior from render or completion behavior alone.
+
+Define export behavior explicitly before building final export logic.
+
+25) Empty repeatable rows and export
+
+Current product direction:
+
+Fully empty repeatable rows should not be exported.
+
+Reason:
+
+repeatable UI row ≠ reporting fact
+empty rows are often UI placeholders
+export should not contain ghost rows
+
+Open detail:
+
+Rows with explicit N/A or Omitted are not the same as fully empty rows.
+
+Their export representation must be defined separately per export contract.
+
+26) report_repeatable_instance RLS / policy confirmation
+
+If report_repeatable_instance exists in the active schema,
+its RLS policies must be confirmed from Supabase/Postgres introspection.
+
+Required stance:
+
+SELECT only for users with access to parent report/company
+INSERT/UPDATE/DELETE only for users with edit rights to the relevant report/topic flow
+no global readability
+no cross-company leakage
+
+Known limitation:
+
+This policy state may not yet be fully documented from introspection.
+
+Do not expand repeatable functionality until access behavior is confirmed.
 
 END OF DOCUMENT

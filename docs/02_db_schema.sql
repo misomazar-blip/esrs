@@ -29,17 +29,30 @@
 -- - Packs (add-ons) are driven by report.vsme_pack_codes + report_pack + vsme_datapoint_pack
 -- - Question UX guidance is stored in disclosure_question.guidance_text and disclosure_question.example_answer (read-only metadata)
 -- - Preferred render/question-loading RPC for UI is get_vsme_questions_for_report_v2
--- - Preferred completion/progress RPC for UI is get_vsme_ctas_for_report
+-- - Preferred completion/progress RPC for UI is get_vsme_ctas_for_report_v2
 -- - Reporting scope is controlled via report.vsme_mode and report.vsme_pack_codes (editable via Report Settings page)
 -- - Report taxonomy snapshot is stored on report.vsme_taxonomy_version
 -- - Company-profile prefill into open reports is performed via helper RPC prefill_company_profile_into_open_reports(company_id)
 -- - disclosure_answer.value_jsonb is NOT NULL and uses '{}' as the empty metadata state
+-- - disclosure_answer.value_jsonb currently stores answer metadata keys such as na, omitted_sensitive, and source
+-- - value_jsonb metadata must always be merged, never blindly overwritten
 -- - Some UI layouts may render multiple related datapoints as one table/block, but the DB model remains flat and datapoint-driven
 -- - Some datapoints may serve structural / technical XBRL purposes and should not automatically be assumed to be user-facing standalone question cards
 -- - Multi-member reporting patterns may persist member values and aggregated facts separately, while keeping disclosure_answer as the report snapshot authority
 -- - Render dataset and completion dataset are intentionally not identical
 -- - xbrl_technical datapoints may exist in render dataset when needed by grouped/composite UI, but must never count toward completion/progress totals
 -- - Current CTA/progress logic temporarily excludes some Scope 3-dependent B3 datapoints from completion until full branch activation is implemented
+-- - Completion semantics now include Answered + N/A + Omitted
+-- - Omitted / sensitive disclosure is represented by value_jsonb.omitted_sensitive = true
+-- - Provenance / ownership metadata is represented by value_jsonb.source where used
+-- - Current source values include company_profile, user, and system
+-- - source metadata does not affect scope, activation, or completion semantics
+-- - source metadata does affect helper write behavior such as prefill overwrite protection
+-- - Repeatable entity flows such as Sites and Subsidiaries still use the same disclosure_answer answer-state model
+-- - Repeatable persistence may use report_repeatable_instance and disclosure_answer.repeatable_instance_id where present in the current implementation
+-- - Empty repeatable UI rows are not reporting facts and should not be exported
+-- - Current activation model is split: render activation may be evaluated in UI, completion activation is authoritative in CTA v2 RPC
+-- - Target activation architecture is DB/RPC-authoritative activation for render, completion, and export
 
 -- ============================================================
 -- 0) TABLE INVENTORY (public)
@@ -51,6 +64,9 @@
 -- Supporting (collaboration / questionnaire UX):
 -- question_comment, question_attachment,
 -- question_group, question_group_item, question_interaction_rule
+--
+-- Supporting (repeatable entity flows, if present in current schema):
+-- report_repeatable_instance
 --
 -- ESRS/XBRL/Future (exists, not required for VSME MVP):
 -- esrs_version, datapoint_version_mapping, report_topic, vsme_question,
@@ -90,6 +106,12 @@
 -- PRIMARY KEY (id)
 -- FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE SET NULL
 -- FOREIGN KEY (created_by) REFERENCES auth.users(id)
+--
+-- Product / architecture notes:
+-- - company stores reusable master data.
+-- - company values are not report answers.
+-- - report-facing values must be stored in disclosure_answer.
+-- - company-profile data may be copied into open reports only through deterministic prefill RPCs.
 
 -- --------------------------
 -- company_member
@@ -181,6 +203,12 @@
 -- FOREIGN KEY (esrs_version_id) REFERENCES esrs_version(id)
 -- CHECK vsme_mode in ('core','core_plus','comprehensive')
 -- CHECK purpose_code in ('financing','supply_chain','investor','voluntary','other') OR NULL
+--
+-- Product / architecture notes:
+-- - report is the report snapshot anchor.
+-- - submitted reports must not be rewritten by prefill.
+-- - open VSME reports may receive deterministic prefills only for eligible fields.
+-- - report.vsme_taxonomy_version anchors taxonomy-version-specific question/datapoint interpretation.
 
 -- --------------------------
 -- disclosure_question (shared ESRS + VSME)
@@ -230,6 +258,8 @@
 -- - UI should load these via get_vsme_questions_for_report_v2.
 -- - disclosure_question remains the authoritative atomic question catalog even when UI renders grouped/composite cards.
 -- - Some disclosure_question rows represent helper / member / structural datapoints used by grouped UI flows.
+-- - question.answer_type determines the correct disclosure_answer typed value column.
+-- - UI widget choice may be richer than answer_type, e.g. select rendered from config_jsonb.allowed_values while storage remains value_text.
 
 -- Constraints (confirmed subset)
 -- PRIMARY KEY (id)
@@ -263,12 +293,20 @@
 -- notes text null
 -- last_reviewed_at timestamptz null
 -- reviewed_by uuid null -> auth.users.id
+-- repeatable_instance_id uuid null -> report_repeatable_instance.id
+--
+-- Note:
+-- repeatable_instance_id is used by repeatable entity flows where present in the current schema.
+-- If this column is not present in an older environment, repeatable persistence must be confirmed from introspection before patching.
 
 -- Constraints (confirmed)
 -- PRIMARY KEY (id)
 -- FOREIGN KEY (report_id) REFERENCES report(id) ON DELETE CASCADE
 -- FOREIGN KEY (question_id) REFERENCES disclosure_question(id) ON DELETE RESTRICT
 -- FOREIGN KEY (reviewed_by) REFERENCES auth.users(id)
+
+-- Constraints / repeatables (confirm from introspection where applicable)
+-- FOREIGN KEY (repeatable_instance_id) REFERENCES report_repeatable_instance(id)
 
 -- Metadata conventions (important)
 -- value_jsonb is NOT NULL.
@@ -278,29 +316,66 @@
 -- Current MVP keys include:
 -- - na
 --   explicit N/A marker
+-- - omitted_sensitive
+--   explicit Omitted / sensitive marker
 -- - source
---   provenance marker for prefilled answers
---   example: 'company_profile'
+--   provenance / ownership marker for helper write flows and prefilled answers
+--   examples: 'company_profile', 'user', 'system'
 --
 -- Important behavior:
 -- - value_jsonb metadata must be merged, not blindly replaced
 -- - NA toggle must not erase source or other unrelated keys
+-- - Omitted toggle must not erase source or other unrelated keys
+-- - setting na must remove omitted_sensitive
+-- - setting omitted_sensitive must remove na
+-- - source metadata does not affect scope, activation, or completion semantics
+-- - source metadata does affect prefill overwrite protection
 -- - save flows must never write value_jsonb = null
 --
 -- Answer-state semantics:
 -- - Answered = any typed value present in:
 --   value_text, value_number, value_numeric, value_integer, value_date, value_boolean
 -- - value 0 and boolean false are valid answered states
+-- - empty string does NOT count as Answered
 -- - N/A = value_jsonb.na = true
+-- - Omitted = value_jsonb.omitted_sensitive = true
+-- - State priority:
+--   Omitted > N/A > Answered > Missing
+-- - If omitted_sensitive=true, the row is treated as Omitted, not Answered
 -- - If na=true, the row is treated as N/A, not Answered
--- - Missing = no typed value and na != true
--- - Completed = Answered + N/A
+-- - Missing = no typed value and na != true and omitted_sensitive != true
+-- - Completed = Answered + N/A + Omitted
+--
+-- Stored vs effective runtime state:
+-- - An answer row may remain stored even when its datapoint becomes INACTIVE.
+-- - INACTIVE is not stored as an answer-state flag.
+-- - While INACTIVE, stored values / flags are ignored for completion semantics.
+--
+-- Clear semantics:
+-- - For prefillable fields, clear must not be implemented as row deletion.
+-- - Cleared prefillable fields should remain in DB with source = 'user'.
+-- - Datatype-specific clear representation:
+--   text / string / select / enum -> empty string
+--   numeric / number -> NULL
+--   integer -> NULL
+--   date -> NULL
+--   boolean -> NULL
+-- - This prevents company-profile prefill from reintroducing a value the user intentionally cleared.
+--
+-- Legacy source interpretation:
+-- - no source + no typed value -> may be treated as prefill-eligible
+-- - no source + typed value present -> treat as user-entered / protected from prefill overwrite
 
 -- Uniqueness (schema debt)
 -- Two UNIQUE constraints exist on (report_id, question_id):
 -- - disclosure_answer_report_id_question_id_key
 -- - unique_disclosure_answer
 -- Do not add another unique for this pair.
+--
+-- Repeatable note:
+-- If repeatable_instance_id is part of the uniqueness strategy in the active DB,
+-- update this doc from introspection before changing write logic.
+-- Do not infer repeatable uniqueness client-side.
 
 -- Triggers (confirmed)
 -- trg_disclosure_answer_set_updated_at BEFORE UPDATE EXECUTE FUNCTION set_updated_at()
@@ -314,11 +389,49 @@
 --
 -- Purpose:
 -- - copy overlapping company-profile fields into open/non-submitted VSME report answers
--- - only when target disclosure_answer is missing (no typed value present)
+-- - only when target disclosure_answer field is eligible
 -- - mark provenance with value_jsonb.source = 'company_profile'
+--
+-- Current prefill eligibility:
+-- - no effective value exists
+--   OR value_jsonb.source = 'company_profile'
+-- - must skip source = 'user'
+-- - must skip value_jsonb.na = true
+-- - must skip value_jsonb.omitted_sensitive = true
+-- - must skip legacy rows with typed values and no source
 --
 -- This RPC is a helper action only.
 -- It is not the authority for scope, progress, or question selection.
+
+-- Repeatable helper RPC (current)
+-- save_repeatable_site_answer(...)
+--
+-- Current provenance extension:
+-- - p_source TEXT may be supplied by caller
+-- - p_source = 'company_profile' for prefill-owned writes
+-- - p_source = 'user' for manual user writes
+-- - p_source = NULL means existing source should remain unchanged
+--
+-- This RPC is a helper write action only.
+-- It is not the authority for scope, progress, activation, or section visibility.
+
+-- --------------------------
+-- report_repeatable_instance
+-- --------------------------
+-- Purpose:
+-- Repeatable entity instance table used by repeatable flows such as Sites and Subsidiaries,
+-- where present in the current schema.
+--
+-- Notes:
+-- - repeatable instances provide stable row identity for repeatable UI entities.
+-- - disclosure_answer.repeatable_instance_id links an answer row to a repeatable row.
+-- - repeatable rows do not create a second answer-state model.
+-- - each field still resolves through disclosure_answer semantics:
+--   Answered / N/A / Omitted / Missing while ACTIVE.
+-- - fully empty repeatable rows should not be exported.
+--
+-- Important:
+-- Confirm exact columns and constraints from Supabase/Postgres introspection before patching schema or RPC logic.
 
 -- --------------------------
 -- report_pack (pack catalog)
@@ -352,6 +465,8 @@
 -- - fact datapoints may count toward completion
 -- - xbrl_technical datapoints may still appear in render dataset when needed for grouped/composite UI
 -- - xbrl_technical datapoints never count toward completion/progress totals
+-- - technical / structural datapoints must not be marked as Omitted
+-- - source metadata is not a datapoint property; it belongs to disclosure_answer.value_jsonb
 
 -- Constraints (confirmed)
 -- PRIMARY KEY (id)
@@ -388,6 +503,8 @@
 -- Important rule:
 -- - question_group affects render structure only
 -- - question_group does NOT define authoritative completion scope
+-- - repeatable flows may also use custom render splitting outside direct group binding
+-- - such UI structuring still does not define scope or completion
 
 -- --------------------------
 -- question_group_item
@@ -406,6 +523,7 @@
 -- Important rule:
 -- - role affects rendering and conditional visibility
 -- - role does not by itself define progress inclusion
+-- - role = technical must not be treated as completion-bearing by UI
 
 -- --------------------------
 -- question_interaction_rule
@@ -419,8 +537,10 @@
 -- - pair logic
 --
 -- Important rule:
--- - this layer is client-evaluated UX metadata
+-- - this layer is currently client-evaluated UX metadata for render activation
 -- - it must not replace deterministic DB/RPC scope logic
+-- - completion activation is authoritative in get_vsme_ctas_for_report_v2
+-- - long-term target is DB/RPC-authoritative activation for render, completion, and export
 
 -- ============================================================
 -- 3) SUPPORTING TABLES (collaboration)
@@ -443,16 +563,21 @@
 -- - includes guidance_text / example_answer
 -- - includes resolved unit
 -- - includes datapoint_kind
+-- - includes value_jsonb answer metadata
 -- - may include selected xbrl_technical rows needed for grouped/composite rendering
+-- - may include rows that are not currently completion-bearing
 --
 -- Important:
 -- - render dataset is not identical to completion dataset
 -- - frontend should use this RPC for rendering/editing, not for authoritative progress totals
+-- - row presence does not imply the row is ACTIVE
+-- - row presence does not imply completion inclusion
+-- - row presence does not imply standalone visible question-card rendering
 
--- get_vsme_ctas_for_report(report_id)
--- -----------------------------------
+-- get_vsme_ctas_for_report_v2(report_id)
+-- --------------------------------------
 -- Purpose:
--- Completion/progress dataset for:
+-- Authoritative completion/progress dataset for:
 -- - report status
 -- - sections card
 -- - sticky header / section navigation
@@ -460,18 +585,64 @@
 --
 -- Current counted-scope behavior:
 -- - excludes datapoint_kind = 'xbrl_technical'
+-- - excludes INACTIVE datapoints
 -- - temporarily excludes some Scope 3-dependent B3 datapoints until branch activation is implemented
+--
+-- Current completion semantics:
+-- - completed = answered_count + na_count + omitted_count
+-- - answered_count = typed answers only
+-- - na_count = rows where value_jsonb.na = true
+-- - omitted_count = rows where value_jsonb.omitted_sensitive = true
+-- - missing_count = total - completed
+-- - progress_ratio = completed / total
 --
 -- Temporary B3 Scope 3 exclusions:
 -- - GrossScope3GreenhouseGasEmissions
 -- - TotalGrossLocationBasedGHGEmissions
--- - TotalGrossMarketBasedGHGEmissions
+-- - TotalMarketBasedGHGEmissions
 -- - TotalLocationBasedGreenhouseGasEmissionsIntensityValue
 -- - TotalMarketBasedGreenhouseGasEmissionsIntensityValue
 --
 -- Important:
 -- - CTA/progress totals are authoritative for displayed section counts
 -- - frontend must not override them by recomputing totals from raw render rows
+-- - source metadata does not affect completion classification
+
+-- get_vsme_ctas_for_report(report_id)
+-- -----------------------------------
+-- Status:
+-- Legacy / backward compatibility only.
+--
+-- Important:
+-- - do not use this RPC for new UI consumers
+-- - new consumers must use get_vsme_ctas_for_report_v2
+-- - legacy answered naming is ambiguous and must not be extended
+
+-- prefill_company_profile_into_open_reports(company_id)
+-- -----------------------------------------------------
+-- Purpose:
+-- Deterministically prefill eligible fields in open VSME reports from company profile.
+--
+-- Important:
+-- - helper write RPC only
+-- - not scope authority
+-- - not completion authority
+-- - must not overwrite source = 'user'
+-- - must not overwrite legacy rows with typed values
+-- - must preserve / merge value_jsonb metadata
+-- - must set source = 'company_profile' when it writes
+
+-- save_repeatable_site_answer(...)
+-- --------------------------------
+-- Purpose:
+-- Persist answer fields inside repeatable site instances.
+--
+-- Current contract note:
+-- - supports p_source TEXT where implemented
+-- - writes / preserves value_jsonb.source deterministically
+-- - must merge metadata
+-- - normal value save may remove na / omitted_sensitive when typed value becomes authoritative
+-- - clear for prefillable fields should preserve row and set source = 'user'
 
 -- ============================================================
 -- 5) ESRS / XBRL / FUTURE TABLES (exist, not required for VSME MVP)

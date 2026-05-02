@@ -1,7 +1,7 @@
 ARCHITECTURE – VSME Reporting SaaS
 
 Architecture version: v0.5
-Last structural update: Render/completion dataset separation + CTA v2 completion semantics + Omitted state + activation split
+Last structural update: Render/completion dataset separation + CTA v2 completion semantics + Omitted state + activation split + B3 server-side derived recompute
 
 1. Goal of the architecture
 
@@ -14,6 +14,7 @@ export always available + readiness summary (non-blocking)
 guided UX via question metadata (guidance_text, example_answer)
 pragmatic reuse of company profile data for report onboarding
 support for grouped questionnaire UX and composite datapoint cards
+server-side persistence for report-facing derived datapoints where defined
 
 Key idea:
 
@@ -39,18 +40,71 @@ effective runtime state
 A datapoint may retain stored answer data in disclosure_answer
 while being excluded from current completion semantics because it is INACTIVE.
 
+Additional refinement:
+
+The platform now also distinguishes between:
+
+stored answer value
+provenance / ownership metadata
+
+A value may be present in disclosure_answer together with:
+
+value_jsonb.source = 'company_profile'
+or
+value_jsonb.source = 'user'
+or
+value_jsonb.source = 'system'
+
+This provenance metadata does not affect scope or completion semantics,
+but it does affect overwrite protection, prefill behavior, and system-generated value traceability.
+
+Additional refinement:
+
+The platform now distinguishes between:
+
+UI helper preview
+persisted report snapshot value
+
+For persisted / exported derived datapoints, the authoritative value must be stored in disclosure_answer.
+UI may display helper previews, but UI must not become the persistence authority for those derived values.
+
 2. High-level flow (user journey)
+
 Sign in (Supabase Auth)
 Company selection / creation
 Report creation (reporting_year)
 Initial scope selection (core / core_plus / comprehensive)
 Report Settings (scope adjustments + optional add-ons)
 Answering sections (questions + answers)
+Derived recompute where source values affect persisted derived datapoints
 Export (always allowed, show readiness summary)
 
 Company profile editing exists on a separate profile/company page and may prefill overlapping missing report answers for open VSME reports.
 
+Additional current journey note:
+
+Some sections now use repeatable entity flows
+(e.g. Sites, Subsidiaries) rather than only static one-question-per-card flows.
+
+This changes UI interaction complexity,
+but does not change the underlying answer-state model or DB/RPC authority model.
+
+Additional current journey note:
+
+Some sections now contain server-computed derived datapoints.
+
+Current example:
+
+B3 GHG totals and intensity depend on:
+
+B3 emissions source values
+B1 turnover
+
+When relevant source values change, the UI triggers a server-side recompute RPC.
+The persisted disclosure_answer rows remain the report-facing source of truth.
+
 3. Core concepts
+
 3.1 Report
 
 A report is a snapshot for a company + year:
@@ -123,6 +177,17 @@ It is only an answer-state marker.
 INACTIVE is not a user answer-state marker.
 It is logical non-applicability in current runtime flow.
 
+Additional clarification:
+
+Repeatable entity counts and visible row counts must never be used as a substitute for scope logic.
+A section may visually contain zero repeatable instances while still containing in-scope datapoints,
+or visually contain local row structures that do not map 1:1 to completion-bearing datapoints.
+
+Additional clarification:
+
+Derived datapoints are not scope controls.
+When included in a report, they remain report-facing datapoints backed by disclosure_answer snapshot rows.
+
 3.3 Add-on packs (deterministic expansion)
 
 Pack catalog:
@@ -146,6 +211,7 @@ Important contract:
 report.vsme_pack_codes must contain only valid pack codes
 scope expansion must derive from DB joins
 UI must never hardcode pack logic
+
 3.4 Role & permissions (topic-level)
 
 Roles:
@@ -207,6 +273,18 @@ Company profile data must never be used directly as report answers.
 
 To reduce duplicate entry, overlapping company fields may be prefilled into open reports through explicit RPC action.
 
+Additional clarification:
+
+Prefill is now effectively evaluated per field, not per repeatable entity instance.
+
+This means a repeatable row may contain a mix of:
+
+prefilled fields
+user-owned fields
+non-prefillable fields
+
+without introducing a second persistence model.
+
 3.7 Answer-state model vs activation model
 
 The architecture distinguishes between:
@@ -241,6 +319,53 @@ but have no effective answer-state semantics for current completion while INACTI
 
 This distinction is critical for parent/child behavior and CTA v2 completion logic.
 
+Additional clarification:
+
+Provenance / ownership metadata (source) is separate from both answer-state model and activation model.
+
+source does not change:
+
+scope
+activation
+completion classification
+answer-state priority
+
+3.8 Derived datapoints
+
+The architecture supports persisted derived datapoints.
+
+A derived datapoint is a report-facing answer whose value is computed from one or more source datapoints.
+
+Examples:
+
+B3 Scope 1 + Scope 2 totals
+B3 GHG intensity values based on B3 emissions and B1 Turnover
+
+Architecture rule:
+
+If a derived datapoint is persisted/exported, its authoritative value must live in disclosure_answer.
+
+UI may trigger recompute and may display helper previews,
+but UI must not be the persistence authority for exported/report-facing derived datapoints.
+
+Current authoritative B3 derived recompute RPC:
+
+recompute_b3_derived_values(p_report_id uuid)
+
+This RPC computes and persists:
+
+TotalGrossLocationBasedScope1AndScope2GHGEmissions
+TotalGrossMarketBasedScope1AndScope2GHGEmissions
+Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
+Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
+
+System-generated derived rows may use:
+
+value_jsonb.source = 'system'
+
+This metadata is provenance only.
+It does not change completion semantics.
+
 4. Render dataset vs completion dataset
 
 This distinction is critical.
@@ -255,6 +380,7 @@ grouped questionnaire UI
 conditional child visibility
 prefill display
 answer editing
+display of persisted derived values and helper preview states where needed
 
 Primary RPC:
 
@@ -265,6 +391,7 @@ This dataset may include:
 fact datapoints
 selected xbrl_technical datapoints needed for UI composition
 datapoints that later resolve as INACTIVE in current UI flow
+persisted derived datapoints needed for display
 
 Therefore:
 
@@ -276,6 +403,19 @@ get_vsme_questions_for_report_v2 does not currently expose explicit is_active.
 Render-time ACTIVE / INACTIVE evaluation is currently performed in UI from authoritative metadata and current answers.
 
 This is a documented transitional architecture state.
+
+Additional clarification:
+
+Render dataset may also be used to support repeatable entity rendering,
+including splitting rows into grouped repeatable flows versus normal standalone question flows.
+
+This is presentation orchestration only.
+It does not redefine underlying scope or completion semantics.
+
+Additional clarification:
+
+A derived datapoint present in render dataset remains DB-backed when persistence is defined.
+Render presence does not give UI authority to write derived values.
 
 4.2 Completion dataset
 
@@ -324,6 +464,12 @@ A stored answer row on an INACTIVE datapoint:
 
 remains part of disclosure_answer snapshot storage
 but is excluded from current completion semantics
+
+Additional clarification:
+
+A derived datapoint may count toward completion only when it is part of the ACTIVE completion dataset.
+System-generated provenance does not itself make a datapoint completion-eligible or completion-excluded.
+
 5. Questionnaire Interaction Layer
 
 To support richer questionnaire UX without modifying the core question model, a separate metadata layer exists.
@@ -456,23 +602,25 @@ completion activation currently evaluated in CTA v2 RPC / DB logic
 
 This split must be treated as explicit current architecture, not as a general permission for broader client-side scope or completion logic.
 
+Additional clarification:
+
+Some repeatable flows may also use render-time splitting of the render dataset
+rather than direct question_group-driven rendering.
+This is still a UI structuring concern only.
+
 5.4 Conditional child behaviour
 
-When a child question becomes inactive:
+Legacy / pilot behavior:
 
-typed values are cleared
-disclosure_answer.value_jsonb.na = true
+When a child question became inactive, older UI logic could:
 
-When child becomes active again:
+clear typed values
+set disclosure_answer.value_jsonb.na = true
+
+When child became active again:
 
 na flag removed
-user can answer again
-
-This ensures:
-
-no hidden invalid answers
-deterministic export behaviour
-consistent progress calculation
+user could answer again
 
 Updated architecture direction:
 
@@ -521,7 +669,7 @@ Visible UI question count excludes:
 hidden children
 structural duplicates already consumed by composite/group rendering
 
-Visible UI count is not automatically equal to completion denominator.
+Visible UI question count is not automatically equal to completion denominator.
 
 Additional clarification:
 
@@ -530,8 +678,14 @@ A datapoint may be present in render dataset and absent from visible UI count be
 it is technical / structural
 it is consumed by grouped/composite rendering
 it is currently INACTIVE by activation logic
+it is a persisted derived value displayed as part of a composite card
 
 This is expected and does not imply a scope bug.
+
+Additional clarification:
+
+Repeatable entity flows may also consume a subset of standalone questions into a dedicated repeatable renderer.
+This is still a render-model concern only and must not redefine answer-state or completion counting.
 
 7. Composite / multi-member datapoint pattern
 
@@ -568,7 +722,13 @@ Additional clarification:
 If Omitted or N/A behavior is supported in composite cards, it applies only to eligible fact datapoints.
 Technical member datapoints do not become completion-bearing just because they participate in composite UI logic.
 
+Additional clarification:
+
+Composite cards may display computed helper values.
+If those values are persisted/exported derived datapoints, persistence authority must be server-side, not UI-side.
+
 8. Answering Loop (core loop)
+
 8.1 Deterministic UI data contract
 
 For a given report the UI needs:
@@ -579,6 +739,7 @@ question config
 guidance / example metadata
 datapoint kind
 stable identifiers for save/upsert
+persisted derived values where included in the render dataset
 
 Source of truth for render dataset:
 
@@ -648,6 +809,19 @@ After save:
 
 optimistic UI update
 refresh progress via RPC as needed
+trigger deterministic helper recompute RPCs where source datapoints affect persisted derived datapoints
+
+Additional provenance / ownership rule:
+
+Where the write flow supports provenance metadata:
+
+manual user save should set value_jsonb.source = 'user'
+prefill-owned write should set value_jsonb.source = 'company_profile'
+system-generated write may set value_jsonb.source = 'system' where explicitly defined
+
+If source update is not explicitly supplied by the write flow,
+existing source metadata must be preserved.
+
 8.4 Answer-state semantics
 
 Answered:
@@ -685,6 +859,11 @@ Additional clarification:
 
 If a datapoint is INACTIVE, it is excluded from completion scope rather than being classified as Missing.
 
+Additional clarification:
+
+For answer-state evaluation, empty string must not be treated as Answered.
+It is operationally equivalent to no typed value.
+
 8.5 Data integrity safeguards
 
 Database triggers enforce consistency.
@@ -703,15 +882,16 @@ RLS policies prevent cross-company access.
 
 These safeguards must never be bypassed.
 
-9. Cross-section derived datapoints
+9. Cross-section and persisted derived datapoints
 
-Some datapoints are derived from datapoints in other sections.
+Some datapoints are derived from datapoints in the same or other sections.
 
-Important example:
+Important examples:
 
-B3 GHG intensity depends on B3 emissions data and B1 turnover.
+B3 GHG totals depend on B3 emissions source values
+B3 GHG intensity depends on B3 emissions totals and B1 Turnover
 
-This is a cross-section dependency.
+These are cross-section / derived dependencies.
 
 Design principles:
 
@@ -719,24 +899,101 @@ derived datapoints remain stored in disclosure_answer
 derived datapoints are still business datapoints, not technical rows
 UI may show them as composite-card outputs
 recomputation must be deterministic
+export must read persisted disclosure_answer values
+UI must not persist report-facing derived values when a server-side recompute contract exists
 
-Examples already used in B3 flow:
+Current B3 authoritative recompute RPC:
 
+recompute_b3_derived_values(p_report_id uuid)
+
+Current B3 source datapoints:
+
+GrossScope1GreenhouseGasEmissions
+GrossLocationBasedScope2GreenhouseGasEmissions
+GrossMarketBasedScope2GreenhouseGasEmissions
+Turnover
+
+Current B3 derived targets:
+
+TotalGrossLocationBasedScope1AndScope2GHGEmissions
+TotalGrossMarketBasedScope1AndScope2GHGEmissions
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
 
-Future Scope 3 branch extends this further to 1+2+3 totals and intensities.
+Current B3 call points:
+
+B1 Turnover save
+B1 Turnover N/A toggle
+B1 Turnover Omitted toggle
+B3 Scope 1 save
+B3 Scope 2 location-based save
+B3 Scope 2 market-based save
+B3 source N/A toggles
+B3 source Omitted toggles
+B3 section load safety sync
+
+Current B3 additive total rules:
+
+numeric + numeric → numeric sum
+numeric + N/A → numeric
+numeric + missing → numeric
+N/A + numeric → numeric
+missing + numeric → numeric
+N/A + N/A → N/A
+any Omitted input → Missing
+missing + missing → Missing
+N/A + missing → Missing
+missing + N/A → Missing
+
+Current B3 intensity rules:
+
+computed only when:
+
+corresponding total is numeric
+Turnover is numeric
+Turnover > 0
+Turnover is not N/A
+Turnover is not Omitted
+
+otherwise:
+
+intensity = Missing
 
 Additional clarification:
 
-Behavior for derived datapoints under source-input states such as Missing, N/A, or Omitted is not yet globally standardized.
+Omitted is stricter than N/A in derived calculations.
+
+N/A can represent absence / non-applicability.
+Omitted can represent an existing but hidden sensitive value.
+
+Using Omitted inputs in derived outputs may indirectly disclose sensitive information.
+Therefore, Omitted inputs block computation.
+
+Additional clarification:
+
+If a derived target itself is marked N/A or Omitted, recompute must preserve that user state and must not overwrite it.
+
+Current UI Phase 2 status:
+
+B3-specific client persistence effects for derived totals and intensity have been removed.
+
+UI may still compute helper display / preview values.
+Those helper values are non-authoritative and must not be persisted by UI.
+
+Behavior for other derived datapoints under source-input states such as Missing, N/A, or Omitted is not globally standardized.
 
 Current architecture rule:
 
 handle derived datapoints per datapoint / per flow
 do not assume a universal rule unless explicitly defined
 
-If a derived datapoint itself is marked Omitted, Omitted takes precedence for visible answer-state semantics even if a typed value remains stored.
+Recommended current default where no datapoint-specific rule exists:
+
+all required inputs N/A
+→ derived may become N/A
+
+Omitted input that blocks computation
+→ derived defaults to Missing
 
 10. Conditional activation logic
 
@@ -772,6 +1029,11 @@ completion activation → CTA v2 RPC / DB logic
 
 This is transitional architecture and should be documented as such.
 
+Additional architecture target:
+
+Long-term target is explicit server-provided activation state for render as well,
+so UI no longer evaluates ACTIVE / INACTIVE itself.
+
 10.1 Scope 3 handling in B3
 
 Scope 3 is treated as an optional branch.
@@ -792,6 +1054,12 @@ TotalLocationBasedGreenhouseGasEmissionsIntensityValue
 TotalMarketBasedGreenhouseGasEmissionsIntensityValue
 
 This is temporary and must be documented when changed.
+
+Current clarification:
+
+recompute_b3_derived_values currently covers Scope 1 + Scope 2 totals and Scope 1 + Scope 2 intensity datapoints.
+
+It does not activate Scope 3 completion rows.
 
 11. Sections Panel
 
@@ -869,7 +1137,7 @@ copy overlapping company data into open VSME reports.
 Rules:
 
 prefill only if answer is missing
-never overwrite existing answers
+never overwrite existing user answers
 skip answers where value_jsonb.na = true
 skip answers where value_jsonb.omitted_sensitive = true
 mark provenance in metadata:
@@ -881,6 +1149,31 @@ UI may show:
 Prefilled from company profile
 
 This RPC is a helper action only.
+
+Additional current contract:
+
+Prefill is effectively per-field, not per repeatable instance.
+
+A field is eligible when:
+
+no effective value exists
+or
+source = company_profile
+
+A field is not eligible when:
+
+source = user
+na = true
+omitted_sensitive = true
+legacy row without source already contains a typed value
+
+Legacy interpretation:
+
+no source + no typed value
+→ prefill-eligible
+
+no source + typed value
+→ treat as user-entered / protected from overwrite
 
 14. Progress calculation
 
@@ -913,6 +1206,12 @@ INACTIVE datapoints are excluded from total_in_scope_questions.
 
 A stored answer row on an INACTIVE datapoint does not make it completion-bearing while inactive.
 
+Additional clarification:
+
+Derived datapoints count toward progress only if they are ACTIVE and included in the CTA v2 completion dataset.
+
+source = 'system' does not change completion semantics.
+
 15. Export philosophy
 
 Export is always allowed.
@@ -933,6 +1232,20 @@ Additional clarification:
 Export treatment for INACTIVE datapoints is not yet explicitly standardized as a separate architecture contract.
 Confirmed architecture today covers render visibility and completion semantics.
 
+Additional clarification:
+
+Empty repeatable rows should not be treated as reporting facts and should not be exported.
+
+Additional clarification:
+
+Persisted derived datapoints must be exported from disclosure_answer snapshot values.
+
+Export must not recompute B3 totals or intensity from UI helper logic.
+
+Current export caveat:
+
+Export currently reads persisted disclosure_answer rows, but should be further aligned to current v2 render/completion and explicit Omitted semantics contracts where legacy paths remain.
+
 16. Where logic lives
 
 DB/RPC owns:
@@ -944,6 +1257,7 @@ progress calculation
 missing logic
 completion counting
 company-profile prefill
+server-side recompute for persisted/exported derived datapoints where defined
 
 UI owns:
 
@@ -954,16 +1268,31 @@ interactions
 optimistic updates
 navigation
 informational hints
+triggering deterministic helper RPCs
+non-authoritative display previews
 
 UI must never replicate scope logic.
 
 UI may build render-specific models, but not replace authoritative progress logic.
+
+UI must not persist server-owned derived values directly.
 
 Current documented exception:
 
 UI currently evaluates render-layer activation from authoritative metadata and current answers because render RPC does not yet provide explicit activation state.
 
 This exception must not expand into broader client-side scope or completion logic.
+
+Additional clarification:
+
+UI may orchestrate richer repeatable flows
+(add/remove rows, row-local save, helper messaging, prefill hints, soft validation),
+but answer-state, scope, completion, and ownership semantics must still reconcile to DB/RPC contracts.
+
+Additional clarification:
+
+B3 UI may still show helper-computed totals/intensity previews.
+These are display helpers only and not persistence authority.
 
 17. RPC contract versioning
 
@@ -995,7 +1324,20 @@ get_vsme_ctas_for_report
 
 is retained temporarily for backward compatibility and must not be used by new UI consumers.
 
+Additional helper RPC note:
+
+Helper write RPCs may carry provenance / ownership arguments where needed.
+
+Current examples:
+
+save_repeatable_site_answer(..., p_source text)
+recompute_b3_derived_values(p_report_id uuid)
+
+This extends write/recompute semantics only.
+It does not create a separate source of truth.
+
 18. Non-negotiables
+
 DB schema stable unless explicitly requested
 disclosure_question shared between frameworks
 RLS enforced
@@ -1008,3 +1350,15 @@ INACTIVE is not an answer state
 stored child values may persist while inactive
 parent changes must not mutate child answers
 CTA v2 is authoritative for completion semantics in current user-facing progress layers
+
+Additional non-negotiables:
+
+source metadata must be merged, not overwritten
+prefill must never overwrite user-owned values
+clear-vs-delete behavior must preserve user intent for prefillable fields
+repeatable entity UX must not create a second answer-state model
+helper write flows must remain deterministic
+persisted/exported derived datapoints must be server-computed where a recompute contract exists
+UI must not persist B3 derived totals or intensity directly
+
+END OF DOCUMENT

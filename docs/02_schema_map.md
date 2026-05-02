@@ -36,6 +36,16 @@ These contain company reporting data.
 
 Tenant data represents customer-specific reporting state and must never be exposed across companies.
 
+Additional note:
+
+Repeatable entity persistence, where present, also belongs to tenant-owned operational data.
+
+Example:
+
+- report_repeatable_instance
+
+Repeatable entity persistence is still part of report snapshot storage and must remain tenant-scoped.
+
 ---
 
 ### B) Shared framework/catalog metadata
@@ -107,6 +117,11 @@ Main principle:
 
 Render dataset and completion dataset are intentionally not identical.
 
+Additional note:
+
+Derived / progress logic must not infer answer state from UI-only row visibility.
+Completion is based on the authoritative CTA dataset.
+
 ---
 
 # 2. TENANT DOMAIN (Company Data)
@@ -137,6 +152,12 @@ Company data represents current master data, not report snapshots.
 Reports store independent answer snapshots in `disclosure_answer`.
 
 To reduce duplicate typing, company profile data may be used for prefilling missing report answers, but the report answer always becomes the authoritative snapshot.
+
+Additional clarification:
+
+Company profile data must never be treated as live report data.
+
+Company profile data can only affect report answers through deterministic prefill helper flows and only for eligible open report fields.
 
 ---
 
@@ -201,6 +222,13 @@ Important note:
 Report configuration drives deterministic render scope through RPC.
 UI must never hardcode scope itself.
 
+Additional clarification:
+
+Submitted reports are immutable from the perspective of helper prefill flows.
+
+Open reports may receive deterministic prefills only for eligible fields.
+This does not make company profile data live report data.
+
 ---
 
 ## disclosure_answer
@@ -242,9 +270,60 @@ Additional answer-state rules:
 
 - `0` is a valid answered value
 - `false` is a valid answered value
+- empty string is NOT a valid answered value
 - `value_jsonb.na = true` means N/A
+- `value_jsonb.omitted_sensitive = true` means Omitted / Sensitive
+- if `omitted_sensitive = true`, the row is treated as Omitted, not as Answered
 - if `na = true`, the row is treated as N/A, not as Answered
-- Missing means no typed value and not N/A
+- Missing means no typed value and not N/A and not Omitted
+- State priority is: Omitted > N/A > Answered > Missing
+- Completed = Answered + N/A + Omitted
+
+Additional metadata rules:
+
+- `value_jsonb.source` may store provenance / ownership metadata
+- current known source values include:
+  - `company_profile`
+  - `user`
+  - `system`
+- source does not affect completion semantics
+- source does affect prefill overwrite protection
+- JSON metadata must always be merged, not overwritten
+
+Repeatable answer note:
+
+Where repeatable entity flows are enabled, `disclosure_answer` may be associated with a repeatable instance using `repeatable_instance_id`.
+
+This does not change answer-state semantics.
+
+Each field still resolves through the same Answered / N/A / Omitted / Missing model while ACTIVE.
+
+---
+
+## report_repeatable_instance
+
+Represents a repeatable entity instance where present in the current schema.
+
+Examples:
+
+- Site 1
+- Site 2
+- Subsidiary 1
+- Subsidiary 2
+
+Purpose:
+
+- stable identity for repeatable UI rows
+- grouping related answer rows into one repeatable entity
+- preserving repeatable row order / instance identity where implemented
+
+Important rules:
+
+- repeatable instances do not define a second answer model
+- answer state remains per field / per disclosure_answer row
+- empty repeatable rows are not reporting facts
+- fully empty repeatable rows should not be exported
+- repeatable UI row count is not completion scope authority
 
 ---
 
@@ -304,6 +383,12 @@ This preserves compatibility with datapoint/value-type enforcement in DB trigger
 Additional note:
 
 Some `disclosure_question` rows may represent technical or structural datapoints connected to XBRL layout concepts. These rows may still exist in render RPC datasets but should not automatically be treated as standalone user-facing question cards.
+
+Additional clarification:
+
+Standalone rendering, grouped rendering, composite rendering, and repeatable rendering are all UI interpretations of the catalog.
+
+They do not change the fact that `disclosure_question` remains the atomic question/datapoint prompt model.
 
 ---
 
@@ -365,6 +450,7 @@ Current rule:
 
 - `xbrl_technical` datapoints may still appear in render dataset when needed by grouped/composite UI
 - `xbrl_technical` datapoints never count toward completion/progress totals
+- `xbrl_technical` datapoints must not become Omitted / Sensitive answer targets
 
 ---
 
@@ -443,6 +529,12 @@ Typical meaning:
 - `block` = vertical grouped questions
 - `pair` = two-column paired rendering
 
+Additional clarification:
+
+Some repeatable flows may be rendered through dedicated UI logic instead of direct question_group binding.
+
+That is a UI structuring choice only and does not define scope or completion.
+
 ---
 
 ## question_group_item
@@ -505,6 +597,16 @@ They do not affect scope.
 
 They do not define authoritative progress.
 
+Additional clarification:
+
+The current system still evaluates some render-layer activation in UI using this metadata and current answers.
+
+This is transitional.
+
+Completion-layer activation is authoritative in CTA v2 RPC.
+
+Target architecture is DB/RPC-authoritative activation for render, completion, and export.
+
 ---
 
 # 5. VSME SCOPE MODEL
@@ -529,6 +631,16 @@ Important distinction:
 - completion/progress scope
 
 are related but not identical.
+
+Additional clarification:
+
+Activation can make a render-eligible datapoint ACTIVE or INACTIVE in the current runtime flow.
+
+INACTIVE is not an answer state.
+
+INACTIVE datapoints are excluded from completion scope.
+
+Stored answer data may remain preserved while inactive.
 
 ---
 
@@ -652,6 +764,15 @@ Important note:
 This is a render/question dataset.
 It is not the authoritative source for displayed completion totals.
 
+Additional clarification:
+
+Row presence in render dataset does not imply:
+
+- current ACTIVE state
+- completion inclusion
+- standalone visible card rendering
+- export inclusion
+
 ---
 
 ## get_vsme_ctas_for_report_v2(report_id)
@@ -681,6 +802,7 @@ This RPC defines the authoritative completion/progress dataset.
 Current counted-scope behavior excludes:
 
 - datapoints where `datapoint_kind = 'xbrl_technical'`
+- INACTIVE datapoints
 - temporary Scope 3-dependent B3 datapoints until branch activation exists
 
 Temporary B3 exclusions:
@@ -697,6 +819,7 @@ Returned completion fields per section include:
 - completed
 - answered_count
 - na_count
+- omitted_count
 - missing_count
 - progress_ratio
 - last_updated_at
@@ -705,7 +828,8 @@ Completion semantics:
 
 - `answered_count` = typed answers only
 - `na_count` = explicit N/A rows
-- `completed = answered_count + na_count`
+- `omitted_count` = explicit Omitted / Sensitive rows
+- `completed = answered_count + na_count + omitted_count`
 - `missing_count = total - completed`
 
 These exclusions are temporary and must be revisited when Scope 3 activation is implemented.
@@ -740,18 +864,67 @@ Typical overlapping fields include:
 Rules:
 
 - only open / non-submitted reports are targeted
-- existing typed answers are never overwritten
+- user-owned answers are never overwritten
+- rows explicitly marked N/A are skipped
+- rows explicitly marked Omitted are skipped
 - provenance is recorded in `value_jsonb.source = "company_profile"`
 
 This RPC is a helper action only.
 
 It does not influence scope, progress, or question selection.
 
+### Prefill eligibility
+
+Prefill eligibility is evaluated per field.
+
+A field is eligible if:
+
+- no effective value exists
+- OR `value_jsonb.source = "company_profile"`
+
+A field is not eligible if:
+
+- `value_jsonb.source = "user"`
+- `value_jsonb.na = true`
+- `value_jsonb.omitted_sensitive = true`
+- legacy row has a typed value but no source metadata
+
+Legacy interpretation:
+
+- no source + no typed value → eligible
+- no source + typed value → user-owned / protected from overwrite
+
 ### Determinism Requirement
 
 Same report configuration plus same database state must always produce the same RPC output.
 
 Client-side filtering or recomputation is not allowed.
+
+---
+
+## save_repeatable_site_answer(...)
+
+Helper RPC used for repeatable site answer persistence where implemented.
+
+Purpose:
+
+- persist a field inside a repeatable site instance
+- preserve deterministic provenance / ownership metadata
+- support site-specific prefill and clear behavior
+
+Current important parameter:
+
+- `p_source TEXT`
+
+Source behavior:
+
+- `p_source = 'company_profile'` → prefill-owned write
+- `p_source = 'user'` → manual user write
+- `p_source = NULL` → preserve existing source metadata
+
+This RPC is a helper write action only.
+
+It does not influence scope, progress, activation, or question selection.
 
 ---
 
@@ -789,14 +962,25 @@ Empty metadata state:
 Common metadata keys include:
 
 - na
+- omitted_sensitive
 - source
 
 Examples:
 
 - `{ "na": true }`
+- `{ "omitted_sensitive": true }`
 - `{ "source": "company_profile" }`
+- `{ "source": "user" }`
 
 Metadata must always be merged, not blindly replaced.
+
+Important rules:
+
+- setting N/A must not destroy source
+- setting Omitted must not destroy source
+- setting source must not destroy unrelated metadata keys
+- setting N/A must remove Omitted
+- setting Omitted must remove N/A
 
 ## 7.2 N/A representation
 
@@ -808,23 +992,46 @@ When `na = true`, typed value columns do not count as Answered.
 
 The row is treated as N/A.
 
-## 7.3 Conditional child auto-NA pattern
+## 7.3 Omitted / Sensitive representation
 
-For currently implemented conditional-child flows, when a child becomes inactive:
+Omitted is stored as:
 
-- typed value columns are cleared
-- `value_jsonb.na = true`
+`value_jsonb -> { "omitted_sensitive": true }`
 
-When it becomes active again:
+When `omitted_sensitive = true`, typed value columns do not count as Answered.
 
-- `na` is removed
-- user may answer again
+The row is treated as Omitted.
 
-This keeps the answer state deterministic and prevents hidden invalid values from persisting.
+Omitted counts as completed.
 
-This behavior is currently piloted in B1.
+Existing typed values may remain preserved underneath the Omitted state.
 
-## 7.4 Unit Resolution
+## 7.4 Conditional child stored-state pattern
+
+Older / pilot conditional-child flows may have stored inactive child state by:
+
+- clearing typed value columns
+- setting `value_jsonb.na = true`
+
+Preferred current model:
+
+When a child becomes INACTIVE:
+
+- parent change should not create child answers
+- parent change should not delete child answers
+- parent change should not mutate child answer states
+- stored child values may remain preserved
+- stored child state is ignored while inactive for completion
+
+When it becomes ACTIVE again:
+
+- preserved values and metadata remain available
+
+This keeps the answer state deterministic and preserves user input.
+
+This behavior was originally piloted in B1, but new work should follow the preferred non-destructive model.
+
+## 7.5 Unit Resolution
 
 Units are resolved in RPC.
 
@@ -838,7 +1045,7 @@ Resolution order:
 
 UI must always use the RPC-returned unit.
 
-## 7.5 Multi-member datapoint pattern
+## 7.6 Multi-member datapoint pattern
 
 Some visual questionnaire blocks represent multiple related datapoints.
 
@@ -866,7 +1073,7 @@ This pattern is documented in more detail in:
 
 - `12_multi_member_datapoint_pattern.md`
 
-## 7.6 Cross-section derived datapoints
+## 7.7 Cross-section derived datapoints
 
 Some datapoints are derived from values stored in other sections.
 
@@ -884,6 +1091,28 @@ Important principles:
 - they may be updated by UI synchronization logic or DB-triggered logic depending on implementation phase
 
 This pattern is important for B3 GHG cards and future Scope 3 expansion.
+
+## 7.8 Clear semantics
+
+Clearing a value without setting N/A or Omitted makes the field Missing.
+
+For prefillable fields:
+
+- clear must not delete the row
+- clear should set `value_jsonb.source = "user"`
+- clear should use datatype-specific empty representation
+
+Datatype-specific cleared representation:
+
+- text / string / select / enum → empty string
+- numeric / number → NULL
+- integer → NULL
+- date → NULL
+- boolean → NULL
+
+For non-prefillable fields:
+
+- row deletion may still be acceptable where no metadata must be preserved
 
 ---
 
@@ -909,29 +1138,57 @@ This includes:
 
 `value_jsonb.na = true`
 
+### Omitted
+
+`value_jsonb.omitted_sensitive = true`
+
+Omitted means:
+
+- applicable but intentionally not disclosed
+- completed
+- higher priority than typed value presence
+- preserved typed value may exist underneath
+
 ### Missing
 
-No typed value stored and not marked N/A.
+No typed value stored and not marked N/A or Omitted.
 
 Operationally, Missing means:
 
 - no disclosure_answer row exists
 - OR typed value columns are empty
 - AND `value_jsonb.na` is not true
+- AND `value_jsonb.omitted_sensitive` is not true
+
+### State priority
+
+`Omitted > N/A > Answered > Missing`
 
 ### Progress Rule
 
 Completion ratio:
 
-`(Answered + N/A) / total_in_scope`
+`(Answered + N/A + Omitted) / total_in_scope_active`
 
 ### Completion formulas
 
-`Completed = Answered + N/A`
+`Completed = Answered + N/A + Omitted`
 
 `Missing = Total - Completed`
 
 N/A counts as completed.
+
+Omitted counts as completed.
+
+### INACTIVE clarification
+
+INACTIVE is not an answer state.
+
+If a datapoint is INACTIVE:
+
+- it is excluded from completion total
+- stored answer data may remain preserved
+- stored answer state is ignored for current completion semantics
 
 ---
 
@@ -973,6 +1230,13 @@ For B3 and similar richer sections, the UI may also construct a local render mod
 - datapoint mappings
 - local composite-card helpers
 
+For repeatable entity flows such as Sites and Subsidiaries, the UI may construct repeatable row render models from:
+
+- render dataset rows
+- repeatable instances
+- answer rows linked by repeatable_instance_id
+- product-specific row helpers
+
 Important:
 
 These metadata tables and local models shape the UX, not the authoritative completion totals.
@@ -1010,7 +1274,14 @@ Used for editing company master data.
 
 After successful company update, the app may call `prefill_company_profile_into_open_reports`.
 
-This may create or update missing overlapping answers in open VSME reports.
+This may create or update eligible overlapping answers in open VSME reports.
+
+Important:
+
+Prefill is per-field and source-aware.
+It must not overwrite user-owned fields.
+
+---
 
 ## Questions debug panel
 
@@ -1031,6 +1302,12 @@ Shows:
 This panel is not part of the normal user flow.
 
 It may inspect render dataset rather than completion dataset.
+
+Important:
+
+If the panel shows stored data for INACTIVE datapoints,
+that data must be interpreted as stored/debug information only,
+not current completion state.
 
 ---
 
@@ -1067,6 +1344,7 @@ For rendering within a section, the UI may construct an internal render model th
 - hidden technical rows
 - conditionally hidden child rows
 - composite-card-consumed rows
+- repeatable entity blocks
 
 This affects presentation only.
 
@@ -1092,6 +1370,18 @@ Current B1 behavior includes:
 - pilot auto-NA behavior for inactive child questions
 
 This pilot establishes the pattern for future sections.
+
+Updated clarification:
+
+The preferred current model is non-destructive parent-child behavior.
+
+When a child becomes INACTIVE:
+
+- stored values may remain preserved
+- stored flags may remain preserved
+- completion ignores the child while inactive
+
+Parent changes should not mutate child answers.
 
 ---
 
@@ -1128,9 +1418,72 @@ The table-style pattern does not change:
 
 It changes only the interaction and rendering model.
 
+Additional clarification:
+
+If Omitted / Sensitive is supported in composite cards,
+it applies only to eligible fact datapoints.
+
+Technical / structural datapoints must not become completion-bearing due to UI composition.
+
 ---
 
-# 13. SECURITY MODEL
+# 13. REPEATABLE ENTITY PATTERN
+
+Some sections use repeatable entity flows.
+
+Current examples:
+
+- Sites
+- Subsidiaries
+
+Repeatable entity flows allow multiple rows of related datapoints.
+
+Storage model:
+
+- report_repeatable_instance may provide row identity
+- disclosure_answer.repeatable_instance_id may link answer rows to the instance
+- each field still persists as a normal disclosure_answer row
+
+Important rules:
+
+- repeatables do not create a second answer-state model
+- each field follows Answered / N/A / Omitted / Missing semantics while ACTIVE
+- empty repeatable rows are not reporting facts
+- fully empty repeatable rows should not export
+- completion remains CTA/RPC-authoritative
+
+Sites:
+
+Current site fields include:
+
+- AddressOfSite
+- CityOfSite
+- PostalCodeOfSite
+- CountryOfSite
+- GPSLocationOfSite
+
+Sites may use field-level prefill.
+
+GPS is not prefilled because it is not part of company profile / Settings.
+
+Subsidiaries:
+
+Current VSME datapoints include:
+
+- NameOfTheSubsidiary
+- RegisteredAddressOfTheSubsidiary
+
+MVP behavior:
+
+- repeatable UI block
+- no parent question required yet
+- soft validation
+- no hard blocking for partial rows
+- no automatic implicit N/A when no row is added
+
+---
+
+# 14. SECURITY MODEL
 
 Tenant isolation enforced via Row Level Security (RLS).
 
@@ -1145,9 +1498,13 @@ Catalog tables remain readable to authenticated users.
 
 Questionnaire UX metadata is shared metadata, not tenant data.
 
+Helper RPCs must respect tenant boundaries.
+
+SECURITY DEFINER functions must include explicit membership checks where needed and must not bypass intended RLS behavior.
+
 ---
 
-# 14. DESIGN PRINCIPLES
+# 15. DESIGN PRINCIPLES
 
 Application architecture follows these rules:
 
@@ -1176,8 +1533,17 @@ Interaction metadata may shape:
 - conditional child behavior
 - technical row hiding
 - composite-card layout
+- repeatable entity rendering
 
 but must never become a second source of truth for scope or progress.
+
+Additional current architecture note:
+
+Render activation is currently partially evaluated in UI from authoritative metadata and current answers.
+
+Completion activation is authoritative in CTA v2 RPC.
+
+Target architecture is DB/RPC-authoritative activation for render, completion, and export.
 
 ---
 

@@ -10,6 +10,7 @@ Identify layer (UI vs RPC vs RLS vs DB)
 Minimal diagnostics
 Minimal fix
 Verify with role matrix
+
 0. Quick triage (2 minutes)
 
 Answer these first:
@@ -22,6 +23,8 @@ Is the issue related to report snapshot data or company master data?
 Is the issue in render dataset, completion dataset, or both?
 Is the datapoint ACTIVE or INACTIVE right now?
 Is the issue about stored state in DB, or effective runtime state in UI / completion?
+Is this a prefilled field, user-owned field, or legacy row without source?
+Is this a repeatable entity field or normal single-answer field?
 
 Fast checks:
 
@@ -30,10 +33,13 @@ Supabase logs → API / policy errors
 SQL editor → verify rows actually exist
 Compare render RPC vs completion RPC for the same report
 Check whether parent / child activation is involved
+Check value_jsonb metadata: na, omitted_sensitive, source
+Check whether repeatable_instance_id is involved
 
 Never guess the layer. Identify it first.
 
 1. FRONTEND ERRORS
+
 1.1 “X is not defined”
 
 Typical causes:
@@ -133,6 +139,7 @@ If Completion is visually misaligned, fix layout only.
 Do not touch progress logic.
 
 2. DATA LOADING ISSUES
+
 2.1 Questions not rendering
 
 Check RPC output first:
@@ -195,6 +202,18 @@ get_vsme_ctas_for_report_v2
 
 This is often a render-vs-completion dataset mismatch, not a save bug.
 
+Additional check:
+
+Confirm that completion is using:
+
+completed
+answered_count
+na_count
+omitted_count
+missing_count
+
+not legacy answered semantics.
+
 2.3 Saved answer disappears
 
 Most common causes:
@@ -207,12 +226,16 @@ Framework mismatch
 Type mismatch rejected by trigger
 Parent / child activation made the datapoint INACTIVE
 UI is reading render visibility, not stored DB state
+Clear behavior deleted row that should have preserved metadata
+Prefill overwrote or restored a user-cleared value due to missing source metadata
 
 Verify:
 
 (report_id, question_id) conflict key
 Correct typed column
 value_jsonb merge logic
+source metadata
+repeatable_instance_id if repeatable flow is involved
 
 Also check trigger errors in logs:
 
@@ -257,8 +280,13 @@ Also check:
 
 value_jsonb.na = true
 target answer already has typed value
+target answer has value_jsonb.source = 'user'
+target answer is legacy row with typed value and no source
 report is open / non-submitted
 user is looking at report snapshot, not company master data
+field is actually part of prefill mapping
+for repeatables, whether field-level eligibility is being used instead of instance-level gating
+
 2.6 Stored state vs effective state confusion
 
 Symptoms:
@@ -277,6 +305,81 @@ Rule:
 
 Stored answer data may remain in DB while the datapoint is INACTIVE.
 Completion and visible UI state follow effective runtime state, not merely row existence.
+
+2.7 Source / ownership confusion
+
+Symptoms:
+
+prefill does not apply
+prefill reapplies after user cleared value
+prefill overwrites user-entered data
+“Prefilled from company profile” label appears after user edit
+user-cleared field reappears
+
+Check:
+
+select
+  value_text,
+  value_numeric,
+  value_integer,
+  value_date,
+  value_boolean,
+  value_jsonb
+from disclosure_answer
+where report_id = '<report_id>'
+and question_id = '<question_id>';
+
+Interpretation:
+
+source = 'company_profile'
+→ prefill-owned, may be overwritten by prefill if otherwise eligible
+
+source = 'user'
+→ user-owned, must not be overwritten by prefill
+
+no source + no typed value
+→ legacy empty, may be prefill-eligible
+
+no source + typed value
+→ legacy user-entered, protect from prefill overwrite
+
+Important:
+
+source affects overwrite protection only.
+It does not affect completion or answer-state priority.
+
+2.8 Clear behavior bug
+
+Symptoms:
+
+cleared prefilled field comes back
+clear makes field prefilled again
+clear deletes metadata unexpectedly
+select field cannot remain empty
+postal code / country value reappears after prefill
+
+Check:
+
+Was row deleted?
+Was source set to 'user'?
+Was correct datatype-specific empty value stored?
+Was value_jsonb merged or overwritten?
+
+Expected for prefillable fields:
+
+text / string / select / enum → empty string
+numeric / number → NULL
+integer → NULL
+date → NULL
+boolean → NULL
+
+Expected metadata:
+
+value_jsonb.source = 'user'
+
+Rule:
+
+For prefillable fields, clear must preserve user intent and must not re-enable prefill.
 
 3. REPORT SETTINGS DEBUGGING
 
@@ -333,6 +436,16 @@ If SECURITY DEFINER is involved, verify explicit membership checks.
 
 Never “fix” an RLS problem in UI.
 
+Additional helper RPC checks:
+
+If bug involves prefill or repeatable save, verify:
+
+authenticated user has access to company/report
+user has edit permission for target answer/topic
+RPC is not writing across company boundary
+RPC does not rely on source metadata as access control
+SECURITY DEFINER function has fixed search_path and explicit membership checks where needed
+
 5. RPC / SQL ISSUES
 
 Debug in this order:
@@ -354,11 +467,15 @@ inspect COALESCE and JSON operators
 verify row counts before and after filters
 verify ACTIVE / INACTIVE exclusions in CTA v2
 verify xbrl_technical exclusions in CTA v2
+verify omitted_sensitive handling
+verify source handling in helper write RPCs
+verify repeatable_instance_id joins where repeatable flow is involved
 
 If totals are wrong, inspect SQL first.
 Do not compensate in UI.
 
 6. PROJECT-SPECIFIC ROOT CAUSES
+
 6.1 Wrong typed column
 
 Symptoms:
@@ -396,6 +513,14 @@ Rule:
 Always merge JSON.
 Never replace blindly.
 
+Check for bad patterns:
+
+value_jsonb = '{...}'
+
+Correct pattern:
+
+coalesce(existing_jsonb,'{}'::jsonb) || new_jsonb
+
 6.3 Company profile vs report snapshot confusion
 
 Symptoms:
@@ -413,6 +538,11 @@ Check whether:
 prefill ran
 report answer already existed
 report is using snapshot data as intended
+answer is user-owned
+answer is marked N/A or Omitted
+report is submitted
+field is part of deterministic prefill mapping
+
 6.4 Wrong RPC used by UI
 
 Symptoms:
@@ -587,6 +717,7 @@ Also verify:
 
 question is truly INACTIVE by current parent / interaction logic
 you are not confusing “CSS hidden” with logical inactivity
+
 6.12 Typed value lost after Omitted toggle
 
 Symptoms:
@@ -660,6 +791,164 @@ Reactivation is not a restore operation.
 The value was never supposed to be destroyed.
 It only becomes effective again when the child becomes ACTIVE.
 
+6.17 Prefill overwrite bug
+
+Symptoms:
+
+company profile update overwrites user-entered report answer
+user-edited site field changes back after profile save
+cleared field is refilled
+
+Check:
+
+value_jsonb.source
+typed value presence
+legacy row state
+prefill eligibility logic
+
+Expected:
+
+source = 'user'
+→ do not prefill
+
+legacy no source + typed value
+→ do not prefill
+
+source = 'company_profile'
+→ may prefill if otherwise eligible
+
+no source + no typed value
+→ may prefill
+
+Also verify prefill is evaluated per field, not per repeatable instance.
+
+6.18 Prefill label wrong
+
+Symptoms:
+
+“Prefilled from company profile” still shown after user edit
+label missing for prefilled value
+
+Check:
+
+value_jsonb.source
+
+Expected:
+
+source = 'company_profile'
+→ hint may show
+
+source = 'user'
+→ hint should not show as prefilled
+
+Important:
+
+This is visual provenance only.
+It must not affect completion.
+
+6.19 Country / select mismatch
+
+Symptoms:
+
+country select appears empty even though value exists
+select saves but does not display
+allowed option not selected
+
+Likely cause:
+
+stored value does not exactly match allowed_values / option value.
+
+Check:
+
+stored value_text
+config_jsonb.allowed_values
+UI option value mapping
+
+Rule:
+
+select / enum needs exact value match.
+
+For cleared select:
+
+empty string means no selection / placeholder,
+not a valid selected option.
+
+6.20 Repeatable row bug
+
+Symptoms:
+
+wrong row updates
+duplicate rows
+field appears under wrong site/subsidiary
+answer saved without visible row
+row deleted but answers remain
+answers deleted but row remains
+
+Check:
+
+report_repeatable_instance
+disclosure_answer.repeatable_instance_id
+row ordering / instance identity
+question_id
+datapoint_id
+save helper payload
+
+Rule:
+
+Repeatable rows do not create a second answer model.
+Each field still persists as disclosure_answer.
+
+Do not debug repeatables as pure UI state.
+Verify DB row identity.
+
+6.21 Repeatable completion mismatch
+
+Symptoms:
+
+repeatable row exists but progress missing
+empty row affects export expectation
+partial subsidiary row looks unresolved
+row count differs from completion count
+
+Rule:
+
+Repeatable row count is not completion authority.
+
+Completion remains CTA v2 / datapoint-based.
+
+Fully empty repeatable rows should not be treated as reporting facts.
+
+Partial rows follow field-level answer-state semantics.
+
+6.22 Derived datapoint unexpected state
+
+Symptoms:
+
+derived field becomes Missing unexpectedly
+derived field does not become Omitted
+computed total disappears
+intensity not calculated
+
+Check:
+
+source inputs
+input answer states
+datapoint-specific product logic
+whether input is Missing, N/A, or Omitted
+
+Default rule where no specific logic exists:
+
+all required inputs N/A
+→ derived may become N/A
+
+some inputs Missing and not all inputs N/A
+→ derived should be Missing
+
+Omitted input blocks computation
+→ derived should usually be Missing unless explicitly defined otherwise
+
+Do not globally propagate Omitted into derived datapoints.
+
 7. ROLE-BASED TEST MATRIX
 
 Always verify with at least:
@@ -676,6 +965,9 @@ can see expected sections
 can edit where allowed
 gets correct progress totals
 does not see unauthorized data
+cannot access repeatable rows across companies
+cannot trigger helper RPC writes without access
+cannot use prefill or repeatable helpers to bypass topic/report permissions
 
 Never validate a fix using only owner role.
 
@@ -698,6 +990,7 @@ Not allowed:
 mass-delete answer rows casually
 “reset” production-like reports without understanding state
 remove rows to hide a logic bug
+delete prefillable rows to clear values
 patch data manually before identifying root cause
 
 If you must clean legacy artifacts, document exactly:
@@ -706,6 +999,9 @@ which rows
 why
 whether values were user-entered or system-generated
 whether cleanup is idempotent
+whether source metadata should be preserved
+whether repeatable_instance_id is involved
+
 9. WHAT NOT TO DO
 
 Do NOT treat Omitted as Missing
@@ -718,8 +1014,14 @@ Do NOT fix RLS in UI
 Do NOT patch over CTA bugs with local counters
 Do NOT assume derived datapoint behavior globally if not defined
 Do NOT conflate stored state with effective runtime state
+Do NOT overwrite value_jsonb
+Do NOT lose source metadata during NA/Omitted toggles
+Do NOT allow prefill to overwrite source=user
+Do NOT delete prefillable rows as clear behavior
+Do NOT treat repeatable UI row count as completion denominator
 
 10. SECTIONS PANEL DEBUGGING
+
 10.1 Section missing entirely
 
 Check:
@@ -741,6 +1043,7 @@ CTA says section exists
 render RPC rows for section
 grouping / composite logic
 hidden-by-activation behavior
+repeatable renderer consumed standalone rows
 
 Possible cause:
 
@@ -754,6 +1057,8 @@ optimistic state
 CTA refetch timing
 stale cache
 mixed use of legacy/new RPCs
+local repeatable state not reconciled with DB
+debounced composite-card persistence still pending
 
 Final displayed counts must reconcile to CTA v2.
 
@@ -764,10 +1069,12 @@ Also check:
 omitted_count included in sticky but not in sections
 sections using completed?
 sections reading stale legacy field names?
+
 10.5 Report status wrong but sections correct
 
 Add:
 
 omitted_count must be included in completed
 report status must aggregate from CTA sections, not raw questions
+
 END OF DEBUG PLAYBOOK
