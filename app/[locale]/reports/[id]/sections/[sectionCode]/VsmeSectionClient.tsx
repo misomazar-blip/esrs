@@ -780,12 +780,7 @@ export default function VsmeSectionClient() {
     };
   }, [isBSection, normalizedSectionCode]);
 
-  // Report-wide stats (CTA v2 authoritative; fallback to render dataset)
-  const factQuestions = useMemo(
-    () => (allQuestions as any[]).filter((q) => isFactDatapoint(q)),
-    [allQuestions],
-  );
-
+  // Report-wide stats (CTA v2 authoritative)
   const reportStats = useMemo(() => {
     if (cta?.sections && cta.sections.length > 0) {
       const total = cta.sections.reduce((s, sec) => s + sec.total, 0);
@@ -794,22 +789,10 @@ export default function VsmeSectionClient() {
       const progressPct = total > 0 ? Math.round((completedCount / total) * 100) : 0;
       return { total, naCount, completedCount, progressPct };
     }
-    // Fallback: optimistic projection from render dataset until CTA loads
-    const total = factQuestions.length;
-    let naCount = 0;
-    let completedCount = 0;
-    for (const q of factQuestions) {
-      const isNA = q?.value_jsonb?.na === true;
-      const isOmitted = q?.value_jsonb?.omitted_sensitive === true;
-      const hasValue = hasAnyValue(q);
-      if (isNA) naCount += 1;
-      if (isNA || isOmitted || hasValue) completedCount += 1;
-    }
-    const progressPct = total > 0 ? Math.round((completedCount / total) * 100) : 0;
-    return { total, naCount, completedCount, progressPct };
-  }, [cta, factQuestions]);
+    return { total: 0, naCount: 0, completedCount: 0, progressPct: 0 };
+  }, [cta]);
 
-  // Section aggregates for Sections panel (CTA v2 authoritative; fallback to render dataset)
+  // Section aggregates for Sections panel (CTA v2 authoritative)
   const sectionAggregates = useMemo(() => {
     if (cta?.sections && cta.sections.length > 0) {
       const totalBySection: Record<string, number> = {};
@@ -821,19 +804,8 @@ export default function VsmeSectionClient() {
       }
       return { totalBySection, completedBySection };
     }
-    // Fallback: optimistic projection from render dataset until CTA loads
-    const totalBySection: Record<string, number> = {};
-    const completedBySection: Record<string, number> = {};
-    for (const q of factQuestions) {
-      const sc = String(q.section_code ?? q.sectionCode ?? q.section ?? '').toUpperCase();
-      if (!sc) continue;
-      totalBySection[sc] = (totalBySection[sc] || 0) + 1;
-      if (q.value_jsonb?.na === true || q.value_jsonb?.omitted_sensitive === true || hasAnyValue(q)) {
-        completedBySection[sc] = (completedBySection[sc] || 0) + 1;
-      }
-    }
-    return { totalBySection, completedBySection };
-  }, [cta, factQuestions]);
+    return { totalBySection: {}, completedBySection: {} };
+  }, [cta]);
 
   const groupAggregates = useMemo(() => {
     const totalByGroup: Record<SectionGroup, number> = {
@@ -857,18 +829,8 @@ export default function VsmeSectionClient() {
       }
       return { totalByGroup, completedByGroup };
     }
-    // Fallback: optimistic projection from render dataset until CTA loads
-    for (const q of factQuestions) {
-      const sc = String(q.section_code ?? q.sectionCode ?? q.section ?? '').toUpperCase();
-      if (!sc) continue;
-      const group = resolveSectionGroup(sc);
-      totalByGroup[group] += 1;
-      if (q.value_jsonb?.na === true || q.value_jsonb?.omitted_sensitive === true || hasAnyValue(q)) {
-        completedByGroup[group] += 1;
-      }
-    }
     return { totalByGroup, completedByGroup };
-  }, [cta, factQuestions]);
+  }, [cta]);
 
   const groupedSections = useMemo(() => {
     const groups: Record<
@@ -1009,31 +971,8 @@ export default function VsmeSectionClient() {
         pct: Math.round(ctaEntry.progress_ratio * 100),
       };
     }
-    // Fallback: optimistic projection from render dataset until CTA loads
-    const inSection = factQuestions.filter((q: any) => {
-      const sc = String(q.section_code ?? q.sectionCode ?? q.section ?? '').toUpperCase();
-      return sc === normalizedSectionCode;
-    });
-    const total = inSection.length;
-    let answered = 0;
-    let na = 0;
-    let omitted = 0;
-    for (const q of inSection) {
-      const isNa = q?.value_jsonb?.na === true;
-      const isOmitted = q?.value_jsonb?.omitted_sensitive === true;
-      const hasValue = hasAnyValue(q);
-      if (isNa) {
-        na += 1;
-      } else if (isOmitted) {
-        omitted += 1;
-      } else if (hasValue) {
-        answered += 1;
-      }
-    }
-    const missing = Math.max(0, total - answered - na - omitted);
-    const pct = total > 0 ? Math.round(((answered + na + omitted) / total) * 100) : 0;
-    return { total, answered, na, omitted, missing, pct };
-  }, [cta, factQuestions, normalizedSectionCode]);
+    return { total: 0, answered: 0, na: 0, omitted: 0, missing: 0, pct: 0 };
+  }, [cta, normalizedSectionCode]);
 
   const b1GroupedRenderModel = useMemo(() => {
     if (!isBSection) return null;
@@ -1125,7 +1064,7 @@ export default function VsmeSectionClient() {
       if (!questionId) return null;
 
       return (b1InteractionRules as any[]).find((rule: any) =>
-        String(rule?.rule_type ?? '').toLowerCase() === 'conditional_child' &&
+        String(rule?.rule_type ?? rule?.interaction_type ?? rule?.type ?? '').toLowerCase() === 'conditional_child' &&
         String(rule?.child_question_id ?? '').trim() === questionId,
       ) ?? null;
     };
@@ -3773,18 +3712,23 @@ export default function VsmeSectionClient() {
     const inlineRow = options?.inlineRow === true;
     const inlineStateKey = String(options?.inlineStateKey ?? '').trim();
     const isInlineUiOnly = inlineRow && inlineStateKey.length > 0;
-    const isB1CompanySizeCard = normalizedSectionCode === 'B1' && noLeftAccent && !isCompact;
+    const isB1CompanySizeCard = (normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2') && noLeftAccent && !isCompact;
     const inputBlockSpacingClass = 'mt-1.5';
-    const questionTextClass = isCompact ? 'text-sm font-semibold' : (isB1CompanySizeCard ? 'text-sm font-medium' : 'text-base font-semibold');
+    const questionTextClass = isCompact ? 'text-sm font-semibold' : 'text-sm font-medium';
     const numberTextClass = isB1CompanySizeCard ? 'mr-2 min-w-[3rem] shrink-0 text-[11px] font-medium leading-none text-gray-500' : 'mr-2 min-w-[3rem] shrink-0 text-xs font-medium leading-none text-gray-500';
-    const guidanceTextClass = isB1CompanySizeCard ? 'block w-full text-xs leading-5 text-gray-500' : 'text-sm';
-    const textInputClass = isB1CompanySizeCard ? 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400' : 'w-full px-3 py-2 border border-gray-300 rounded placeholder:text-slate-400 placeholder:italic';
-    const selectInputClass = isB1CompanySizeCard ? 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded bg-white' : 'w-full px-3 py-2 border border-gray-300 rounded bg-white';
-    const numberInputClass = isB1CompanySizeCard ? 'h-8 flex-1 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400' : 'flex-1 w-full px-3 py-2 border border-gray-300 rounded placeholder:text-slate-400 placeholder:italic';
-    const dateInputClass = isB1CompanySizeCard ? 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded' : 'w-full px-3 py-2 border border-gray-300 rounded';
+    const guidanceTextClass = 'block w-full text-xs leading-5 text-gray-500';
+    const textInputClass = 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400';
+    const textareaInputClass = 'w-full min-h-[88px] px-2.5 py-2 text-sm text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400 resize-y';
+    const selectInputClass = 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded bg-white';
+    const numberInputClass = 'h-8 flex-1 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400';
+    const dateInputClass = 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded';
     const questionId = String(q.question_id ?? '');
     const questionCode = String(q.code ?? '').trim().toUpperCase();
     const t = String(q.answer_type ?? '').toLowerCase();
+    const inputVariant = String(q?.config_jsonb?.input_variant ?? '').trim().toLowerCase();
+    const isTextarea = inputVariant === 'textarea';
+    const textareaRowsRaw = Number(q?.config_jsonb?.textarea_rows);
+    const textareaRows = Number.isFinite(textareaRowsRaw) && textareaRowsRaw > 0 ? Math.floor(textareaRowsRaw) : 4;
     const baseAnswer = answersById[questionId] ?? {};
     const inlineAnswer = isInlineUiOnly ? (subsidiaryUiAnswersByKey[inlineStateKey] ?? {}) : null;
     const a = (inlineAnswer ?? baseAnswer) as LocalAnswer;
@@ -3878,8 +3822,8 @@ export default function VsmeSectionClient() {
             className="sr-only peer"
             disabled={isReadOnly}
           />
-          <div className={isB1CompanySizeCard ? 'w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors' : 'w-10 h-5 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors'} />
-          <div className={isB1CompanySizeCard ? 'absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4' : 'absolute left-0.5 top-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform peer-checked:translate-x-5'} />
+          <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
+          <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
         </div>
       </label>
     );
@@ -4002,22 +3946,40 @@ export default function VsmeSectionClient() {
               ) : !isSensitive ? (
                 <>
                   {(t === 'text' || t === 'string') && !isEnumText && (
-                    <input
-                      type="text"
-                      value={a.value_text ?? ''}
-                      onChange={(e) => {
-                        const v = e.target.value;
-                        updateInlineAnswer({ value_text: v });
-                        if (String(q.vsme_datapoint_id ?? '') === 'template_currency') {
-                          setReportCurrency(normalizeCurrency(v));
-                        }
-                      }}
-                      onBlur={(e) => persistInline(e.target.value)}
-                      className={textInputClass}
-                      autoComplete="off"
-                      placeholder={getPlaceholder(q, a)}
-                      disabled={isReadOnly}
-                    />
+                    isTextarea ? (
+                      <textarea
+                        rows={textareaRows}
+                        value={a.value_text ?? ''}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          updateInlineAnswer({ value_text: v });
+                          if (String(q.vsme_datapoint_id ?? '') === 'template_currency') {
+                            setReportCurrency(normalizeCurrency(v));
+                          }
+                        }}
+                        onBlur={(e) => persistInline(e.target.value)}
+                        className={textareaInputClass}
+                        placeholder={getPlaceholder(q, a)}
+                        disabled={isReadOnly}
+                      />
+                    ) : (
+                      <input
+                        type="text"
+                        value={a.value_text ?? ''}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          updateInlineAnswer({ value_text: v });
+                          if (String(q.vsme_datapoint_id ?? '') === 'template_currency') {
+                            setReportCurrency(normalizeCurrency(v));
+                          }
+                        }}
+                        onBlur={(e) => persistInline(e.target.value)}
+                        className={textInputClass}
+                        autoComplete="off"
+                        placeholder={getPlaceholder(q, a)}
+                        disabled={isReadOnly}
+                      />
+                    )
                   )}
 
                   {t === 'boolean' && (
@@ -4134,11 +4096,11 @@ export default function VsmeSectionClient() {
         key={questionId}
         className={[
           'relative isolate',
-          isCompact ? (compactShellClassName ?? 'h-full flex flex-col p-2 transition-colors') : (noLeftAccent ? (normalizedSectionCode === 'B1' ? 'rounded-lg border border-gray-200 bg-white px-3 pt-3 pb-2' : 'rounded-lg border border-gray-200 p-4 transition-colors') : 'rounded-lg border border-gray-200 border-l-4 p-4 transition-colors'),
+          isCompact ? (compactShellClassName ?? 'h-full flex flex-col p-2 transition-colors') : (noLeftAccent ? ((normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2') ? 'rounded-lg border border-gray-200 bg-white px-3 pt-3 pb-2' : 'rounded-lg border border-gray-200 p-4 transition-colors') : 'rounded-lg border border-gray-200 border-l-[3px] p-4 transition-colors'),
           'shadow-[0_1px_2px_rgba(0,0,0,0.04)]',
           isCompact
             ? (isNa ? 'text-slate-500' : 'text-gray-900')
-            : (noLeftAccent ? (isNa ? 'bg-slate-50 text-slate-500' : 'bg-white text-gray-900') : (isNa ? 'border-l-slate-300 bg-slate-50 text-slate-500' : 'border-l-blue-500 bg-white text-gray-900')),
+            : (noLeftAccent ? (isNa ? 'bg-slate-50 text-slate-500' : 'bg-white text-gray-900') : (isNa ? 'border-l-slate-300 bg-slate-50 text-slate-500' : 'border-l-blue-400 bg-white text-gray-900')),
         ].join(' ')}
       >
         {sensitiveConfirmOverlay}
@@ -4216,25 +4178,46 @@ export default function VsmeSectionClient() {
               <>
             {(t === 'text' || t === 'string') && !isEnumText && (
               <div className={inputBlockSpacingClass}>
-                <input
-                  type="text"
-                  value={a.value_text ?? ''}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    setAnswersById((prev) => ({
-                      ...prev,
-                      [questionId]: { ...(prev[questionId] ?? {}), value_text: v },
-                    }));
-                    if (String(q.vsme_datapoint_id ?? '') === 'template_currency') {
-                      setReportCurrency(normalizeCurrency(v));
-                    }
-                  }}
-                  onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
-                  className={[textInputClass, autoGeneratedReadonlyFieldClass].join(' ').trim()}
-                  autoComplete="off"
-                  placeholder={getPlaceholder(q, a)}
-                  disabled={isReadOnly}
-                />
+                {isTextarea ? (
+                  <textarea
+                    rows={textareaRows}
+                    value={a.value_text ?? ''}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setAnswersById((prev) => ({
+                        ...prev,
+                        [questionId]: { ...(prev[questionId] ?? {}), value_text: v },
+                      }));
+                      if (String(q.vsme_datapoint_id ?? '') === 'template_currency') {
+                        setReportCurrency(normalizeCurrency(v));
+                      }
+                    }}
+                    onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
+                    className={[textareaInputClass, autoGeneratedReadonlyFieldClass].join(' ').trim()}
+                    placeholder={getPlaceholder(q, a)}
+                    disabled={isReadOnly}
+                  />
+                ) : (
+                  <input
+                    type="text"
+                    value={a.value_text ?? ''}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setAnswersById((prev) => ({
+                        ...prev,
+                        [questionId]: { ...(prev[questionId] ?? {}), value_text: v },
+                      }));
+                      if (String(q.vsme_datapoint_id ?? '') === 'template_currency') {
+                        setReportCurrency(normalizeCurrency(v));
+                      }
+                    }}
+                    onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
+                    className={[textInputClass, autoGeneratedReadonlyFieldClass].join(' ').trim()}
+                    autoComplete="off"
+                    placeholder={getPlaceholder(q, a)}
+                    disabled={isReadOnly}
+                  />
+                )}
               </div>
             )}
 
@@ -4403,25 +4386,46 @@ export default function VsmeSectionClient() {
               <>
             {(t === 'text' || t === 'string') && !isEnumText && (
               <div className={inputBlockSpacingClass}>
-                <input
-                  type="text"
-                  value={a.value_text ?? ''}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    setAnswersById((prev) => ({
-                      ...prev,
-                      [questionId]: { ...(prev[questionId] ?? {}), value_text: v },
-                    }));
-                    if (String(q.vsme_datapoint_id ?? '') === 'template_currency') {
-                      setReportCurrency(normalizeCurrency(v));
-                    }
-                  }}
-                  onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
-                  className={textInputClass}
-                  autoComplete="off"
-                  placeholder={getPlaceholder(q, a)}
-                  disabled={isReadOnly}
-                />
+                {isTextarea ? (
+                  <textarea
+                    rows={textareaRows}
+                    value={a.value_text ?? ''}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setAnswersById((prev) => ({
+                        ...prev,
+                        [questionId]: { ...(prev[questionId] ?? {}), value_text: v },
+                      }));
+                      if (String(q.vsme_datapoint_id ?? '') === 'template_currency') {
+                        setReportCurrency(normalizeCurrency(v));
+                      }
+                    }}
+                    onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
+                    className={textareaInputClass}
+                    placeholder={getPlaceholder(q, a)}
+                    disabled={isReadOnly}
+                  />
+                ) : (
+                  <input
+                    type="text"
+                    value={a.value_text ?? ''}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setAnswersById((prev) => ({
+                        ...prev,
+                        [questionId]: { ...(prev[questionId] ?? {}), value_text: v },
+                      }));
+                      if (String(q.vsme_datapoint_id ?? '') === 'template_currency') {
+                        setReportCurrency(normalizeCurrency(v));
+                      }
+                    }}
+                    onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
+                    className={textInputClass}
+                    autoComplete="off"
+                    placeholder={getPlaceholder(q, a)}
+                    disabled={isReadOnly}
+                  />
+                )}
               </div>
             )}
 
@@ -4780,7 +4784,7 @@ export default function VsmeSectionClient() {
         ) : (
           <>
             {isBSection && b1GroupedRenderModel?.hasMetadata && sectionRenderModel ? (
-              <div className={normalizedSectionCode === 'B1' ? 'mx-auto max-w-[640px] space-y-4' : 'space-y-8'}>
+              <div className={(normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2') ? 'mx-auto max-w-[640px] space-y-4' : 'space-y-8'}>
                 {(() => {
                   const renderGroup = (group: any, startIndex: number, total: number) => {
                     const isPairGroup = group.kind === 'pair';
@@ -4795,8 +4799,8 @@ export default function VsmeSectionClient() {
                     if (isRepeatableSubsidiariesGroupForRender) {
                       return (
                         <div key={group.key} className={[
-                          normalizedSectionCode === 'B1' ? 'space-y-1.5 rounded-lg border bg-white px-3 py-2' : 'space-y-3 rounded-xl border bg-white p-4 shadow-sm',
-                          normalizedSectionCode === 'B1' ? 'border-gray-300 border-l-[3px] border-l-blue-400' : 'border-gray-300',
+                          (normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2') ? 'space-y-1.5 rounded-lg border bg-white px-3 py-2' : 'space-y-3 rounded-xl border bg-white p-4 shadow-sm',
+                          (normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2') ? 'border-gray-300 border-l-[3px] border-l-blue-400' : 'border-gray-300',
                           isCompanySizeGroup ? 'mx-auto max-w-[640px]' : '',
                         ].join(' ')}>
                           <div className="flex items-center justify-between gap-2 px-1 pb-2 text-base font-semibold text-gray-900 border-b border-gray-100">
@@ -5099,7 +5103,7 @@ export default function VsmeSectionClient() {
                               const questionId = String((q as any)?.question_id ?? '').trim();
                               return (
                                 <div key={`${questionId || idx}-wrap`}>
-                                  {renderQuestionCard(q, startIndex + idx, total, 'full', { noLeftAccent: normalizedSectionCode === 'B1' })}
+                                  {renderQuestionCard(q, startIndex + idx, total, 'full', { noLeftAccent: normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2' })}
                                 </div>
                               );
                             })}
@@ -5993,6 +5997,10 @@ export default function VsmeSectionClient() {
                             const showNaRemovedInfo = naRemovedInfoById[questionId] === true;
                             const allowed = (q?.config_jsonb?.allowed_values ?? []) as string[];
                             const isEnumText = (t === 'text' || t === 'string') && Array.isArray(allowed) && allowed.length > 0;
+                            const inputVariant = String(q?.config_jsonb?.input_variant ?? '').trim().toLowerCase();
+                            const isTextarea = inputVariant === 'textarea';
+                            const textareaRowsRaw = Number(q?.config_jsonb?.textarea_rows);
+                            const textareaRows = Number.isFinite(textareaRowsRaw) && textareaRowsRaw > 0 ? Math.floor(textareaRowsRaw) : 4;
                             const isPrefilledFromCompanyProfile = String(q?.value_jsonb?.source ?? '') === 'company_profile';
                             const isSaving = savingById[questionId] === true;
                             const saveError = errorById[questionId];
@@ -6033,25 +6041,46 @@ export default function VsmeSectionClient() {
                                           ) : (
                                           <>
                                             {(t === 'text' || t === 'string') && !isEnumText && (
-                                              <input
-                                                type="text"
-                                                value={a.value_text ?? ''}
-                                                onChange={(e) => {
-                                                  const v = e.target.value;
-                                                  setAnswersById((prev) => ({
-                                                    ...prev,
-                                                    [questionId]: { ...(prev[questionId] ?? {}), value_text: v },
-                                                  }));
-                                                  if (String(q.vsme_datapoint_id ?? '') === 'template_currency') {
-                                                    setReportCurrency(normalizeCurrency(v));
-                                                  }
-                                                }}
-                                                onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
-                                                className="h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400"
-                                                autoComplete="off"
-                                                placeholder={getPlaceholder(q, a)}
-                                                disabled={isReadOnly}
-                                              />
+                                              isTextarea ? (
+                                                <textarea
+                                                  rows={textareaRows}
+                                                  value={a.value_text ?? ''}
+                                                  onChange={(e) => {
+                                                    const v = e.target.value;
+                                                    setAnswersById((prev) => ({
+                                                      ...prev,
+                                                      [questionId]: { ...(prev[questionId] ?? {}), value_text: v },
+                                                    }));
+                                                    if (String(q.vsme_datapoint_id ?? '') === 'template_currency') {
+                                                      setReportCurrency(normalizeCurrency(v));
+                                                    }
+                                                  }}
+                                                  onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
+                                                  className="w-full min-h-[88px] px-2.5 py-2 text-xs text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400 resize-y"
+                                                  placeholder={getPlaceholder(q, a)}
+                                                  disabled={isReadOnly}
+                                                />
+                                              ) : (
+                                                <input
+                                                  type="text"
+                                                  value={a.value_text ?? ''}
+                                                  onChange={(e) => {
+                                                    const v = e.target.value;
+                                                    setAnswersById((prev) => ({
+                                                      ...prev,
+                                                      [questionId]: { ...(prev[questionId] ?? {}), value_text: v },
+                                                    }));
+                                                    if (String(q.vsme_datapoint_id ?? '') === 'template_currency') {
+                                                      setReportCurrency(normalizeCurrency(v));
+                                                    }
+                                                  }}
+                                                  onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
+                                                  className="h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400"
+                                                  autoComplete="off"
+                                                  placeholder={getPlaceholder(q, a)}
+                                                  disabled={isReadOnly}
+                                                />
+                                              )
                                             )}
 
                                             {t === 'boolean' && (
@@ -6379,6 +6408,354 @@ export default function VsmeSectionClient() {
                     );
                   }
 
+                  // ── B2 POLICY PILOT ──────────────────────────────────────
+                  if (normalizedSectionCode === 'B2') {
+                    const allB2Questions = [
+                      ...visibleGroups.flatMap((g) => g.visibleQuestions as any[]),
+                      ...(standaloneQuestions as any[]),
+                    ];
+
+                    // Partition: policy pilot questions vs. rest
+                    const isPolicyQuestion = (q: any) =>
+                      !!q?.config_jsonb?.b2_policy_role;
+
+                    const policyQuestions = allB2Questions.filter(isPolicyQuestion);
+                    const nonPolicyQuestions = allB2Questions.filter((q: any) => !isPolicyQuestion(q));
+
+                    type B2PolicyTopicRow = {
+                      topicKey: string;
+                      topicTitle: string;
+                      parent: any | null;
+                      publiclyAvailable: any | null;
+                      targets: any | null;
+                      parentOrder: number;
+                    };
+
+                    const topicRowsMap = new Map<string, B2PolicyTopicRow>();
+
+                    for (const q of policyQuestions as any[]) {
+                      const topicKey = String(q?.config_jsonb?.b2_policy_topic ?? '').trim();
+                      if (!topicKey) continue;
+
+                      const role = String(q?.config_jsonb?.b2_policy_role ?? '').trim().toLowerCase();
+                      const configuredTitle = String(q?.config_jsonb?.b2_policy_topic_title ?? '').trim();
+                      const fallbackTitle = topicKey
+                        .split('_')
+                        .filter(Boolean)
+                        .map((part: string) => part.charAt(0).toUpperCase() + part.slice(1))
+                        .join(' ');
+
+                      const existing = topicRowsMap.get(topicKey) ?? {
+                        topicKey,
+                        topicTitle: configuredTitle || fallbackTitle,
+                        parent: null,
+                        publiclyAvailable: null,
+                        targets: null,
+                        parentOrder: Number.POSITIVE_INFINITY,
+                      };
+
+                      if (!existing.topicTitle && configuredTitle) {
+                        existing.topicTitle = configuredTitle;
+                      }
+
+                      if (role === 'topic_parent') {
+                        existing.parent = q;
+                        const orderIndexRaw = Number(q?.order_index ?? q?.sort_order ?? Number.POSITIVE_INFINITY);
+                        existing.parentOrder = Number.isFinite(orderIndexRaw) ? orderIndexRaw : Number.POSITIVE_INFINITY;
+                      } else if (role === 'publicly_available') {
+                        existing.publiclyAvailable = q;
+                      } else if (role === 'targets') {
+                        existing.targets = q;
+                      }
+
+                      topicRowsMap.set(topicKey, existing);
+                    }
+
+                    const topicRows = Array.from(topicRowsMap.values()).sort((a, b) => {
+                      if (a.parentOrder !== b.parentOrder) return a.parentOrder - b.parentOrder;
+                      return a.topicTitle.localeCompare(b.topicTitle);
+                    });
+
+                    const isPolicyQuestionByRole = (q: any) => {
+                      const role = String(q?.config_jsonb?.b2_policy_role ?? '').trim().toLowerCase();
+                      return role === 'topic_parent' || role === 'publicly_available' || role === 'targets';
+                    };
+
+                    const topicChildrenActiveByKey = new Map<string, boolean>();
+                    for (const row of topicRows) {
+                      const parentId = String(row.parent?.question_id ?? '').trim();
+                      const parentAnswer = parentId ? (answersById[parentId] ?? {}) : {};
+                      const parentIsNa = parentAnswer.na === true;
+                      const parentIsOmitted = parentAnswer.omitted_sensitive === true;
+                      const parentBool = parentAnswer.value_boolean === true;
+                      topicChildrenActiveByKey.set(row.topicKey, !parentIsNa && !parentIsOmitted && parentBool);
+                    }
+
+                    const activeB2Questions = allB2Questions.filter((q: any) => {
+                      if (!isPolicyQuestionByRole(q)) return true;
+
+                      const role = String(q?.config_jsonb?.b2_policy_role ?? '').trim().toLowerCase();
+                      if (role === 'topic_parent') return true;
+
+                      const topicKey = String(q?.config_jsonb?.b2_policy_topic ?? '').trim();
+                      return topicChildrenActiveByKey.get(topicKey) === true;
+                    });
+
+                    const b2NumberByQuestionId: Record<string, number> = {};
+                    activeB2Questions.forEach((q: any, idx: number) => {
+                      const questionId = String(q?.question_id ?? '').trim();
+                      if (questionId) b2NumberByQuestionId[questionId] = idx + 1;
+                    });
+                    const b2ActiveTotal = activeB2Questions.length;
+
+                    const renderB2BooleanCell = (question: any, active: boolean) => {
+                      if (!question) {
+                        return <span className="text-xs text-gray-400">—</span>;
+                      }
+
+                      const questionId = String(question?.question_id ?? '').trim();
+                      const a = questionId ? (answersById[questionId] ?? {}) : {};
+                      const isNa = a.na === true;
+                      const isSensitive = a.omitted_sensitive === true;
+                      const t = String(question?.answer_type ?? '').toLowerCase();
+
+                      if (!active) {
+                        return (
+                          <div className="flex h-8 items-center justify-center">
+                            <span className="text-xs text-gray-400">—</span>
+                          </div>
+                        );
+                      }
+
+                      if (isSensitive) {
+                        return <span className="text-xs font-medium text-amber-700">Omitted due to sensitive/confidential information</span>;
+                      }
+
+                      if (isNa) {
+                        return <span className="text-xs font-medium text-gray-700">Marked as Not applicable</span>;
+                      }
+
+                      if (t === 'boolean') {
+                        const effectiveValue = a.value_boolean;
+                        return (
+                          <select
+                            value={effectiveValue === true ? 'true' : effectiveValue === false ? 'false' : ''}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              setAnswersById((prev) => ({
+                                ...prev,
+                                [questionId]: {
+                                  ...(prev[questionId] ?? {}),
+                                  value_boolean: v === 'true' ? true : v === 'false' ? false : null,
+                                },
+                              }));
+                              void saveAnswer(questionId, question.answer_type, v);
+                            }}
+                            className="h-8 w-[128px] rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                          >
+                            <option value="">— Select —</option>
+                            <option value="true">Yes</option>
+                            <option value="false">No</option>
+                          </select>
+                        );
+                      }
+
+                      return <span className="text-xs text-gray-500">Unsupported answer type</span>;
+                    };
+
+                    const renderB2PolicyRowStateCell = (parentQuestion: any) => {
+                      const questionId = String(parentQuestion?.question_id ?? '').trim();
+                      if (!questionId) return <span className="text-xs text-gray-400">—</span>;
+
+                      const parentAnswer = answersById[questionId] ?? {};
+                      const isNa = parentAnswer.na === true;
+                      const isSensitive = parentAnswer.omitted_sensitive === true;
+                      const optionsMenuIsOpen = openQuestionOptionsId === questionId;
+                      const showSensitiveConfirm = pendingSensitiveConfirmById[questionId] === true;
+
+                      return (
+                        <div className="relative flex items-center justify-end gap-2" data-question-options-root>
+                          {!isSensitive ? (
+                            <label className={[
+                              'inline-flex items-center gap-2 whitespace-nowrap select-none',
+                              'cursor-pointer',
+                            ].join(' ')}>
+                              <span className="text-xs font-normal text-gray-500">Not applicable</span>
+                              <div className="relative">
+                                <input
+                                  type="checkbox"
+                                  checked={isNa}
+                                  onChange={(e) => void toggleNA(questionId, e.target.checked)}
+                                  className="sr-only peer"
+                                  disabled={isSensitive}
+                                />
+                                <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
+                                <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
+                              </div>
+                            </label>
+                          ) : <span className="text-xs text-gray-400">—</span>}
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOpenQuestionOptionsId((current) => {
+                                const nextOpen = current === questionId ? null : questionId;
+                                if (nextOpen !== questionId) {
+                                  setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
+                                }
+                                return nextOpen;
+                              });
+                            }}
+                            className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
+                            aria-label="Question options"
+                            title="Question options"
+                          >
+                            <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
+                              <span className="h-1 w-1 rounded-full bg-current" />
+                              <span className="h-1 w-1 rounded-full bg-current" />
+                              <span className="h-1 w-1 rounded-full bg-current" />
+                            </span>
+                          </button>
+
+                          {optionsMenuIsOpen && !showSensitiveConfirm ? (
+                            <div className="absolute right-0 top-8 z-50 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg text-left">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!isSensitive && isNa) {
+                                    setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
+                                    return;
+                                  }
+                                  void toggleSensitive(questionId, !isSensitive);
+                                }}
+                                className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
+                              >
+                                {isSensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
+                              </button>
+                            </div>
+                          ) : null}
+
+                          {showSensitiveConfirm ? (
+                            <div className="absolute right-0 top-8 z-50 w-[260px] rounded-md border border-gray-200 bg-white p-3 shadow-lg text-left" data-question-options-root>
+                              <div className="text-xs text-gray-700">Marking this question as sensitive/confidential will remove 'Not applicable'. Continue?</div>
+                              <div className="mt-2 flex items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => void toggleSensitive(questionId, true, { clearNaOnMark: true })}
+                                  className="rounded bg-gray-900 px-2 py-1 text-xs text-white hover:bg-gray-800"
+                                >
+                                  Confirm
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }))}
+                                  className="rounded border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    };
+
+                    const policyPilotBlock = topicRows.length > 0 ? (
+                      <div className="relative left-1/2 w-[min(940px,calc(100vw-2rem))] max-w-4xl -translate-x-1/2 space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
+                        <div className="px-1 pb-2 border-b border-gray-100">
+                          <div className="text-base font-semibold text-gray-900">Sustainability policies and practices</div>
+                          <div className="mt-1 text-xs text-gray-500">
+                            Indicate whether your company has policies, practices, or initiatives related to each sustainability topic. If yes, provide additional details.
+                          </div>
+                          <div className="mt-1 text-xs text-gray-500">
+                            Answer "Policies or practices?" first. Additional details appear when "Yes" is selected.
+                          </div>
+                        </div>
+
+                        <div className="overflow-x-auto md:overflow-visible">
+                          <table className="w-full table-fixed border-separate border-spacing-0 text-left text-xs text-gray-900">
+                            <colgroup>
+                              <col className="w-[200px]" />
+                              <col className="w-[154px]" />
+                              <col className="w-[154px]" />
+                              <col className="w-[154px]" />
+                              <col className="w-[190px]" />
+                            </colgroup>
+                            <thead>
+                              <tr>
+                                <th className="px-2 py-2 text-xs font-semibold text-gray-600 border-b border-gray-200">
+                                  <div className="pl-[3.5rem]">Topic</div>
+                                </th>
+                                <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Policies or practices?</th>
+                                <th className="px-2 py-2 text-xs font-semibold text-gray-500 border-b border-gray-200">Publicly available?</th>
+                                <th className="px-2 py-2 text-xs font-semibold text-gray-500 border-b border-gray-200">Includes targets?</th>
+                                <th className="px-2 py-2 text-xs font-semibold text-gray-600 border-b border-gray-200"></th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {topicRows.map((row) => {
+                                const parentQuestion = row.parent;
+                                const parentId = String(parentQuestion?.question_id ?? '').trim();
+                                const parentAnswer = parentId ? (answersById[parentId] ?? {}) : {};
+                                const parentIsNa = parentAnswer.na === true;
+                                const parentIsOmitted = parentAnswer.omitted_sensitive === true;
+                                const parentBool = parentAnswer.value_boolean === true;
+                                const childCellsActive = !parentIsNa && !parentIsOmitted && parentBool;
+                                const parentNumber = parentId ? (b2NumberByQuestionId[parentId] ?? null) : null;
+
+                                return (
+                                  <tr key={`b2-policy-topic-${row.topicKey}`} className="align-middle hover:bg-gray-50 transition-colors">
+                                    <td className="px-2 py-2 border-b border-gray-200 font-medium text-gray-900 whitespace-normal break-words">
+                                      <div className="flex items-baseline gap-2">
+                                        <span className="min-w-[3rem] shrink-0 text-[10px] font-normal leading-none text-gray-400">
+                                          {parentNumber ? `${parentNumber}/${b2ActiveTotal}` : `—/${b2ActiveTotal}`}
+                                        </span>
+                                        <span>{row.topicTitle}</span>
+                                      </div>
+                                    </td>
+                                    <td className="px-2 py-2 border-b border-gray-200 align-middle">
+                                      {renderB2BooleanCell(parentQuestion, true)}
+                                    </td>
+                                    <td className="px-2 py-2 border-b border-gray-200 align-middle">
+                                      {renderB2BooleanCell(row.publiclyAvailable, childCellsActive)}
+                                    </td>
+                                    <td className="px-2 py-2 border-b border-gray-200 align-middle">
+                                      {renderB2BooleanCell(row.targets, childCellsActive)}
+                                    </td>
+                                    <td className="px-2 py-2 border-b border-gray-200 align-middle">
+                                      {renderB2PolicyRowStateCell(parentQuestion)}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    ) : null;
+
+                    // Remaining non-policy B2 questions rendered as before
+                    const nonPolicyBlock = nonPolicyQuestions.length > 0 ? (
+                      <ul className="space-y-2">
+                        {nonPolicyQuestions.map((q: any, idx: number) => {
+                          const questionId = String(q?.question_id ?? '').trim();
+                          const mappedNumber = questionId ? (b2NumberByQuestionId[questionId] ?? null) : null;
+                          const questionIndex = mappedNumber ? mappedNumber - 1 : idx;
+                          const questionTotal = b2ActiveTotal > 0 ? b2ActiveTotal : total;
+                          return renderQuestionCard(q, questionIndex, questionTotal, 'full');
+                        })}
+                      </ul>
+                    ) : null;
+
+                    return (
+                      <>
+                        {policyPilotBlock}
+                        {nonPolicyBlock}
+                      </>
+                    );
+                  }
+                  // ── END B2 POLICY PILOT ───────────────────────────────────
+
                   const renderedGroups = visibleGroups.map((group) => {
                     const startIndex = runningIndex;
                     runningIndex += group.visibleQuestions.length;
@@ -6387,21 +6764,17 @@ export default function VsmeSectionClient() {
 
                   const standaloneStartIndex = runningIndex;
                   const renderedStandalone = standaloneQuestions.length > 0 ? (
-                    isB2Section ? (
-                      <div className="rounded-xl border border-gray-200 border-l-4 border-l-blue-500 bg-white p-4 shadow">
-                        <ul className="space-y-2">
-                          {standaloneQuestions.map((q: any, idx: number) =>
-                            renderQuestionCard(q, standaloneStartIndex + idx, total, 'full', { noLeftAccent: true }),
-                          )}
-                        </ul>
-                      </div>
-                    ) : (
-                      <ul className="space-y-2">
-                        {standaloneQuestions.map((q: any, idx: number) =>
-                          renderQuestionCard(q, standaloneStartIndex + idx, total),
-                        )}
-                      </ul>
-                    )
+                    <ul className="space-y-2">
+                      {standaloneQuestions.map((q: any, idx: number) =>
+                        renderQuestionCard(
+                          q,
+                          standaloneStartIndex + idx,
+                          total,
+                          'full',
+                          { noLeftAccent: normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2' },
+                        ),
+                      )}
+                    </ul>
                   ) : null;
 
                   return (
@@ -6447,7 +6820,7 @@ export default function VsmeSectionClient() {
                       idx,
                       visibleQuestions.length,
                       'full',
-                      { noLeftAccent: normalizedSectionCode === 'B1' },
+                      { noLeftAccent: normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2' },
                     ));
                   })()}
                 </ul>
@@ -6456,11 +6829,11 @@ export default function VsmeSectionClient() {
 
             {(prevChapterCode || nextChapterCode) ? (
               <div ref={footerNavRef} className="mx-auto max-w-[640px] mt-10">
-                <div className="flex gap-4">
+                <div className="grid grid-cols-2 gap-4">
                   {prevChapterCode ? (
                     <Link
                       href={`/${locale}/reports/${reportId}/sections/${prevChapterCode}`}
-                      className="h-full flex flex-col justify-center flex-1 px-4 py-3 rounded-lg border border-gray-300 bg-white hover:bg-gray-50 text-gray-800 text-sm font-medium leading-tight transition shadow-sm"
+                      className="w-full h-full flex flex-col justify-center px-4 py-3 rounded-lg border border-gray-300 bg-white hover:bg-gray-50 text-gray-800 text-sm font-medium leading-tight transition shadow-sm"
                     >
                       <span className="text-gray-500 text-xs">← Previous</span>
                       <span className="truncate">
@@ -6468,23 +6841,21 @@ export default function VsmeSectionClient() {
                       </span>
                     </Link>
                   ) : (
-                    <div className="flex-1" />
+                    <div />
                   )}
 
                   {nextChapterCode ? (
-                    <div className="w-[360px]">
-                      <Link
-                        href={`/${locale}/reports/${reportId}/sections/${nextChapterCode}`}
-                        className="w-full h-full flex flex-col justify-center px-4 py-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium leading-tight transition shadow-sm"
-                      >
-                        <span className="text-blue-100 text-xs">Next →</span>
-                        <span className="truncate">
-                          {nextChapterCode} — {nextChapterTitle}
-                        </span>
-                      </Link>
-                    </div>
+                    <Link
+                      href={`/${locale}/reports/${reportId}/sections/${nextChapterCode}`}
+                      className="w-full h-full flex flex-col justify-center px-4 py-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium leading-tight transition shadow-sm"
+                    >
+                      <span className="text-blue-100 text-xs">Next →</span>
+                      <span className="truncate">
+                        {nextChapterCode} — {nextChapterTitle}
+                      </span>
+                    </Link>
                   ) : (
-                    <div className="flex-1" />
+                    <div />
                   )}
                 </div>
               </div>
@@ -6495,11 +6866,11 @@ export default function VsmeSectionClient() {
         {showStickyNav && displayedQuestionCount > 0 && !loading && !error && (prevChapterCode || nextChapterCode) ? (
           <div className="fixed bottom-6 left-0 right-0 z-40 pointer-events-none">
             <div className="mx-auto max-w-[640px] pointer-events-auto">
-              <div className="flex gap-4">
+              <div className="grid grid-cols-2 gap-4">
               {prevChapterCode ? (
                 <Link
                   href={`/${locale}/reports/${reportId}/sections/${prevChapterCode}`}
-                  className="h-full flex flex-col justify-center flex-1 px-4 py-3 rounded-lg border border-gray-300 bg-white hover:bg-gray-50 text-gray-800 text-sm font-medium leading-tight transition shadow-sm"
+                  className="w-full h-full flex flex-col justify-center px-4 py-3 rounded-lg border border-gray-300 bg-white hover:bg-gray-50 text-gray-800 text-sm font-medium leading-tight transition shadow-sm"
                 >
                   <span className="text-gray-500 text-xs">← Previous</span>
                   <span className="truncate">
@@ -6507,23 +6878,21 @@ export default function VsmeSectionClient() {
                   </span>
                 </Link>
               ) : (
-                <div className="flex-1" />
+                <div />
               )}
 
               {nextChapterCode ? (
-                <div className="w-[360px]">
-                  <Link
-                    href={`/${locale}/reports/${reportId}/sections/${nextChapterCode}`}
-                    className="w-full h-full flex flex-col justify-center px-4 py-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium leading-tight transition shadow-sm"
-                  >
-                    <span className="text-blue-100 text-xs">Next →</span>
-                    <span className="truncate">
-                      {nextChapterCode} — {nextChapterTitle}
-                    </span>
-                  </Link>
-                </div>
+                <Link
+                  href={`/${locale}/reports/${reportId}/sections/${nextChapterCode}`}
+                  className="w-full h-full flex flex-col justify-center px-4 py-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium leading-tight transition shadow-sm"
+                >
+                  <span className="text-blue-100 text-xs">Next →</span>
+                  <span className="truncate">
+                    {nextChapterCode} — {nextChapterTitle}
+                  </span>
+                </Link>
               ) : (
-                <div className="flex-1" />
+                <div />
               )}
               </div>
             </div>
