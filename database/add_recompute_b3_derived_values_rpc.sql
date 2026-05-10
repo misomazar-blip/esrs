@@ -218,50 +218,18 @@ BEGIN
 
   -- Derived totals: location branch
   total_loc_val := NULL;
-  IF scope1_state = 'omitted' OR scope2_loc_state = 'omitted' THEN
-    total_loc_state := 'missing';
-  ELSIF scope1_state = 'na' AND scope2_loc_state = 'na' THEN
-    total_loc_state := 'na';
-  ELSIF scope1_state = 'numeric' AND scope2_loc_state = 'numeric' THEN
+  IF scope1_state = 'numeric' AND scope2_loc_state = 'numeric' THEN
     total_loc_state := 'numeric';
     total_loc_val := a_scope1_num + a_scope2_loc_num;
-  ELSIF scope1_state = 'numeric' AND scope2_loc_state = 'na' THEN
-    total_loc_state := 'numeric';
-    total_loc_val := a_scope1_num;
-  ELSIF scope1_state = 'numeric' AND scope2_loc_state = 'missing' THEN
-    total_loc_state := 'numeric';
-    total_loc_val := a_scope1_num;
-  ELSIF scope1_state = 'na' AND scope2_loc_state = 'numeric' THEN
-    total_loc_state := 'numeric';
-    total_loc_val := a_scope2_loc_num;
-  ELSIF scope1_state = 'missing' AND scope2_loc_state = 'numeric' THEN
-    total_loc_state := 'numeric';
-    total_loc_val := a_scope2_loc_num;
   ELSE
     total_loc_state := 'missing';
   END IF;
 
   -- Derived totals: market branch
   total_mkt_val := NULL;
-  IF scope1_state = 'omitted' OR scope2_mkt_state = 'omitted' THEN
-    total_mkt_state := 'missing';
-  ELSIF scope1_state = 'na' AND scope2_mkt_state = 'na' THEN
-    total_mkt_state := 'na';
-  ELSIF scope1_state = 'numeric' AND scope2_mkt_state = 'numeric' THEN
+  IF scope1_state = 'numeric' AND scope2_mkt_state = 'numeric' THEN
     total_mkt_state := 'numeric';
     total_mkt_val := a_scope1_num + a_scope2_mkt_num;
-  ELSIF scope1_state = 'numeric' AND scope2_mkt_state = 'na' THEN
-    total_mkt_state := 'numeric';
-    total_mkt_val := a_scope1_num;
-  ELSIF scope1_state = 'numeric' AND scope2_mkt_state = 'missing' THEN
-    total_mkt_state := 'numeric';
-    total_mkt_val := a_scope1_num;
-  ELSIF scope1_state = 'na' AND scope2_mkt_state = 'numeric' THEN
-    total_mkt_state := 'numeric';
-    total_mkt_val := a_scope2_mkt_num;
-  ELSIF scope1_state = 'missing' AND scope2_mkt_state = 'numeric' THEN
-    total_mkt_state := 'numeric';
-    total_mkt_val := a_scope2_mkt_num;
   ELSE
     total_mkt_state := 'missing';
   END IF;
@@ -455,6 +423,6 @@ END;
 $$;
 
 COMMENT ON FUNCTION public.recompute_b3_derived_values(UUID)
-IS 'Recomputes and persists B3 derived totals/intensity from persisted inputs. Partial numeric totals are allowed when the paired Scope input is missing or N/A. Omitted inputs block total computation. Preserves existing user N/A/Omitted on derived targets.';
+IS 'Recomputes and persists B3 derived totals/intensity from persisted inputs. Totals are strict: numeric only when both required Scope inputs are numeric; otherwise missing. Preserves existing user N/A/Omitted on derived targets.';
 
 GRANT EXECUTE ON FUNCTION public.recompute_b3_derived_values(UUID) TO authenticated;

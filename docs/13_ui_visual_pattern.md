@@ -1,4 +1,4 @@
-13 — UI VISUAL PATTERN (Canonical Contract)
+# 13 — UI VISUAL PATTERN (Canonical Contract)
 
 This document defines the canonical visual pattern for the reporting UI.
 
@@ -31,6 +31,8 @@ repeatable row headers
 repeatable add / remove row actions
 prefill informational hints
 soft validation / helper messaging where product logic uses it
+composite cards (e.g. B3 Energy, B3 GHG)
+derived / computed value cards where product logic uses them
 
 1.2 Summary / Navigation Layer
 
@@ -74,6 +76,22 @@ Inner cards must NOT repeat the accent
 Group cards may also contain repeatable flows.
 This does not introduce a new wrapper family.
 Repeatable structures must live inside the same canonical group-card shell.
+
+Composite cards may use the same group-card shell when they represent a grouped product interaction.
+
+Example:
+
+B3 Energy consumption card
+B3 GHG emissions card
+
+These cards must still follow the canonical group-card visual language:
+
+same width family
+same border radius
+same border color
+same blue left accent thickness/color
+same typography hierarchy
+same utility/action placement rules
 
 2.2 Question Card (INSIDE GROUP)
 
@@ -162,27 +180,61 @@ Recommended visual interpretation:
 
 repeatable row = compact bordered child block inside the group card
 
+2.6 Composite Card Pattern
+
+Used where one product interaction contains multiple related datapoints, helper rows, or computed values.
+
+Examples:
+
+B3 Energy consumption
+B3 GHG emissions
+
+Rules:
+
+composite cards must use the same group-card shell as the Form Layer
+composite cards must not become a parallel design system
+composite cards may contain unnumbered helper tables and numbered completion-driving datapoint cards
+helper rows must remain visually secondary
+completion-driving datapoints must use the normal question-card rhythm as much as possible
+
+Important clarification:
+
+A composite card may contain UI-only helper structures that are not completion-driving questions.
+
+These helper structures:
+
+must not receive question numbering
+must not receive N/A controls unless product logic defines them as answer-state datapoints
+must not receive Omitted controls unless product logic defines them as answer-state datapoints
+must visually read as helper inputs, not as primary question cards
+
 3. TYPOGRAPHY HIERARCHY
 Canonical levels
+
 Section / Card Title
+
 text-base font-semibold
 Clear but not oversized
 Used for group card titles, Report Status title, Sections title
 
 Group Header (Sections panel)
+
 text-sm font-semibold
 Parent level in navigation
 
 Question Title
+
 text-sm font-medium
 Primary readable element in form
 
 Section Item
+
 text-sm font-normal
 Used for B1, B2, C1…
 Must be visually lighter than group header
 
 Guidance Text
+
 text-xs
 Neutral gray (not dominant)
 Must wrap cleanly
@@ -193,7 +245,7 @@ Includes:
 
 N/A label
 Omitted / sensitive label
-Units (EUR, COUNT)
+Units (EUR, COUNT, MWh, TCO2E)
 Meta info
 Save state
 Prefilled from company profile
@@ -205,6 +257,14 @@ text-[10px] → text-xs
 Smaller and lighter
 Never compete with question title
 
+Unit labels:
+
+must be visually secondary
+should typically use text-xs
+should use a light neutral gray such as text-gray-400 / text-gray-500 depending on the local contrast
+must not appear bold
+must not visually collide with the N/A toggle
+
 Inline State / Helper Text
 
 Includes:
@@ -215,6 +275,7 @@ computed-value helper text
 display-only informational messages
 preserved-value / inactive explanation where shown in support-oriented views
 soft validation hints for partial repeatable rows where product logic chooses to show them
+derived not-computable explanations
 
 Rules:
 
@@ -227,6 +288,17 @@ Additional clarification:
 Prefill hints, readonly ownership messaging, and soft row-completeness hints all belong to utility/helper tiers.
 They must never be promoted to title tier.
 
+Derived not-computable helper messages may use a soft warning style when the user needs to understand why a value cannot be calculated.
+This warning style must remain non-blocking and calm.
+
+Recommended visual treatment:
+
+light orange background / border / text treatment
+small text
+rounded inner helper block
+no red/destructive styling
+no structural accent bar
+
 4. ACCENT RULES
 Blue Accent (border-l)
 
@@ -234,6 +306,7 @@ Used ONLY for:
 
 Group cards
 Standalone question cards
+Composite cards that act as a grouped form unit
 
 NOT used for:
 
@@ -246,6 +319,8 @@ Navigation CTA
 Repeatable row shells
 Prefill labels
 Repeatable row headers
+Inner computed rows
+Derived warning/helper messages
 
 Purpose:
 
@@ -264,9 +339,15 @@ No additional accent rule is introduced for prefilled or user-owned fields.
 
 Ownership/provenance is informational, not structural.
 
+Important B3 clarification:
+
+B3 Energy and B3 GHG cards must use the same blue left accent family as canonical group cards.
+
+They must not use a thicker, darker, or ad-hoc blue accent.
+
 5. QUESTION HEADER LAYOUT
 
-Each question has a top row:
+Each normal question has a top row:
 
 LEFT:
 
@@ -275,15 +356,29 @@ Question title
 
 RIGHT:
 
-N/A toggle
 Advanced actions trigger (⋯) where supported
 
-Rules
+Input-row utility area:
+
+N/A toggle should align with the input/value row where practical.
+
+Rules:
+
 N/A is utility, not primary content
 Must be visually lighter (color + font-weight)
 Must NOT dominate the header
 Advanced actions trigger must feel like a compact utility control, not a primary CTA
 Header must remain visually balanced even when right-side utilities are hidden in special states
+
+Updated current pattern:
+
+For normal input cards and B3 GHG cards, the preferred visual placement is:
+
+question index + question title in the header
+advanced actions menu near the question title/header utility area
+input field + unit + N/A toggle in the value/input row
+
+This keeps the question title clean and aligns the N/A decision with the value it affects.
 
 When a question is in Omitted state:
 
@@ -298,6 +393,12 @@ When a question is display-only or derived:
 header hierarchy remains unchanged
 utility controls may be reduced or hidden if the product logic does not allow direct editing
 this must not cause the title row to collapse into a different visual pattern
+
+For derived datapoints that support N/A / Omitted:
+
+advanced actions menu belongs near the question title
+N/A toggle belongs beside the displayed computed value row
+the value row should align visually with normal input rhythm
 
 Additional clarification for prefilled questions:
 
@@ -324,18 +425,40 @@ Additional clarification:
 For repeatable group flows, group-level guidance belongs directly under the group title, while row-specific helper messages belong inside the relevant repeatable row.
 These two explanatory levels must remain visually distinct but related.
 
+Additional B3 clarification:
+
+For B3 derived values, not-computable messages should appear below the derived value area or in the helper zone of the derived card.
+
+They must explain why the value is unavailable without implying a blocking validation error.
+
 7. INPUT + UNIT PATTERN
+
 Input
+
 Full width
 Compact height
 Same style across all questions
 Typography must remain consistent across standard inputs
 
-Unit (EUR, COUNT, etc.)
-Positioned on the right
+Unit (EUR, COUNT, MWh, TCO2E, etc.)
+
+Positioned near the input or computed value
 Smaller font
 Lighter color (utility level)
 Never visually dominant
+
+Preferred row rhythm:
+
+[input/value + unit group]    [Not applicable toggle group]
+
+Rules:
+
+input/value and unit should read as one value group
+N/A label + switch should read as one utility group
+there must be enough visual spacing between the unit and N/A group
+unit must not be squeezed into the N/A toggle
+on narrower two-column layouts, wrapping is acceptable if it preserves clarity
+vertical alignment should use centered flex alignment, not baseline drift
 
 Readonly / Omitted State
 
@@ -391,14 +514,17 @@ Inputs visually aligned across questions
 Spacing must express hierarchy
 
 Within group (questions)
+
 Keep compact spacing
 Example: space-y-1.5 / space-y-2
 
 Between groups (group cards)
+
 Must be larger than spacing between questions
 Example: space-y-4 / space-y-5
 
 Summary / Navigation layer
+
 Separation should be created primarily via spacing, not divider lines
 Avoid visual noise
 
@@ -423,6 +549,19 @@ spacing between repeatable rows must be tighter than spacing between top-level g
 spacing between fields inside a repeatable row must remain aligned with normal question spacing
 Add row controls must sit close enough to the collection to feel attached, but far enough from the last row to remain clickable and calm
 
+Additional composite-card spacing clarification:
+
+composite cards may contain helper tables, computed rows, and nested question-like blocks.
+
+Spacing must make the hierarchy clear:
+
+card title / card guidance
+helper table or helper inputs
+completion-driving question sub-card
+derived / computed values
+
+Helper tables should not visually compete with completion-driving question blocks.
+
 9. SUMMARY / NAVIGATION ALIGNMENT
 
 Report Status card, Sections panel, and Sticky header must:
@@ -442,6 +581,7 @@ No horizontal dividers between section groups
 Group separation should be done via spacing only
 
 Hierarchy inside Sections
+
 Group row = parent
 Section row = child
 
@@ -502,6 +642,7 @@ Must NOT behave as a full-stretch flex-1 banner
 May be visually stronger than surrounding summary/navigation elements, but must remain system-consistent
 
 11. NON-NEGOTIABLE RULES
+
 No per-component styling deviations
 No ad-hoc font size changes
 No extra accents outside defined rules
@@ -509,11 +650,11 @@ No client-side visual logic (UI reflects structure only)
 
 Additional non-negotiable rule:
 
-Special answer states such as N/A, Omitted, readonly, and derived/display-only must be implemented using the same system vocabulary, not by inventing ad-hoc visual components
+Special answer states such as N/A, Omitted, readonly, and derived/display-only must be implemented using the same system vocabulary, not by inventing ad-hoc visual components.
 
 Additional non-negotiable rule:
 
-INACTIVE questions must disappear cleanly from normal answering flow rather than being represented by ad-hoc placeholder cards, warning shells, or ghost rows
+INACTIVE questions must disappear cleanly from normal answering flow rather than being represented by ad-hoc placeholder cards, warning shells, or ghost rows.
 
 Additional non-negotiable rule:
 
@@ -524,6 +665,11 @@ Additional non-negotiable rule:
 
 Prefill indication must remain lightweight and informational.
 Do not invent badges, ribbons, accent bars, or special shells that visually outweigh the question itself.
+
+Additional non-negotiable rule:
+
+Composite sections such as B3 must not create a separate visual language.
+They may use custom layout only where product logic requires it, but typography, width, accent, controls, and spacing must remain aligned to the canonical B1/B2 pattern.
 
 12. IMPLEMENTATION PRINCIPLE
 
@@ -572,6 +718,16 @@ rendering repeatable rows as compact internal structures
 keeping add/remove actions in utility or secondary CTA hierarchy
 keeping field labels, inputs, N/A, and helper messaging in the same family as normal questions
 
+When introducing composite cards:
+
+Preserve rhythm by:
+using the canonical group-card shell
+keeping helper structures visually secondary
+using normal question-card patterns for completion-driving datapoints
+placing N/A controls beside the input/value row
+placing advanced actions in the title/header utility area
+using the same warning/helper text family for derived not-computable states
+
 13. Advanced Actions Menu Pattern
 
 Some question-level actions are exposed through a compact advanced actions trigger (⋯).
@@ -601,6 +757,12 @@ Additional clarification:
 If a question is in Omitted state, the advanced actions trigger may remain available when product behavior needs an easy way to unmark Omitted or expose other secondary actions.
 
 Its visual role must remain unchanged.
+
+Additional B3 clarification:
+
+For B3 derived GHG totals and intensities, the advanced actions menu belongs near the question title/header area, not beside the computed value.
+
+The N/A toggle belongs beside the computed value row.
 
 14. Omitted / Sensitive Visual Pattern
 
@@ -637,6 +799,9 @@ Examples:
 derived summary values
 computed totals
 readonly informational datapoints
+B3 Scope 1 + Scope 2 totals
+B3 GHG intensities
+B3 Energy computed total
 
 Rules:
 
@@ -652,6 +817,23 @@ Additional clarification:
 
 When a computed value is shown because underlying detail fields are driving it,
 the readonly value should still feel like part of the same input family rather than a separate analytics widget.
+
+Additional B3 derived clarification:
+
+B3 derived GHG totals and intensities may expose:
+
+N/A toggle
+advanced actions menu for Omitted
+
+when product logic allows user override.
+
+Placement:
+
+question title/header → index, title, advanced actions
+computed value row → computed value, unit, N/A toggle
+helper/warning area → computation explanation or not-computable message
+
+If a derived value cannot be calculated, the card should show a calm warning/helper message, not an error-heavy visual state.
 
 16. Prefill Hint Pattern
 
@@ -785,6 +967,113 @@ ownership semantics are primarily behavioral and metadata-driven, not structural
 
 If product logic chooses to show ownership-related helper messaging,
 that messaging must remain utility-level and optional.
+
+22. B3 Energy Visual Pattern
+
+B3 Energy is a composite card.
+
+It contains:
+
+energy card title
+short guidance copy
+unnumbered breakdown helper table
+completion-driving TotalEnergyConsumption sub-card
+
+Rules:
+
+The Energy card must use the same width and structural shell as canonical group cards.
+
+The breakdown table:
+
+is unnumbered
+is visually secondary
+does not expose N/A controls
+does not expose Omitted / advanced actions controls
+must not visually look like a separate completion-driving question list
+
+The TotalEnergyConsumption block:
+
+uses the normal question-card rhythm
+shows canonical question numbering such as 1/8
+has advanced actions menu where supported
+has N/A toggle aligned with the input/value row
+uses normal unit typography
+can be manual input when no breakdown exists
+can be readonly/computed when breakdown values exist
+
+When TotalEnergyConsumption is computed:
+
+the readonly value must align with normal input rhythm
+helper copy may explain that it is computed from the breakdown
+the value must not look like a separate analytics KPI
+
+23. B3 GHG Visual Pattern
+
+B3 GHG is a composite card with normal source inputs and derived outputs.
+
+Rules:
+
+The GHG card must use the same width and structural shell as the Energy card.
+
+The GHG card must use the same blue left accent thickness/color as canonical group cards.
+
+The card must preserve standard question numbering.
+
+Question numbering must use the same format as normal sections, for example:
+
+2/8
+3/8
+4/8
+
+Do not invent a separate numbering format for GHG.
+
+For source input questions:
+
+question index + title + advanced actions belong to the title/header area
+input + unit + N/A toggle belong to the input row
+unit typography must match the Energy card and B1/B2 unit style
+N/A toggle must be vertically centered with the input row
+
+For derived total and intensity questions:
+
+question index + title + advanced actions belong to the title/header area
+computed value + unit + N/A toggle belong to the computed value row
+not-computable helper message belongs below the value/helper zone
+warning style must match other derived warning messages in the same card
+
+Do not place N/A toggles in the question title row for GHG rows when the input/value row is available.
+
+Do not place advanced actions beside the numeric value when there is a title/header area.
+
+24. Derived Warning / Not-Computable Pattern
+
+Used when a derived value cannot be calculated.
+
+Examples:
+
+B3 Scope 1 + Scope 2 total cannot be calculated
+B3 intensity cannot be calculated
+
+Rules:
+
+message must be visible but non-blocking
+message must use soft warning treatment, not destructive/error treatment
+message must remain inside the derived card/helper zone
+message must explain the blocking source values
+message may tell the user they can mark the derived target as N/A where appropriate
+
+Recommended visual family:
+
+light orange background
+soft orange border
+small text
+rounded inner block
+no red styling
+no full-card warning shell
+
+The warning must not replace the normal answer-state controls.
+
+If product logic allows N/A/Omitted on the derived target, controls should remain available unless the target is already Omitted.
 
 FINAL PRINCIPLE
 

@@ -192,6 +192,13 @@ const B3_DERIVED_RECOMPUTE_TRIGGER_DATAPOINT_IDS = new Set([
   'GROSSMARKETBASEDSCOPE2GREENHOUSEGASEMISSIONS',
 ]);
 
+const B3_DERIVED_TARGET_DATAPOINT_IDS = new Set([
+  'TOTALGROSSLOCATIONBASEDSCOPE1ANDSCOPE2GHGEMISSIONS',
+  'TOTALGROSSMARKETBASEDSCOPE1ANDSCOPE2GHGEMISSIONS',
+  'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUELOCATIONBASED',
+  'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUEMARKETBASED',
+]);
+
 type LocalAnswer = {
   value_text?: string;
   value_numeric?: string; // stored as string in UI
@@ -391,11 +398,13 @@ export default function VsmeSectionClient() {
         : null,
     );
   }, [reportId]);
-  const triggerB3DerivedRecompute = useCallback(async (question: any) => {
+  const triggerB3DerivedRecompute = useCallback(async (question: any, opts?: { includeDerivedTargets?: boolean }) => {
     if (!reportId) return;
 
     const datapointId = normalizeDatapointId(question?.vsme_datapoint_id);
-    if (!B3_DERIVED_RECOMPUTE_TRIGGER_DATAPOINT_IDS.has(datapointId)) return;
+    const inSourceSet = B3_DERIVED_RECOMPUTE_TRIGGER_DATAPOINT_IDS.has(datapointId);
+    const inTargetSet = opts?.includeDerivedTargets === true && B3_DERIVED_TARGET_DATAPOINT_IDS.has(datapointId);
+    if (!inSourceSet && !inTargetSet) return;
 
     const supabase = createSupabaseBrowserClient();
     const { error } = await supabase.rpc('recompute_b3_derived_values', {
@@ -473,7 +482,6 @@ export default function VsmeSectionClient() {
   const [openQuestionOptionsId, setOpenQuestionOptionsId] = useState<string | null>(null);
   const [pendingSensitiveConfirmById, setPendingSensitiveConfirmById] = useState<Record<string, boolean>>({});
   const [naRemovedInfoById, setNaRemovedInfoById] = useState<Record<string, boolean>>({});
-  const [b3EnergyBreakdownNa, setB3EnergyBreakdownNa] = useState(false);
   const [b3TotalEnergyUserInteracted, setB3TotalEnergyUserInteracted] = useState(false);
   const [b3EnergyBreakdownValues, setB3EnergyBreakdownValues] = useState<
     Record<'electricity_purchased' | 'self_generated_electricity' | 'fuels', { renewable: string; nonRenewable: string; total: string }>
@@ -559,7 +567,6 @@ export default function VsmeSectionClient() {
   useEffect(() => {
     if (normalizedSectionCode !== 'B3') {
       setB3TotalEnergyUserInteracted(false);
-      setB3EnergyBreakdownNa(false);
     }
   }, [normalizedSectionCode]);
 
@@ -2168,6 +2175,7 @@ export default function VsmeSectionClient() {
           value: number | null;
           unit: string;
           state: 'numeric' | 'na' | 'missing';
+          warningKind: 'not-computable' | null;
         },
         market: null as null | {
           questionId: string;
@@ -2175,6 +2183,7 @@ export default function VsmeSectionClient() {
           value: number | null;
           unit: string;
           state: 'numeric' | 'na' | 'missing';
+          warningKind: 'not-computable' | null;
         },
       };
     }
@@ -2206,6 +2215,8 @@ export default function VsmeSectionClient() {
 
       const hasLocalNaOverride = Object.prototype.hasOwnProperty.call(local, 'na');
       const isNa = hasLocalNaOverride ? local.na === true : q?.value_jsonb?.na === true;
+      const hasLocalSensitiveOverride = Object.prototype.hasOwnProperty.call(local, 'omitted_sensitive');
+      const isSensitive = hasLocalSensitiveOverride ? local.omitted_sensitive === true : q?.value_jsonb?.omitted_sensitive === true;
 
       const hasLocalNumericOverride = Object.prototype.hasOwnProperty.call(local, 'value_numeric');
       const raw = hasLocalNumericOverride ? local.value_numeric : q?.value_numeric;
@@ -2215,6 +2226,7 @@ export default function VsmeSectionClient() {
 
       return {
         isNa,
+        isSensitive,
         numeric: Number.isFinite(numeric) ? numeric : null,
       };
     };
@@ -2222,27 +2234,19 @@ export default function VsmeSectionClient() {
     const deriveBranchTotal = (sources: any[]) => {
       const states = sources
         .map((q) => getSourceState(q))
-        .filter((v): v is { isNa: boolean; numeric: number | null } => v !== null);
+        .filter((v): v is { isNa: boolean; isSensitive: boolean; numeric: number | null } => v !== null);
 
-      if (states.length === 0) {
-        return { state: 'missing' as const, value: null as number | null };
+      if (states.length < sources.length || states.length === 0) {
+        return { state: 'missing' as const, value: null as number | null, warningKind: 'not-computable' as const };
       }
 
-      const allNa = states.every((s) => s.isNa === true);
-      if (allNa) {
-        return { state: 'na' as const, value: null as number | null };
+      const hasBlockedSource = states.some((s) => s.isNa === true || s.isSensitive === true || s.numeric === null || s.numeric === 0);
+      if (hasBlockedSource) {
+        return { state: 'missing' as const, value: null as number | null, warningKind: 'not-computable' as const };
       }
 
-      const activeNumericValues = states
-        .filter((s) => s.isNa !== true && s.numeric !== null)
-        .map((s) => s.numeric as number);
-
-      if (activeNumericValues.length > 0) {
-        const sum = activeNumericValues.reduce((acc, value) => acc + value, 0);
-        return { state: 'numeric' as const, value: sum };
-      }
-
-      return { state: 'missing' as const, value: null as number | null };
+      const sum = states.reduce((acc, s) => acc + (s.numeric as number), 0);
+      return { state: 'numeric' as const, value: sum, warningKind: null };
     };
 
     const resolveDisplayUnit = (q: any): string => {
@@ -2620,14 +2624,6 @@ export default function VsmeSectionClient() {
     setB3EnergyBreakdownValues(updatedValues);
     b3EnergyBreakdownValuesRef.current = updatedValues;
 
-    // Hydrate card-level N/A flag from TotalEnergyConsumption question (shared N/A anchor)
-    const totalEnergyAnchorQ = b3QuestionsByDatapoint.get('TOTALENERGYCONSUMPTION');
-    if (totalEnergyAnchorQ) {
-      const qId = String(totalEnergyAnchorQ.question_id ?? '').trim();
-      if (qId) {
-        setB3EnergyBreakdownNa(answersById[qId]?.na === true);
-      }
-    }
   }, [normalizedSectionCode, b3QuestionsByDatapoint]);
 
   useEffect(() => {
@@ -3025,7 +3021,7 @@ export default function VsmeSectionClient() {
           };
         }),
       );
-      await triggerB3DerivedRecompute(currentQuestion);
+      await triggerB3DerivedRecompute(currentQuestion, { includeDerivedTargets: true });
       await refreshCta();
     }
   };
@@ -3264,7 +3260,7 @@ export default function VsmeSectionClient() {
       );
 
       await syncOmittedSensitiveSummary();
-      await triggerB3DerivedRecompute(currentQuestion);
+      await triggerB3DerivedRecompute(currentQuestion, { includeDerivedTargets: !nextSensitive });
       await refreshCta();
 
       setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
@@ -3336,6 +3332,8 @@ export default function VsmeSectionClient() {
       inlineRow?: boolean;
       inlineLabel?: string;
       inlineStateKey?: string;
+      naInInputRow?: boolean;
+      numericUnitClassName?: string;
     },
   ) => {
     const isCompact = mode === 'compact';
@@ -3349,6 +3347,8 @@ export default function VsmeSectionClient() {
     const inlineRow = options?.inlineRow === true;
     const inlineStateKey = String(options?.inlineStateKey ?? '').trim();
     const isInlineUiOnly = inlineRow && inlineStateKey.length > 0;
+    const naInInputRow = options?.naInInputRow === true;
+    const numericUnitClassName = options?.numericUnitClassName ?? 'ml-2 text-sm font-normal text-gray-600 shrink-0';
     const isB1CompanySizeCard = (normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2') && noLeftAccent && !isCompact;
     const inputBlockSpacingClass = 'mt-1.5';
     const questionTextClass = isCompact ? 'text-sm font-semibold' : 'text-sm font-medium';
@@ -3757,7 +3757,7 @@ export default function VsmeSectionClient() {
                 </div>
                 <div className="flex items-center gap-2">
                   {questionOptionsMenu}
-                  {!isSensitive ? answerStateToggle : null}
+                  {!isSensitive && !naInInputRow ? answerStateToggle : null}
                 </div>
               </div>
             ) : (
@@ -3804,7 +3804,10 @@ export default function VsmeSectionClient() {
 
             {isCompact ? (
               isNa ? (
-                <div className={`${isCompact ? 'mt-2' : `${isB1CompanySizeCard ? 'mt-1' : 'mt-2'}`} text-xs text-gray-700 font-medium`}>Marked as Not applicable (answer preserved)</div>
+                <div className={`${isCompact ? 'mt-2' : `${isB1CompanySizeCard ? 'mt-1' : 'mt-2'}`} flex items-center gap-3`}>
+                  <span className="text-xs text-gray-700 font-medium flex-1">Marked as Not applicable (answer preserved)</span>
+                  {naInInputRow && !isSensitive ? answerStateToggle : null}
+                </div>
               ) : !isSensitive ? (
                 <div className={isCompact ? 'mt-auto' : ''}>
             {isContinuityReadonlyField ? (
@@ -3894,29 +3897,32 @@ export default function VsmeSectionClient() {
             )}
 
             {(t === 'number' || t === 'integer' || t === 'numeric') && (
-              <div className={`${inputBlockSpacingClass} flex items-center gap-2`}>
-                <input
-                  type="number"
-                  value={a.value_numeric ?? ''}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    if (
-                      normalizedSectionCode === 'B3' &&
-                      String(q?.code ?? '').trim().toUpperCase() === 'TOTALENERGYCONSUMPTION'
-                    ) {
-                      setB3TotalEnergyUserInteracted(true);
-                    }
-                    setAnswersById((prev) => ({
-                      ...prev,
-                      [questionId]: { ...(prev[questionId] ?? {}), value_numeric: v },
-                    }));
-                  }}
-                  onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
-                  className={[numberInputClass, autoGeneratedReadonlyFieldClass].join(' ').trim()}
-                  placeholder={getPlaceholder(q, a)}
-                  disabled={isReadOnly}
-                />
-                {displayUnit ? <span className={isB1CompanySizeCard ? 'ml-2 text-sm font-normal text-gray-600 shrink-0' : 'ml-2 text-sm font-normal text-gray-600 shrink-0'}>{displayUnit}</span> : null}
+              <div className={`${inputBlockSpacingClass} flex items-center gap-4 ${naInInputRow ? 'flex-wrap' : ''}`.trim()}>
+                <div className="min-w-0 flex flex-1 items-center gap-3">
+                  <input
+                    type="number"
+                    value={a.value_numeric ?? ''}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      if (
+                        normalizedSectionCode === 'B3' &&
+                        String(q?.code ?? '').trim().toUpperCase() === 'TOTALENERGYCONSUMPTION'
+                      ) {
+                        setB3TotalEnergyUserInteracted(true);
+                      }
+                      setAnswersById((prev) => ({
+                        ...prev,
+                        [questionId]: { ...(prev[questionId] ?? {}), value_numeric: v },
+                      }));
+                    }}
+                    onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
+                    className={[numberInputClass, autoGeneratedReadonlyFieldClass].join(' ').trim()}
+                    placeholder={getPlaceholder(q, a)}
+                    disabled={isReadOnly}
+                  />
+                  {displayUnit ? <span className={numericUnitClassName}>{displayUnit}</span> : null}
+                </div>
+                {naInInputRow && !isSensitive ? <div className="shrink-0 flex items-center">{answerStateToggle}</div> : null}
               </div>
             )}
 
@@ -4766,13 +4772,8 @@ export default function VsmeSectionClient() {
                         .replace(/\bco2e\b/g, 'CO2e');
                     };
 
-                    const total = b3RenderPlan.plan.reduce((acc: number, block: any) => {
-                      if (block.kind === 'group') return acc + (block.group?.visibleQuestions?.length ?? 0);
-                      if (block.kind === 'question') return acc + 1;
-                      if (block.kind === 'energy' && block.totalEnergyQuestion) return acc + 1;
-                      if (block.kind === 'computed-total-pair') return acc + 2;
-                      return acc;
-                    }, 0);
+                    // Use CTA v2 section total as authoritative denominator (same as B1/B2 cards).
+                    const total = sectionCompleteness.total;
 
                     let runningIndex = 0;
 
@@ -5037,13 +5038,17 @@ export default function VsmeSectionClient() {
 
                         const totalEnergyQuestionId = String(totalEnergyQuestion?.question_id ?? '').trim();
                         const totalEnergyAnswer = totalEnergyQuestionId ? (answersById[totalEnergyQuestionId] ?? {}) : {};
+                        const totalEnergyNa = totalEnergyAnswer.na === true;
+                        const totalEnergySensitive = totalEnergyAnswer.omitted_sensitive === true;
+                        const totalEnergyOptionsOpen = totalEnergyQuestionId ? openQuestionOptionsId === totalEnergyQuestionId : false;
+                        const showTotalEnergySensitiveConfirm = totalEnergyQuestionId ? pendingSensitiveConfirmById[totalEnergyQuestionId] === true : false;
                         const hasEnteredTotalEnergy = totalEnergyQuestionId
                           ? b3TotalEnergyUserInteracted && hasAnyValue(totalEnergyAnswer) && totalEnergyAnswer.na !== true
                           : false;
 
                         const isDetailDrivenMode = hasBreakdownValues;
                         const isTotalOnlyMode = !isDetailDrivenMode && hasEnteredTotalEnergy;
-                        const isBreakdownDisabled = b3EnergyBreakdownNa || isTotalOnlyMode;
+                        const isBreakdownDisabled = isTotalOnlyMode;
 
                         const renewableTotal = hasAnyRenewableValue
                           ? rowValues.reduce((acc, row) => acc + (row.renewable ?? 0), 0)
@@ -5055,58 +5060,22 @@ export default function VsmeSectionClient() {
                           ? rowValues.reduce((acc, row) => acc + (row.rowTotal ?? 0), 0)
                           : null;
 
+                        const totalEnergyIdx = runningIndex;
                         if (totalEnergyQuestion) {
                           runningIndex += 1;
                         }
 
                         return (
-                          <div key={block.key} className="space-y-4 rounded-lg shadow border border-gray-200 border-l-4 border-l-blue-500 bg-white p-4">
-                            {/* Card header with shared N/A toggle */}
-                            <div className="px-1 pb-2 border-b border-gray-100 flex items-center justify-between gap-3">
-                              <span className="text-base font-semibold text-gray-900">Energy consumption</span>
-                              <label className="flex items-center gap-3 shrink-0 select-none cursor-pointer bg-slate-50 rounded-full px-3 py-1">
-                                <span className="text-xs text-gray-700">Not applicable</span>
-                                <div className="relative">
-                                  <input
-                                    type="checkbox"
-                                    checked={b3EnergyBreakdownNa}
-                                    onChange={(e) => {
-                                      const nextChecked = e.target.checked;
-                                      setB3EnergyBreakdownNa(nextChecked);
-                                      // Persist N/A on TotalEnergyConsumption question (card-level anchor)
-                                      const totalEnergyAnchorQ = b3QuestionsByDatapoint.get('TOTALENERGYCONSUMPTION');
-                                      if (totalEnergyAnchorQ) {
-                                        const qId = String(totalEnergyAnchorQ.question_id ?? '').trim();
-                                        if (qId) {
-                                          void toggleNA(qId, nextChecked);
-                                        }
-                                      }
-                                      if (nextChecked) {
-                                        // Cancel pending debounced writes; keep values visible (read-only)
-                                        // so they reappear immediately when N/A is turned back OFF.
-                                        clearScheduledPersistDetailRow('electricity_purchased');
-                                        clearScheduledPersistDetailRow('self_generated_electricity');
-                                        clearScheduledPersistDetailRow('fuels');
-                                      }
-                                    }}
-                                    className="sr-only peer"
-                                  />
-                                  <div className="w-10 h-5 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
-                                  <div className="absolute left-0.5 top-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform peer-checked:translate-x-5" />
-                                </div>
-                              </label>
+                          <div key={block.key} className="mx-auto max-w-[640px] space-y-4 rounded-lg shadow border border-gray-200 border-l-[3px] border-l-blue-400 bg-white p-4">
+                            <div className="px-1 pb-2 border-b border-gray-100">
+                              <span className="text-sm font-semibold text-gray-900">Energy consumption</span>
                             </div>
                             <div className="text-sm font-medium text-gray-800">What was your total energy consumption during the reporting year?</div>
-                            <div className="text-sm text-gray-500">Include all energy used by your company during the reporting year (electricity, gas, district heating, fuels used on-site, etc.). If you have multiple sites, include all of them. If exact data are not available, a reasonable estimate based on utility bills or invoices is acceptable.</div>
-                            <div className="text-sm text-gray-500">If you know the detailed energy breakdown, enter it here. Otherwise, you may provide only total energy consumption below.</div>
-                            {b3EnergyBreakdownNa ? (
-                              <div className="text-xs text-gray-700 font-medium">Marked as Not applicable (answer preserved)</div>
-                            ) : null}
-
-                            {!b3EnergyBreakdownNa ? (
-                              <>
+                            <div className="text-xs leading-5 text-gray-500">Include all energy used by your company during the reporting year (electricity, gas, district heating, fuels used on-site, etc.). If you have multiple sites, include all of them. If exact data are not available, a reasonable estimate based on utility bills or invoices is acceptable.</div>
+                            <div className="text-xs leading-5 text-gray-500">If you know the detailed energy breakdown, enter it here. Otherwise, you may provide only total energy consumption below.</div>
+                            <>
                                 <div className="pt-1">
-                                  <div className="text-sm font-medium text-gray-800">1. Energy consumption breakdown (MWh)</div>
+                                  <div className="text-sm font-medium text-gray-800">Energy consumption breakdown (MWh)</div>
                                   {isTotalOnlyMode ? (
                                     <div className="mt-2 text-xs text-slate-500">
                                       To edit detailed breakdown values, clear the total value first.
@@ -5249,34 +5218,147 @@ export default function VsmeSectionClient() {
 
                                 {totalEnergyQuestion ? (
                                   <div className="mt-6 pt-4 border-t border-gray-100">
-                                    <div className="text-sm font-medium text-gray-800">2. Total energy consumption (MWh)</div>
+                                    <div className="flex items-baseline gap-1.5">
+                                      <span className="shrink-0 text-xs font-medium text-gray-500">{totalEnergyIdx + 1}/{total}</span>
+                                      <span className="text-sm font-medium text-gray-800">Total energy consumption</span>
+                                    </div>
                                     <div className="mt-1">
+                                      <div className="relative rounded-md border border-slate-200 bg-slate-50 p-3 text-gray-900">
+                                        {totalEnergyQuestionId ? (
+                                          <div className="absolute top-3 right-3 z-20" data-question-options-root>
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setOpenQuestionOptionsId((current) => {
+                                                  const nextOpen = current === totalEnergyQuestionId ? null : totalEnergyQuestionId;
+                                                  if (nextOpen !== totalEnergyQuestionId) {
+                                                    setPendingSensitiveConfirmById((prev) => ({ ...prev, [totalEnergyQuestionId]: false }));
+                                                  }
+                                                  return nextOpen;
+                                                });
+                                              }}
+                                              className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
+                                              aria-label="Question options"
+                                              title="Question options"
+                                            >
+                                              <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
+                                                <span className="h-1 w-1 rounded-full bg-current" />
+                                                <span className="h-1 w-1 rounded-full bg-current" />
+                                                <span className="h-1 w-1 rounded-full bg-current" />
+                                              </span>
+                                            </button>
+                                            {totalEnergyOptionsOpen && !showTotalEnergySensitiveConfirm ? (
+                                              <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    if (!totalEnergySensitive && totalEnergyNa) {
+                                                      setPendingSensitiveConfirmById((prev) => ({ ...prev, [totalEnergyQuestionId]: true }));
+                                                      return;
+                                                    }
+                                                    void toggleSensitive(totalEnergyQuestionId, !totalEnergySensitive);
+                                                  }}
+                                                  className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
+                                                >
+                                                  {totalEnergySensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
+                                                </button>
+                                              </div>
+                                            ) : null}
+                                          </div>
+                                        ) : null}
+                                        {showTotalEnergySensitiveConfirm ? (
+                                          <div className="absolute top-11 right-0 z-30 w-[260px] rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
+                                            <div className="text-xs text-gray-700">Marking this question as sensitive/confidential will remove 'Not applicable'. Continue?</div>
+                                            <div className="mt-2 flex items-center justify-end gap-2">
+                                              <button
+                                                type="button"
+                                                onClick={() => void toggleSensitive(totalEnergyQuestionId, true, { clearNaOnMark: true })}
+                                                className="rounded bg-gray-900 px-2 py-1 text-xs text-white hover:bg-gray-800"
+                                              >
+                                                Confirm
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => setPendingSensitiveConfirmById((prev) => ({ ...prev, [totalEnergyQuestionId]: false }))}
+                                                className="rounded border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50"
+                                              >
+                                                Cancel
+                                              </button>
+                                            </div>
+                                          </div>
+                                        ) : null}
                                       {isDetailDrivenMode ? (
-                                        <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-gray-900">
+                                        <div>
                                           <div className="text-sm font-medium text-slate-700">Computed from energy breakdown</div>
                                           {overallTotal !== null ? (
                                             <div className="mt-1 text-xs text-slate-500">To enter a total value manually, clear the breakdown values first.</div>
                                           ) : null}
-                                          <div className="mt-2 flex items-center gap-2">
-                                            {(() => {
-                                              const rawUnit = String(totalEnergyQuestion?.unit ?? '').trim();
-                                              if (!rawUnit) return null;
-                                              const unitLabel = rawUnit.toUpperCase() === 'MWH' ? 'MWh' : rawUnit;
-                                              return renderTotalValueWithUnit(
-                                                <span className="block w-full text-base font-semibold text-slate-800">{overallTotal !== null ? overallTotal : '—'}</span>,
-                                                { shellClassName: 'bg-white text-slate-800', unitLabel },
-                                              );
-                                            })()}
-                                          </div>
+                                          {totalEnergySensitive ? (
+                                            <div className="mt-2 text-xs font-medium text-amber-700">Omitted due to sensitive/confidential information</div>
+                                          ) : totalEnergyNa ? (
+                                            <div className="mt-2 text-xs text-slate-700 font-medium">Marked as Not applicable (answer preserved)</div>
+                                          ) : (
+                                            <div className="mt-2 flex items-center gap-3">
+                                              {(() => {
+                                                const rawUnit = String(totalEnergyQuestion?.unit ?? '').trim();
+                                                if (!rawUnit) return null;
+                                                const unitLabel = rawUnit.toUpperCase() === 'MWH' ? 'MWh' : rawUnit;
+                                                return <div className="min-w-0 flex-1 flex items-center">{renderTotalValueWithUnit(
+                                                  <span className="block w-full text-base font-semibold text-slate-800">{overallTotal !== null ? overallTotal : '—'}</span>,
+                                                  { shellClassName: 'bg-white text-slate-800', unitLabel },
+                                                )}</div>;
+                                              })()}
+                                              <label className="relative z-0 shrink-0 inline-flex items-center gap-2 whitespace-nowrap select-none cursor-pointer">
+                                                <span className="text-xs font-normal text-gray-500">Not applicable</span>
+                                                <div className="relative flex items-center">
+                                                  <input
+                                                    type="checkbox"
+                                                    checked={totalEnergyNa}
+                                                    onChange={(e) => {
+                                                      void toggleNA(totalEnergyQuestionId, e.target.checked);
+                                                    }}
+                                                    className="sr-only peer"
+                                                    disabled={totalEnergySensitive}
+                                                  />
+                                                  <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
+                                                  <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
+                                                </div>
+                                              </label>
+                                            </div>
+                                          )}
                                         </div>
                                       ) : (
-                                        renderQuestionCard(totalEnergyQuestion, sectionStart, total, 'compact', { hideTopRow: true, hideQuestionTitle: true, hideGuidanceText: true })
+                                        <div className="mt-1.5 flex items-center gap-2">
+                                          <div className="min-w-0 flex-1">
+                                            {renderQuestionCard(totalEnergyQuestion, sectionStart, total, 'compact', { hideTopRow: true, hideQuestionTitle: true, hideGuidanceText: true, compactShellClassName: 'flex-1 min-w-0' })}
+                                          </div>
+                                          {!totalEnergySensitive ? (
+                                            <div className="shrink-0">
+                                              <label className="relative z-0 inline-flex items-center gap-2 whitespace-nowrap select-none cursor-pointer">
+                                                <span className="text-xs font-normal text-gray-500">Not applicable</span>
+                                                <div className="relative">
+                                                  <input
+                                                    type="checkbox"
+                                                    checked={totalEnergyNa}
+                                                    onChange={(e) => {
+                                                      void toggleNA(totalEnergyQuestionId, e.target.checked);
+                                                    }}
+                                                    className="sr-only peer"
+                                                    disabled={totalEnergySensitive}
+                                                  />
+                                                  <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
+                                                  <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
+                                                </div>
+                                              </label>
+                                            </div>
+                                          ) : null}
+                                        </div>
                                       )}
                                     </div>
                                   </div>
+                                  </div>
                                 ) : null}
-                              </>
-                            ) : null}
+                            </>
                           </div>
                         );
                       }
@@ -5303,6 +5385,8 @@ export default function VsmeSectionClient() {
                               title: String(q?.question_text ?? q?.title ?? 'Total Scope 1 + Scope 2 (location-based)'),
                               value: null,
                               unit: String(q?.unit ?? '').trim().toUpperCase(),
+                              state: 'missing' as const,
+                              warningKind: 'not-computable' as const,
                             };
                           }
                           if (code === 'TOTALGROSSMARKETBASEDSCOPE1ANDSCOPE2GHGEMISSIONS') {
@@ -5311,6 +5395,8 @@ export default function VsmeSectionClient() {
                               title: String(q?.question_text ?? q?.title ?? 'Total Scope 1 + Scope 2 (market-based)'),
                               value: null,
                               unit: String(q?.unit ?? '').trim().toUpperCase(),
+                              state: 'missing' as const,
+                              warningKind: 'not-computable' as const,
                             };
                           }
                           return {
@@ -5318,6 +5404,8 @@ export default function VsmeSectionClient() {
                             title: String(q?.question_text ?? q?.title ?? 'Derived total'),
                             value: null,
                             unit: String(q?.unit ?? '').trim().toUpperCase(),
+                            state: 'missing' as const,
+                            warningKind: 'not-computable' as const,
                           };
                         });
 
@@ -5333,48 +5421,30 @@ export default function VsmeSectionClient() {
                         };
 
                         return (
-                          <div key={block.key} className="space-y-4 rounded-lg shadow border border-blue-200 border-l-4 border-l-blue-500 bg-white p-4">
-                            <div className="px-1 pb-2 text-base font-semibold text-gray-900 border-b border-gray-100">Scope 1 and Scope 2 GHG emissions</div>
+                          <div key={block.key} className="mx-auto max-w-[640px] space-y-4 rounded-lg shadow border border-gray-200 border-l-[3px] border-l-blue-400 bg-white p-4">
+                            <div className="px-1 pb-2 border-b border-gray-100"><span className="text-sm font-semibold text-gray-900">Scope 1 and Scope 2 GHG emissions</span></div>
 
                             {scope1Question ? (
                               <div className="pt-1">
-                                <div className="flex items-center justify-between gap-3">
-                                  <div className="text-sm font-medium text-gray-800">1. Scope 1 GHG emissions</div>
-                                  {(() => {
-                                    const questionId = String(scope1Question?.question_id ?? '').trim();
-                                    const isNa = questionId ? answersById[questionId]?.na === true : false;
-                                    return questionId ? (
-                                      <label className="flex items-center gap-3 shrink-0 select-none cursor-pointer bg-slate-50 rounded-full px-3 py-1">
-                                        <span className="text-xs text-gray-700">Not applicable</span>
-                                        <div className="relative">
-                                          <input
-                                            type="checkbox"
-                                            checked={isNa}
-                                            onChange={(e) => void toggleNA(questionId, e.target.checked)}
-                                            className="sr-only peer"
-                                          />
-                                          <div className="w-10 h-5 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
-                                          <div className="absolute left-0.5 top-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform peer-checked:translate-x-5" />
-                                        </div>
-                                      </label>
-                                    ) : null;
-                                  })()}
-                                </div>
-                                <div className="mt-2">
-                                  {renderQuestionCard(scope1Question, sectionStart, total, 'compact', { hideTopRow: true, hideQuestionTitle: true })}
-                                </div>
+                                {renderQuestionCard(scope1Question, sectionStart, total, 'compact', {
+                                  naInInputRow: true,
+                                  numericUnitClassName: 'text-xs text-gray-400 shrink-0',
+                                })}
                               </div>
                             ) : null}
 
                             {scope2Questions.length > 0 ? (
                               <div className="mt-6 pt-4 border-t border-gray-100">
-                                <div className="text-sm font-medium text-gray-800">2. Scope 2 GHG emissions</div>
+                                <div className="text-sm font-medium text-gray-800">Scope 2 GHG emissions</div>
                                 <ul className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-2 items-stretch">
                                   {scope2Questions.map((q: any, idx: number) => {
                                     const questionId = String((q as any)?.question_id ?? '').trim();
                                     return (
                                       <div key={`${questionId || idx}-scope2`} className="h-full">
-                                        {renderQuestionCard(q, sectionStart + (scope1Question ? 1 : 0) + idx, total, 'compact')}
+                                        {renderQuestionCard(q, sectionStart + (scope1Question ? 1 : 0) + idx, total, 'compact', {
+                                          naInInputRow: true,
+                                          numericUnitClassName: 'text-xs text-gray-400 shrink-0',
+                                        })}
                                       </div>
                                     );
                                   })}
@@ -5384,60 +5454,200 @@ export default function VsmeSectionClient() {
 
                             {totalItems.length > 0 ? (
                               <div className="mt-6 pt-4 border-t border-gray-100">
-                                <div className="text-sm font-medium text-gray-800">3. Total Scope 1 + Scope 2 GHG emissions</div>
+                                <div className="text-sm font-medium text-gray-800">Total Scope 1 + Scope 2 GHG emissions</div>
                                 <ul className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-2 items-stretch">
-                                  {totalItems.map((item, idx) => (
-                                    <li key={`${block.key}-${idx}`} className="h-full rounded-md border border-gray-200 bg-gray-50 p-3 text-gray-900">
-                                      <div className="text-sm font-medium text-gray-800">{formatB3ComputedLabel(item.title)}</div>
-                                      <div className="mt-2 flex items-center gap-2">
-                                        <div className="flex-1 text-base font-semibold text-gray-900">
-                                          {item.value !== null ? item.value : '—'}
-                                        </div>
-                                        {item.unit ? (
-                                          <span className="text-xs text-gray-500 shrink-0">
-                                            {item.unit}
-                                          </span>
+                                  {totalItems.map((item, idx) => {
+                                    const isNa = item.questionId ? answersById[item.questionId]?.na === true : false;
+                                    const isSensitive = item.questionId ? answersById[item.questionId]?.omitted_sensitive === true : false;
+                                    const totalOptionsOpen = item.questionId ? openQuestionOptionsId === item.questionId : false;
+                                    const showTotalConfirm = item.questionId ? pendingSensitiveConfirmById[item.questionId] === true : false;
+                                    return (
+                                      <li key={`${block.key}-${idx}`} className="relative h-full rounded-md border border-gray-200 bg-gray-50 p-3 text-gray-900">
+                                        {showTotalConfirm ? (
+                                          <div className="absolute inset-x-3 top-3 z-30 rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
+                                            <div className="text-xs text-gray-700">Marking this question as sensitive/confidential will remove 'Not applicable'. Continue?</div>
+                                            <div className="mt-2 flex items-center justify-end gap-2">
+                                              <button type="button" onClick={() => void toggleSensitive(item.questionId, true, { clearNaOnMark: true })} className="rounded bg-gray-900 px-2 py-1 text-xs text-white hover:bg-gray-800">Confirm</button>
+                                              <button type="button" onClick={() => setPendingSensitiveConfirmById((prev) => ({ ...prev, [item.questionId]: false }))} className="rounded border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50">Cancel</button>
+                                            </div>
+                                          </div>
                                         ) : null}
-                                      </div>
-                                      <div className="mt-2 text-xs text-slate-500 leading-relaxed">
-                                        {item.value !== null
-                                          ? 'Computed from Scope 1 and Scope 2 values.'
-                                          : 'Computed automatically once required source values are available.'}
-                                      </div>
-                                    </li>
-                                  ))}
+                                        <div className="flex items-center justify-between gap-3 pb-2 border-b border-gray-100">
+                                          <div className="text-sm font-medium text-gray-800">{formatB3ComputedLabel(item.title)}</div>
+                                          {item.questionId ? (
+                                            <div className="flex items-center gap-2 shrink-0">
+                                              <div className="relative shrink-0" data-question-options-root>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    setOpenQuestionOptionsId((current) => {
+                                                      const nextOpen = current === item.questionId ? null : item.questionId;
+                                                      if (nextOpen !== item.questionId) { setPendingSensitiveConfirmById((prev) => ({ ...prev, [item.questionId]: false })); }
+                                                      return nextOpen;
+                                                    });
+                                                  }}
+                                                  className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
+                                                  aria-label="Question options" title="Question options"
+                                                >
+                                                  <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
+                                                    <span className="h-1 w-1 rounded-full bg-current" />
+                                                    <span className="h-1 w-1 rounded-full bg-current" />
+                                                    <span className="h-1 w-1 rounded-full bg-current" />
+                                                  </span>
+                                                </button>
+                                                {totalOptionsOpen && !showTotalConfirm ? (
+                                                  <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => {
+                                                        if (!isSensitive && isNa) { setPendingSensitiveConfirmById((prev) => ({ ...prev, [item.questionId]: true })); return; }
+                                                        void toggleSensitive(item.questionId, !isSensitive);
+                                                      }}
+                                                      className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
+                                                    >
+                                                      {isSensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
+                                                    </button>
+                                                  </div>
+                                                ) : null}
+                                              </div>
+                                            </div>
+                                          ) : null}
+                                        </div>
+
+                                        {isSensitive ? (
+                                          <div className="mt-2 text-xs font-medium text-amber-700">Omitted due to sensitive/confidential information</div>
+                                        ) : isNa ? (
+                                          <div className="mt-2 flex items-center gap-3">
+                                            <div className="text-xs text-gray-700 font-medium leading-relaxed flex-1">Marked as Not applicable (answer preserved)</div>
+                                            {item.questionId ? (
+                                              <label className="relative z-0 shrink-0 inline-flex items-center gap-2 whitespace-nowrap select-none cursor-pointer">
+                                                <span className="text-xs font-normal text-gray-500">Not applicable</span>
+                                                <div className="relative flex items-center">
+                                                  <input type="checkbox" checked={isNa} onChange={(e) => void toggleNA(item.questionId, e.target.checked)} className="sr-only peer" />
+                                                  <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
+                                                  <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
+                                                </div>
+                                              </label>
+                                            ) : null}
+                                          </div>
+                                        ) : (
+                                          <>
+                                            <div className="mt-2 flex items-center gap-2">
+                                              <div className="flex-1 text-base font-semibold text-gray-900">
+                                                {item.value !== null ? item.value : '—'}
+                                              </div>
+                                              {item.unit ? (
+                                                <span className="text-xs text-gray-500 shrink-0">
+                                                  {item.unit}
+                                                </span>
+                                              ) : null}
+                                              {item.questionId ? (
+                                                <label className="relative z-0 ml-auto shrink-0 inline-flex items-center gap-2 whitespace-nowrap select-none cursor-pointer">
+                                                  <span className="text-xs font-normal text-gray-500">Not applicable</span>
+                                                  <div className="relative flex items-center">
+                                                    <input type="checkbox" checked={isNa} onChange={(e) => void toggleNA(item.questionId, e.target.checked)} className="sr-only peer" />
+                                                    <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
+                                                    <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
+                                                  </div>
+                                                </label>
+                                              ) : null}
+                                            </div>
+                                            <div className={[
+                                              'mt-2 text-xs leading-relaxed',
+                                              item.warningKind === 'not-computable' ? 'text-amber-600' : 'text-slate-500',
+                                            ].join(' ')}>
+                                              {item.warningKind === 'not-computable'
+                                                ? 'Total Scope 1 + Scope 2 emissions cannot be calculated because Scope 1 or Scope 2 emissions are missing, zero, marked as Not applicable, or omitted. Please check Scope 1 and Scope 2 values above. If this total is not available for your report, you may mark this field as Not applicable.'
+                                                : item.value !== null
+                                                  ? 'Computed from Scope 1 and Scope 2 values.'
+                                                  : 'Computed automatically once required source values are available.'}
+                                            </div>
+                                          </>
+                                        )}
+                                      </li>
+                                    );
+                                  })}
                                 </ul>
                               </div>
                             ) : null}
 
                             {intensityBranches.length > 0 ? (
                               <div className="mt-6 pt-4 border-t border-gray-100">
-                                <div className="text-sm font-medium text-gray-800">4. GHG emissions intensity</div>
+                                <div className="text-sm font-medium text-gray-800">GHG emissions intensity</div>
                                 <ul className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-2 items-stretch">
                                   {intensityBranches.map((item, idx) => {
                                     const isNa = item.questionId ? answersById[item.questionId]?.na === true : false;
+                                    const isSensitive = item.questionId ? answersById[item.questionId]?.omitted_sensitive === true : false;
+                                    const intensityOptionsOpen = item.questionId ? openQuestionOptionsId === item.questionId : false;
+                                    const showIntensityConfirm = item.questionId ? pendingSensitiveConfirmById[item.questionId] === true : false;
                                     return (
-                                      <li key={`${block.key}-intensity-${idx}`} className="h-full rounded-md border border-gray-200 bg-gray-50 p-3">
+                                      <li key={`${block.key}-intensity-${idx}`} className="relative h-full rounded-md border border-gray-200 bg-gray-50 p-3">
+                                        {showIntensityConfirm ? (
+                                          <div className="absolute inset-x-3 top-3 z-30 rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
+                                            <div className="text-xs text-gray-700">Marking this question as sensitive/confidential will remove 'Not applicable'. Continue?</div>
+                                            <div className="mt-2 flex items-center justify-end gap-2">
+                                              <button type="button" onClick={() => void toggleSensitive(item.questionId, true, { clearNaOnMark: true })} className="rounded bg-gray-900 px-2 py-1 text-xs text-white hover:bg-gray-800">Confirm</button>
+                                              <button type="button" onClick={() => setPendingSensitiveConfirmById((prev) => ({ ...prev, [item.questionId]: false }))} className="rounded border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50">Cancel</button>
+                                            </div>
+                                          </div>
+                                        ) : null}
                                         <div className="flex items-center justify-between gap-3 pb-2 border-b border-gray-100">
                                           <div className="text-sm font-medium text-gray-800">{item.title}</div>
                                           {item.questionId ? (
-                                            <label className="flex items-center gap-3 shrink-0 select-none cursor-pointer bg-white rounded-full px-3 py-1">
-                                              <span className="text-xs text-gray-700">Not applicable</span>
-                                              <div className="relative">
-                                                <input
-                                                  type="checkbox"
-                                                  checked={isNa}
-                                                  onChange={(e) => void toggleNA(item.questionId, e.target.checked)}
-                                                  className="sr-only peer"
-                                                />
-                                                <div className="w-10 h-5 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
-                                                <div className="absolute left-0.5 top-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform peer-checked:translate-x-5" />
+                                            <div className="flex items-center gap-2 shrink-0">
+                                              <div className="relative shrink-0" data-question-options-root>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    setOpenQuestionOptionsId((current) => {
+                                                      const nextOpen = current === item.questionId ? null : item.questionId;
+                                                      if (nextOpen !== item.questionId) { setPendingSensitiveConfirmById((prev) => ({ ...prev, [item.questionId]: false })); }
+                                                      return nextOpen;
+                                                    });
+                                                  }}
+                                                  className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
+                                                  aria-label="Question options" title="Question options"
+                                                >
+                                                  <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
+                                                    <span className="h-1 w-1 rounded-full bg-current" />
+                                                    <span className="h-1 w-1 rounded-full bg-current" />
+                                                    <span className="h-1 w-1 rounded-full bg-current" />
+                                                  </span>
+                                                </button>
+                                                {intensityOptionsOpen && !showIntensityConfirm ? (
+                                                  <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => {
+                                                        if (!isSensitive && isNa) { setPendingSensitiveConfirmById((prev) => ({ ...prev, [item.questionId]: true })); return; }
+                                                        void toggleSensitive(item.questionId, !isSensitive);
+                                                      }}
+                                                      className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
+                                                    >
+                                                      {isSensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
+                                                    </button>
+                                                  </div>
+                                                ) : null}
                                               </div>
-                                            </label>
+                                            </div>
                                           ) : null}
                                         </div>
-                                        {isNa ? (
-                                          <div className="mt-2 text-xs text-gray-700 font-medium leading-relaxed">Marked as Not applicable (answer preserved)</div>
+                                        {isSensitive ? (
+                                          <div className="mt-2 text-xs font-medium text-amber-700">Omitted due to sensitive/confidential information</div>
+                                        ) : isNa ? (
+                                          <div className="mt-2 flex items-center gap-3">
+                                            <div className="text-xs text-gray-700 font-medium leading-relaxed flex-1">Marked as Not applicable (answer preserved)</div>
+                                            {item.questionId ? (
+                                              <label className="relative z-0 shrink-0 inline-flex items-center gap-2 whitespace-nowrap select-none cursor-pointer">
+                                                <span className="text-xs font-normal text-gray-500">Not applicable</span>
+                                                <div className="relative flex items-center">
+                                                  <input type="checkbox" checked={isNa} onChange={(e) => void toggleNA(item.questionId, e.target.checked)} className="sr-only peer" />
+                                                  <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
+                                                  <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
+                                                </div>
+                                              </label>
+                                            ) : null}
+                                          </div>
                                         ) : (
                                           <>
                                             <div className="mt-2 flex items-end gap-2">
@@ -5449,6 +5659,16 @@ export default function VsmeSectionClient() {
                                               </div>
                                               {item.state === 'numeric' && item.value !== null && item.unit ? (
                                                 <span className="text-xs font-medium text-slate-500 mb-0.5">{item.unit}</span>
+                                              ) : null}
+                                              {item.questionId ? (
+                                                <label className="relative z-0 ml-auto shrink-0 inline-flex items-center gap-2 whitespace-nowrap select-none cursor-pointer">
+                                                  <span className="text-xs font-normal text-gray-500">Not applicable</span>
+                                                  <div className="relative flex items-center">
+                                                    <input type="checkbox" checked={isNa} onChange={(e) => void toggleNA(item.questionId, e.target.checked)} className="sr-only peer" />
+                                                    <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
+                                                    <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
+                                                  </div>
+                                                </label>
                                               ) : null}
                                             </div>
                                             {item.warningKind === 'missing-inputs' ? (

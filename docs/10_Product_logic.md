@@ -240,6 +240,12 @@ is still evaluated by normal answer-state rules.
 
 System provenance does not create a special completion state.
 
+Additional B3 clarification:
+
+Some B3 Energy datapoints may be present in render flows and persisted as calculation inputs, but intentionally excluded from CTA completion.
+
+For B3 Energy, completion is driven by the aggregate TotalEnergyConsumption datapoint, not by the optional breakdown calculation inputs.
+
 4. Progress Scope
 
 Progress is computed at multiple levels.
@@ -281,6 +287,7 @@ composite cards
 repeatable entity rows
 INACTIVE conditional children
 render-only helper rows
+calculation inputs excluded from completion
 derived datapoints that are displayed as part of a composite card
 
 5. Progress Authority
@@ -348,6 +355,7 @@ optional datapoints may not count toward completion
 temporary exclusions may exist
 inactive datapoints may still matter for deterministic rendering, but do not count toward completion
 derived datapoints may be returned for UI display purposes
+calculation-input datapoints may be rendered and persisted but excluded from completion where product logic explicitly defines this
 
 UI must always use CTA RPC for completion totals.
 
@@ -414,6 +422,14 @@ When a source value changes and a derived datapoint depends on it, the source sa
 
 This recompute may update persisted derived datapoints and therefore affect completion after RPC reconciliation.
 
+Additional clarification:
+
+When a user removes N/A or Omitted from a B3 derived datapoint, the UI must trigger the recompute RPC again so the derived value can be recalculated from the latest source values.
+
+While N/A or Omitted is active, recompute preserves the user-set state.
+
+After the user removes that state, the derived datapoint is again eligible for server-side recompute.
+
 8. Save Strategy
 
 Answers are saved using:
@@ -444,6 +460,12 @@ For source datapoints used by server-side derived recompute flows, saving or tog
 The UI trigger is not the authority for the derived value.
 
 The server-side recompute result is the authority.
+
+Additional clarification:
+
+For B3 derived target datapoints, turning N/A or Omitted OFF must also trigger the recompute RPC.
+
+This is required because recompute intentionally preserves user-set N/A / Omitted while those states are active.
 
 8.1 Clear Behavior
 
@@ -859,6 +881,7 @@ A question may be present in render flows but excluded from completion because i
 technical / structural
 temporarily excluded by product rules
 inactive due to activation logic
+optional calculation input rather than completion-driving disclosure
 
 Current implementation note:
 
@@ -1125,30 +1148,68 @@ They behave as normal fact datapoints with system-generated values.
 
 20.2 B3 Derived Computation Rules
 
+B3 derived computation is strict and non-propagating.
+
 Additive totals (Scope 1 + Scope 2):
 
-numeric + numeric → numeric
-numeric + N/A → numeric
-numeric + missing → numeric
-N/A + numeric → numeric
-missing + numeric → numeric
-N/A + N/A → N/A
+For:
+
+TotalGrossLocationBasedScope1AndScope2GHGEmissions
+TotalGrossMarketBasedScope1AndScope2GHGEmissions
+
+computation is allowed only when both required source inputs are valid numeric values.
+
+Required source inputs:
+
+Scope 1 emissions
+Scope 2 emissions for the relevant method
+
+For location-based total:
+
+GrossScope1GreenhouseGasEmissions
+GrossLocationBasedScope2GreenhouseGasEmissions
+
+For market-based total:
+
+GrossScope1GreenhouseGasEmissions
+GrossMarketBasedScope2GreenhouseGasEmissions
+
+Rules:
+
+numeric + numeric → numeric sum
+
+Anything else → Missing
+
+This includes:
+
+numeric + N/A → Missing
+N/A + numeric → Missing
+numeric + Missing → Missing
+Missing + numeric → Missing
+N/A + N/A → Missing
+Missing + Missing → Missing
+N/A + Missing → Missing
+Missing + N/A → Missing
 any Omitted input → Missing
-missing + missing → Missing
-N/A + missing → Missing
-missing + N/A → Missing
 
 Important:
 
-Omitted blocks computation.
+B3 Scope 1 + Scope 2 totals do not use partial additive computation.
 
-Omitted is stricter than N/A.
+A total must not be calculated from only the available numeric input when the paired required input is Missing, N/A, or Omitted.
 
-If one input is numeric and the paired input is N/A or Missing, the additive total may be computed from the available numeric input.
+B3 Scope 1 + Scope 2 totals must not be auto-set to N/A.
 
-If both inputs are N/A, the derived total may be system-set to N/A.
+B3 Scope 1 + Scope 2 totals must not be auto-set to Omitted.
 
-If any required input is Omitted, the derived total becomes Missing unless the derived target itself is explicitly marked Omitted by the user.
+If the total cannot be computed, the persisted derived target should become Missing unless the derived target itself is explicitly marked N/A or Omitted by the user.
+
+Operationally, Missing for the derived target means:
+
+value_numeric = NULL
+value_jsonb.source = "system"
+value_jsonb.na is not true
+value_jsonb.omitted_sensitive is not true
 
 Intensity (division):
 
@@ -1174,6 +1235,7 @@ Specific cases:
 
 total Missing → intensity Missing
 total N/A → intensity Missing
+total Omitted → intensity Missing
 Turnover Missing → intensity Missing
 Turnover N/A → intensity Missing
 Turnover Omitted → intensity Missing
@@ -1187,28 +1249,44 @@ The user may manually mark intensity as N/A where appropriate.
 N/A:
 
 means “not applicable”
-can be ignored in additive totals when paired with a numeric value
+is a user answer-state decision
+does not automatically propagate to derived datapoints
 
 Omitted:
 
 means “exists but hidden”
-must block computation
+is a user answer-state decision
+does not automatically propagate to derived datapoints
+
+For B3 derived Scope 1 + Scope 2 totals and intensity:
+
+N/A source inputs block computation.
+Omitted source inputs block computation.
+Missing source inputs block computation.
 
 Reason:
 
-Derived values could leak sensitive information if computed from Omitted inputs.
+B3 Scope 1 + Scope 2 totals and intensities are output datapoints.
+
+If a required source is Missing, N/A, or Omitted, the system should not invent a partial result.
+
+Omitted is especially sensitive because derived values could indirectly disclose hidden information.
 
 Therefore:
 
-Omitted is stricter than N/A.
+Omitted source inputs must never be used to calculate a derived value.
 
-Omitted must not automatically propagate to the derived datapoint.
+N/A source inputs must not be interpreted as zero.
 
-If an Omitted input blocks computation:
+Missing source inputs must not be interpreted as zero.
 
-derived datapoint should become Missing
+N/A and Omitted must not automatically propagate to the derived datapoint.
 
-unless the derived target itself is explicitly marked Omitted by the user.
+If source inputs block computation:
+
+the derived datapoint becomes Missing
+
+unless the derived target itself is explicitly marked N/A or Omitted by the user.
 
 20.4 User Intent Preservation for Derived Datapoints
 
@@ -1236,16 +1314,28 @@ If user manually marks intensity as N/A, recompute must not overwrite it with a 
 
 If user manually marks a derived target as Omitted, recompute must not clear or replace that Omitted state.
 
+Additional clarification:
+
+When the user later removes N/A or Omitted from a B3 derived datapoint, the datapoint becomes eligible for recompute again.
+
+The UI write flow must trigger recompute after the flag is successfully removed.
+
+This allows the DB to recalculate the derived value using the latest persisted source inputs, including cross-section inputs such as B1 Turnover.
+
 20.5 B3 Derived UI Behavior
 
 Current implementation:
 
 UI triggers recompute RPC on:
 
-saveAnswer
-toggleNA
-toggleOmitted / toggleSensitive
+saveAnswer for source datapoints
+toggleNA for source datapoints
+toggleOmitted / toggleSensitive for source datapoints
+turning N/A OFF on B3 derived target datapoints
+turning Omitted OFF on B3 derived target datapoints
 B3 load safety sync
+
+UI does not trigger recompute merely to overwrite a derived datapoint while user-set N/A or Omitted is active.
 
 UI no longer persists B3 derived values directly.
 
@@ -1349,6 +1439,140 @@ Omitted means applicable but intentionally withheld.
 
 They are not semantically identical.
 
+Important clarification:
+
+The B3 Scope 1 + Scope 2 derived totals are explicitly stricter than this default recommendation.
+
+For B3 Scope 1 + Scope 2 derived totals:
+
+any Missing, N/A, or Omitted required source input makes the derived total Missing unless the derived target itself is user-marked N/A or Omitted.
+
+20.10 B3 Energy Consumption Product Pattern
+
+B3 Energy consumption uses a custom composite UI pattern.
+
+The product asks the user for total energy consumption, while also offering a breakdown table as a calculation aid.
+
+The relevant aggregate datapoint is:
+
+TotalEnergyConsumption
+
+This is the completion-driving datapoint for the B3 Energy card.
+
+It is a normal fact datapoint with normal answer-state behavior:
+
+Answered
+N/A
+Omitted
+Missing
+
+The energy breakdown rows are optional calculation inputs.
+
+Current B3 Energy breakdown input datapoints:
+
+EnergyConsumptionFromElectricity
+EnergyConsumptionFromSelfGeneratedElectricity
+EnergyConsumptionFromFuels
+
+These rows may be rendered in the Energy card and persisted as answer data where supported.
+
+However, for completion purposes they are intentionally excluded from CTA v2 completion.
+
+Reason:
+
+The user is reporting the aggregate TotalEnergyConsumption disclosure.
+
+The breakdown is a helper calculation structure.
+
+Exposing N/A / Omitted controls on each breakdown row would create multiple disclosure decisions for one aggregate reporting obligation and would conflict with the computed aggregate UX.
+
+Therefore:
+
+Energy breakdown rows do not expose user-facing N/A controls.
+Energy breakdown rows do not expose user-facing Omitted controls.
+Energy breakdown rows do not drive completion.
+Energy breakdown rows must not appear as Missing merely because the user chose to report only the total.
+
+20.11 B3 Energy Breakdown vs Total Mode
+
+B3 Energy has two mutually exclusive modes.
+
+1. Breakdown-driven computed mode
+
+If the user enters breakdown values:
+
+TotalEnergyConsumption becomes computed from the breakdown.
+The TotalEnergyConsumption input is readonly / locked.
+The UI explains that the total is computed from the breakdown.
+To manually enter a total, the user must clear the breakdown values first.
+
+Expected helper copy:
+
+Computed from energy breakdown
+
+To enter a total value manually, clear the breakdown values first.
+
+2. Manual total mode
+
+If no breakdown values exist:
+
+TotalEnergyConsumption can be entered manually.
+The user may also mark TotalEnergyConsumption as N/A or Omitted.
+The breakdown table remains available as an optional helper.
+
+Important:
+
+There must not be two active competing sources of truth for TotalEnergyConsumption.
+
+The user should either:
+
+provide the breakdown and let the system compute the total
+
+or
+
+provide the total directly.
+
+20.12 B3 Energy UI-Only Aggregates
+
+The Energy card may show UI-only aggregates such as:
+
+row total
+column total
+grand total display inside the breakdown table
+
+These are calculation aids.
+
+They are not automatically answer-state datapoints unless explicitly mapped as real datapoints.
+
+UI-only aggregates:
+
+do not have N/A controls
+do not have Omitted controls
+do not count toward completion
+must not be exported as independent facts unless backed by an explicit datapoint contract
+
+20.13 C3 GHG Reduction Target Datapoints
+
+GHG reduction target datapoints belong to C3, not B3.
+
+The following datapoints are C3 target / climate-transition related datapoints and should not drive B3 completion:
+
+GreenhouseGasEmissionReductionTargetBaseYear
+GreenhouseGasEmissionReductionTargetYear
+
+Product behavior:
+
+these datapoints should be mapped to C3
+they should not appear as B3 Missing items
+they should not reduce B3 completion
+they may still be part of Comprehensive-module target disclosure logic
+
+Reason:
+
+B3 covers energy consumption and actual GHG emissions metrics.
+
+C3 covers GHG reduction targets and climate transition.
+
 21. Temporary B3 Completion Exclusions
 
 Some B3 datapoints are intentionally excluded from current completion totals.
@@ -1368,6 +1592,20 @@ Scope 3 branch activation is not fully implemented yet.
 These datapoints may still be present in render dataset and B3 UI flows, but they do not count toward completion until the branch activation model is completed.
 
 This is intentional product behavior, not a bug.
+
+Additional B3 Energy exclusions:
+
+EnergyConsumptionFromElectricity
+EnergyConsumptionFromSelfGeneratedElectricity
+EnergyConsumptionFromFuels
+
+Reason:
+
+These are optional Energy breakdown calculation inputs in the current B3 Energy UX.
+
+They support computation of TotalEnergyConsumption but are not completion-driving disclosure targets.
+
+TotalEnergyConsumption remains completion-active and must not be excluded.
 
 Important clarification:
 
@@ -1404,9 +1642,19 @@ Additional clarification:
 
 For derived values, the user should understand when a value cannot be calculated due to missing, zero, N/A, or omitted source inputs.
 
+For B3 Total Scope 1 + Scope 2 GHG emissions, the expected helper message is:
+
+Total Scope 1 + Scope 2 emissions cannot be calculated because Scope 1 or Scope 2 emissions are missing, marked as Not applicable, or omitted. Please check Scope 1 and Scope 2 values above. If this total is not available for your report, you may mark this field as Not applicable.
+
 For B3 intensity, the expected helper message is:
 
 Intensity cannot be calculated because GHG emissions or Turnover (in section B1) is missing, zero, marked as Not applicable, or omitted. Please check the GHG totals in this section and Turnover in section B1. If intensity is not available for your report, you may mark this field as Not applicable.
+
+Visual treatment:
+
+derived not-computable messages should use a warning style that is visible but non-blocking.
+
+The message should guide the user to the missing or blocking source values and explain that the derived target may be manually marked N/A where appropriate.
 
 23. Sensitive / Confidential Omission UX
 

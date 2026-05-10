@@ -297,6 +297,17 @@ Removing N/A must not remove or overwrite value_jsonb.source.
 
 If a previously preserved typed value still exists after NA OFF, that typed value becomes authoritative again.
 
+Additional clarification for derived datapoints:
+
+If N/A is removed from a derived datapoint whose value is owned by a server-side recompute contract,
+the UI write flow must trigger the relevant recompute RPC after the flag is successfully removed.
+
+This allows the derived value to be recalculated from the latest persisted source values.
+
+For current B3 derived datapoints, this RPC is:
+
+recompute_b3_derived_values(p_report_id uuid)
+
 ---
 
 # 5. Omitted Flag Rules (critical)
@@ -378,6 +389,17 @@ Important clarification:
 Removing Omitted must not remove or overwrite value_jsonb.source.
 
 If a previously preserved typed value still exists after OMITTED OFF, that typed value becomes authoritative again.
+
+Additional clarification for derived datapoints:
+
+If Omitted is removed from a derived datapoint whose value is owned by a server-side recompute contract,
+the UI write flow must trigger the relevant recompute RPC after the flag is successfully removed.
+
+This allows the derived value to be recalculated from the latest persisted source values.
+
+For current B3 derived datapoints, this RPC is:
+
+recompute_b3_derived_values(p_report_id uuid)
 
 ---
 
@@ -1172,6 +1194,24 @@ recompute_b3_derived_values(p_report_id uuid)
 
 ---
 
+Derived stale-after-override risk
+
+If a derived datapoint is marked N/A or Omitted, recompute must preserve that user-set state.
+
+However, when the user later removes N/A or Omitted from the derived datapoint, recompute must be triggered again.
+
+Otherwise, the derived value may remain stale or NULL even though valid source inputs exist.
+
+---
+
+Partial derived total risk
+
+B3 Scope 1 + Scope 2 totals must not be partially computed from only one available numeric input.
+
+Missing, N/A, or Omitted source inputs must block computation and result in Missing on the derived target unless the derived target itself is user-marked N/A or Omitted.
+
+---
+
 # 16. Derived Datapoints Contract
 
 Some datapoints are derived from other datapoints and may be persisted in disclosure_answer.
@@ -1256,6 +1296,13 @@ Derived recompute must not overwrite:
 
 unless a specific future product contract explicitly allows it.
 
+Important clarification:
+
+When N/A or Omitted is later removed from a derived datapoint,
+the derived datapoint becomes eligible for server-side recompute again.
+
+The UI write flow must trigger recompute after the flag is removed.
+
 ---
 
 ## B3 Derived Storage Contract
@@ -1316,32 +1363,127 @@ Recompute should be triggered after successful source changes, including:
 - source Omitted toggles
 - B3 load safety sync
 
+Additional clarification:
+
+Recompute must also be triggered when a user removes N/A or Omitted from a derived target datapoint itself.
+
+Reason:
+
+While a derived target is explicitly marked:
+
+value_jsonb.na = true
+
+OR
+
+value_jsonb.omitted_sensitive = true
+
+the recompute flow intentionally preserves the user-controlled state and skips overwrite.
+
+After the user removes the flag, the datapoint becomes eligible for deterministic recompute again.
+
+This is especially important for cross-section dependencies such as:
+
+B3 intensity ← Turnover (B1)
+
+because the underlying source values may have changed while the derived target was manually overridden.
+
 ---
 
 ## B3 Additive Total Rules
 
-Additive totals are partial-tolerant.
+B3 Scope 1 + Scope 2 additive totals are strict and non-partial.
+
+Derived totals:
+
+TotalGrossLocationBasedScope1AndScope2GHGEmissions
+TotalGrossMarketBasedScope1AndScope2GHGEmissions
+
+Required inputs:
+
+For location-based total:
+
+- GrossScope1GreenhouseGasEmissions
+- GrossLocationBasedScope2GreenhouseGasEmissions
+
+For market-based total:
+
+- GrossScope1GreenhouseGasEmissions
+- GrossMarketBasedScope2GreenhouseGasEmissions
+
+Computation is allowed only when BOTH required inputs are valid numeric values.
 
 Rules:
 
-numeric + numeric → numeric sum
-numeric + N/A → numeric
-numeric + missing → numeric
-N/A + numeric → numeric
-missing + numeric → numeric
-N/A + N/A → N/A
-any Omitted input → Missing
-missing + missing → Missing
-N/A + missing → Missing
-missing + N/A → Missing
+numeric + numeric
+→ numeric sum
+
+Anything else
+→ Missing
+
+This includes:
+
+numeric + N/A
+→ Missing
+
+N/A + numeric
+→ Missing
+
+numeric + Missing
+→ Missing
+
+Missing + numeric
+→ Missing
+
+N/A + N/A
+→ Missing
+
+Missing + Missing
+→ Missing
+
+N/A + Missing
+→ Missing
+
+Missing + N/A
+→ Missing
+
+any Omitted input
+→ Missing
 
 Important:
 
-Omitted is stricter than N/A.
+B3 Scope 1 + Scope 2 totals must never use partial additive computation.
 
-Omitted blocks computation because it may represent an existing value that is intentionally hidden.
+The system must not calculate a total from only one available numeric source value.
 
-Computing a derived value from an Omitted source may indirectly disclose sensitive information.
+Important clarification:
+
+For B3 derived totals:
+
+- Missing inputs do not behave as zero
+- N/A inputs do not behave as zero
+- Omitted inputs do not behave as zero
+
+Reason:
+
+The derived total is itself a report output datapoint.
+
+If any required source datapoint is unavailable, intentionally omitted, or not applicable,
+the system should not invent a partial result.
+
+Additional clarification:
+
+B3 derived totals must never be automatically set to N/A.
+
+B3 derived totals must never be automatically set to Omitted.
+
+If computation is blocked, the derived target becomes Missing unless the derived target itself is explicitly marked N/A or Omitted by the user.
+
+Operationally, Missing derived totals are stored as:
+
+- value_numeric = NULL
+- value_jsonb.source = 'system'
+- value_jsonb.na is not true
+- value_jsonb.omitted_sensitive is not true
 
 ---
 
@@ -1363,13 +1505,39 @@ intensity = Missing
 
 Specific cases:
 
-total Missing → intensity Missing
-total N/A → intensity Missing
-Turnover Missing → intensity Missing
-Turnover N/A → intensity Missing
-Turnover Omitted → intensity Missing
-Turnover = 0 → intensity Missing
-Turnover < 0 → intensity Missing
+total Missing
+→ intensity Missing
+
+total N/A
+→ intensity Missing
+
+total Omitted
+→ intensity Missing
+
+Turnover Missing
+→ intensity Missing
+
+Turnover N/A
+→ intensity Missing
+
+Turnover Omitted
+→ intensity Missing
+
+Turnover = 0
+→ intensity Missing
+
+Turnover < 0
+→ intensity Missing
+
+Important clarification:
+
+Because B3 totals are strict and non-partial,
+intensity calculation is indirectly strict as well.
+
+If Scope 1 or Scope 2 required inputs are Missing, N/A, or Omitted:
+
+- total becomes Missing
+- intensity becomes Missing
 
 Intensity must never be automatically set to N/A.
 
@@ -1401,6 +1569,21 @@ or
 value_jsonb.omitted_sensitive = true
 
 then recompute must preserve that state and skip system overwrite for that target.
+
+Additional clarification:
+
+If the user later removes N/A or Omitted from the derived target,
+the next recompute execution becomes authoritative again and may restore:
+
+- value_numeric
+- value_text
+- system-generated derived values
+
+based on the latest persisted source datapoints.
+
+This includes cross-section source datapoints such as:
+
+Turnover (B1).
 
 ---
 

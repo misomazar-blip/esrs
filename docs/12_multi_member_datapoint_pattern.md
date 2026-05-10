@@ -1,6 +1,6 @@
-MULTI-MEMBER DATAPOINT PATTERN
+# MULTI-MEMBER DATAPOINT PATTERN
 
-Purpose
+## Purpose
 
 Some VSME datapoints require dimensional breakdowns.
 
@@ -24,7 +24,9 @@ The system implements this using member datapoints + aggregate datapoints.
 
 This document defines the architecture pattern used across the platform.
 
-1. Concept
+---
+
+# 1. Concept
 
 A breakdown consists of:
 
@@ -48,11 +50,21 @@ Aggregate datapoint:
 
 EnergyConsumptionFromElectricity
 
-2. Datapoint categories
+Important clarification:
+
+A visual row in a table may represent an aggregate datapoint plus related member values.
+
+The visual row is not itself a separate storage or completion model.
+
+The underlying datapoints remain the source of truth.
+
+---
+
+# 2. Datapoint categories
 
 Two datapoint categories exist.
 
-2.1 Aggregate datapoint
+## 2.1 Aggregate datapoint
 
 Represents the total metric for a category.
 
@@ -87,7 +99,15 @@ may carry completion semantics
 may be counted in CTA completion dataset if ACTIVE
 may be marked as N/A or Omitted if product logic allows
 
-2.2 Member datapoint
+Important clarification:
+
+Not every aggregate datapoint is automatically completion-driving.
+
+Completion inclusion is determined by the authoritative completion dataset.
+
+Some aggregate or row-total datapoints may act as calculation inputs inside a larger product flow and be intentionally excluded from completion.
+
+## 2.2 Member datapoint
 
 Represents a qualified numeric fact.
 
@@ -139,7 +159,19 @@ Additional clarification:
 Technical member datapoints may still be useful for deterministic render structure or XBRL-style dimensional layout,
 but they must not become standalone completion-bearing questions merely because the UI renders them in a table.
 
-3. Example — B3 Energy section
+Additional clarification:
+
+Fact datapoints may also be excluded from completion by explicit product logic.
+
+This should be used sparingly and documented per flow.
+
+Current example:
+
+B3 Energy breakdown row datapoints are treated as optional calculation inputs for TotalEnergyConsumption and are excluded from CTA completion.
+
+---
+
+# 3. Example — B3 Energy section
 
 Rows:
 
@@ -194,7 +226,37 @@ Grand total datapoint:
 
 TotalEnergyConsumption
 
-4. UI input structure
+Important current product behavior:
+
+In the current B3 Energy UX, the row aggregate datapoints:
+
+EnergyConsumptionFromElectricity
+EnergyConsumptionFromSelfGeneratedElectricity
+EnergyConsumptionFromFuels
+
+act as optional calculation inputs for:
+
+TotalEnergyConsumption
+
+They are intentionally excluded from CTA completion.
+
+They do not expose user-facing N/A controls.
+
+They do not expose user-facing Omitted controls.
+
+TotalEnergyConsumption is the completion-driving aggregate datapoint for the Energy card.
+
+Reason:
+
+The user-facing reporting obligation is the aggregate total energy consumption.
+
+The breakdown is a calculation aid.
+
+This avoids creating multiple answer-state decisions for a helper breakdown where one aggregate disclosure decision is expected.
+
+---
+
+# 4. UI input structure
 
 The UI renders breakdowns as tables.
 
@@ -254,7 +316,15 @@ It does not create a row-level completion model.
 
 It does not replace the underlying datapoint-level answer contract.
 
-5. Calculation rules
+Additional B3 Energy clarification:
+
+The breakdown table is unnumbered because it is a helper input structure.
+
+Question numbering and answer-state controls apply to the completion-driving TotalEnergyConsumption datapoint, not to each breakdown helper row.
+
+---
+
+# 5. Calculation rules
 
 Two interaction modes exist.
 
@@ -279,7 +349,23 @@ Additional clarification:
 The UI may guide the user into one mode at a time to avoid conflicting data entry,
 but the database itself still stores values per datapoint.
 
-6. Aggregate calculation
+Additional B3 Energy clarification:
+
+For the B3 Energy card, the modes are mutually exclusive from the user perspective:
+
+If breakdown values exist:
+
+TotalEnergyConsumption becomes computed / readonly.
+
+If no breakdown values exist:
+
+TotalEnergyConsumption can be manually entered.
+
+This prevents two competing sources of truth for the same aggregate disclosure.
+
+---
+
+# 6. Aggregate calculation
 
 Row subtotal logic:
 
@@ -317,7 +403,25 @@ Computed / readonly presentation is a UI behavior.
 
 The persisted aggregate datapoint remains a normal disclosure_answer row when saved.
 
-7. Persistence strategy
+Additional B3 Energy clarification:
+
+In the current Energy card:
+
+breakdown values compute TotalEnergyConsumption
+TotalEnergyConsumption is readonly while breakdown values exist
+the user must clear breakdown values to manually enter TotalEnergyConsumption
+TotalEnergyConsumption retains its own N/A and Omitted controls
+breakdown rows do not expose N/A or Omitted controls
+
+Expected helper copy:
+
+Computed from energy breakdown
+
+To enter a total value manually, clear the breakdown values first.
+
+---
+
+# 7. Persistence strategy
 
 Persistence occurs per datapoint.
 
@@ -353,7 +457,16 @@ Any derived sync must be explicit and deterministic.
 
 It must not be hidden inside generic rendering logic.
 
-8. Clear semantics
+Additional B3 Energy clarification:
+
+Persisted breakdown values are not completion authority.
+
+They may be used to compute and persist TotalEnergyConsumption,
+but CTA completion still comes from get_vsme_ctas_for_report_v2.
+
+---
+
+# 8. Clear semantics
 
 Empty string represents clear datapoint.
 
@@ -415,7 +528,17 @@ For those datapoints, delete-row clear behavior may still be acceptable.
 
 However, future reusable multi-member patterns must check whether the datapoint participates in prefill / ownership logic before using delete-row clear behavior.
 
-9. Zero handling
+Additional B3 Energy clarification:
+
+Clearing breakdown values may return the Energy card to manual TotalEnergyConsumption mode.
+
+Clearing breakdown values must not automatically mark TotalEnergyConsumption as N/A or Omitted.
+
+Clearing TotalEnergyConsumption must not automatically clear breakdown values unless a specific UI interaction explicitly defines such behavior.
+
+---
+
+# 9. Zero handling
 
 Zero is a valid value.
 
@@ -435,7 +558,9 @@ Additional clarification:
 
 false-like numeric checks must not be used to determine whether a numeric answer exists.
 
-10. Deterministic DB states
+---
+
+# 10. Deterministic DB states
 
 Valid states:
 
@@ -484,7 +609,15 @@ Additional clarification:
 A partially entered composite row may be visually incomplete,
 but completion semantics must still come from CTA v2 rather than local table interpretation.
 
-11. Debounced persistence
+Additional B3 Energy clarification:
+
+B3 Energy breakdown rows can be partially filled as helper data.
+
+They must not appear as completion Missing items merely because the user chose to provide only TotalEnergyConsumption.
+
+---
+
+# 11. Debounced persistence
 
 Detail inputs use debounce persistence.
 
@@ -504,7 +637,9 @@ Debounced persistence must still converge to deterministic DB state.
 
 UI debounce timing must not affect final answer-state classification.
 
-12. Technical datapoints
+---
+
+# 12. Technical datapoints
 
 Some datapoints represent structural XBRL elements.
 
@@ -534,7 +669,9 @@ Technical datapoints must also not be treated as N/A targets unless explicitly d
 
 They are structural, not user answer-state units.
 
-13. Completion semantics (CRITICAL ADDITION)
+---
+
+# 13. Completion semantics (CRITICAL ADDITION)
 
 Multi-member pattern does NOT define its own completion model.
 
@@ -575,7 +712,29 @@ Additional clarification:
 A composite table may contain values that are visually grouped together,
 but CTA v2 remains the only authority for displayed progress counts.
 
-14. Omitted / N/A behavior in composite cards
+Additional B3 Energy clarification:
+
+The following B3 Energy breakdown datapoints are currently excluded from CTA completion:
+
+EnergyConsumptionFromElectricity
+EnergyConsumptionFromSelfGeneratedElectricity
+EnergyConsumptionFromFuels
+
+They are optional calculation inputs for:
+
+TotalEnergyConsumption
+
+TotalEnergyConsumption remains completion-active.
+
+This means:
+
+empty breakdown rows do not create Missing completion items
+breakdown rows do not need N/A or Omitted controls
+completion for the Energy card is driven by TotalEnergyConsumption
+
+---
+
+# 14. Omitted / N/A behavior in composite cards
 
 Omitted and N/A apply per datapoint.
 
@@ -614,7 +773,17 @@ the aggregate datapoint is not automatically Omitted.
 
 Any derived reaction must be explicitly defined per product flow.
 
-15. Derived / computed datapoints in multi-member flows
+Additional B3 Energy clarification:
+
+B3 Energy breakdown rows intentionally do not expose user-facing N/A or Omitted controls.
+
+This is a product-specific exception for helper calculation inputs.
+
+TotalEnergyConsumption does expose N/A and Omitted controls because it is the completion-driving aggregate disclosure datapoint.
+
+---
+
+# 15. Derived / computed datapoints in multi-member flows
 
 Some aggregate or total datapoints may be computed from member datapoints.
 
@@ -653,7 +822,54 @@ Therefore:
 
 Omitted must not globally auto-propagate to derived datapoints.
 
-16. Reusability
+Important B3 GHG clarification:
+
+B3 Scope 1 + Scope 2 derived totals are stricter than the default recommendation above.
+
+For:
+
+TotalGrossLocationBasedScope1AndScope2GHGEmissions
+TotalGrossMarketBasedScope1AndScope2GHGEmissions
+
+computation is allowed only when both required source inputs are numeric.
+
+Anything else results in Missing, including:
+
+Missing source input
+N/A source input
+Omitted source input
+
+The derived total must not be partially computed from only one available numeric input.
+
+The derived total must not be automatically set to N/A.
+
+The derived total must not be automatically set to Omitted.
+
+User-set N/A or Omitted on the derived target itself must still be preserved.
+
+Additional B3 intensity clarification:
+
+B3 intensity is also strict.
+
+Intensity is computed only when:
+
+corresponding total is numeric
+Turnover is numeric
+Turnover > 0
+Turnover is not N/A
+Turnover is not Omitted
+
+Otherwise intensity becomes Missing unless the intensity target itself is user-marked N/A or Omitted.
+
+Additional recompute clarification:
+
+If a derived target is marked N/A or Omitted, recompute must preserve that state.
+
+When the user removes N/A or Omitted from the derived target, recompute must run again so the latest persisted source values can repopulate the derived target if valid.
+
+---
+
+# 16. Reusability
 
 This pattern is reusable for:
 
@@ -675,6 +891,9 @@ which values are user-entered vs computed
 whether Omitted / N/A are allowed per datapoint
 whether clear should delete row or preserve metadata
 whether any fields participate in prefill / ownership logic
+whether a fact datapoint is a completion-driving disclosure or only a calculation input
+whether derived outputs are partial-tolerant or strict
+whether derived outputs are persisted server-side or only displayed as UI helpers
 
 Final principle
 

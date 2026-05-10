@@ -61,6 +61,7 @@ This applies to:
 - unit resolution
 - export state
 - section visibility
+- derived value persistence where server-side recompute is defined
 
 No client-side heuristics are allowed.
 
@@ -136,7 +137,9 @@ This includes:
 
 - prefill_company_profile_into_open_reports
 - save_repeatable_site_answer
+- recompute_b3_derived_values
 - future repeatable save helpers
+- future derived recompute helpers
 
 ---
 
@@ -150,13 +153,14 @@ DB / RPC are the source of truth for:
 - unit resolution
 - question ordering
 - section visibility
+- server-side derived persistence where defined
 
 UI must never recompute these rules.
 
 UI is a projection layer, not a logic layer.
 
-Helper write RPCs may persist answers or metadata,
-but they are not scope or completion authorities.
+Helper write RPCs may persist answers, metadata, or derived values,
+but they are not scope or completion authorities unless explicitly defined as such.
 
 ---
 
@@ -192,6 +196,8 @@ Examples:
 - optional datapoints may be excluded from completion
 - temporary exclusions may exist
 - inactive datapoints may exist in render flows but must not be counted toward completion
+- calculation inputs may be rendered and persisted but excluded from completion
+- derived datapoints may be displayed in composite cards while CTA remains the completion authority
 
 UI must always use CTA RPC for progress calculations.
 
@@ -211,6 +217,7 @@ Preferred RPC functions:
 
 - get_vsme_questions_for_report_v2
 - get_vsme_ctas_for_report_v2
+- recompute_b3_derived_values where B3 derived persistence is involved
 
 Legacy RPCs may remain temporarily for compatibility:
 
@@ -311,6 +318,7 @@ Important:
 - setting source must not destroy unrelated metadata keys
 - setting N/A must remove omitted_sensitive
 - setting Omitted must remove na
+- system-generated writes must preserve user-controlled N/A / Omitted flags unless a specific contract explicitly allows otherwise
 
 ---
 
@@ -373,6 +381,20 @@ get_vsme_ctas_for_report_v2
 
 UI must not compute displayed completion totals from render rows.
 
+Additional B3 clarification:
+
+B3 Energy breakdown datapoints may be rendered and persisted as calculation inputs but excluded from completion.
+
+Current B3 Energy completion driver:
+
+TotalEnergyConsumption
+
+Current B3 Energy calculation-input exclusions:
+
+- EnergyConsumptionFromElectricity
+- EnergyConsumptionFromSelfGeneratedElectricity
+- EnergyConsumptionFromFuels
+
 ---
 
 # ACTIVE / INACTIVE Semantics
@@ -432,6 +454,16 @@ Authoritative model going forward:
 - not treated as N/A for progress purposes
 - new work should prefer non-destructive inactive behavior
 
+Derived datapoint clarification:
+
+If a derived datapoint is manually marked N/A, recompute must preserve that state.
+
+If the user later removes N/A from a derived datapoint, the UI must trigger the relevant recompute RPC so the latest persisted source values can repopulate the derived target if valid.
+
+Current B3 recompute RPC:
+
+recompute_b3_derived_values
+
 ---
 
 # Omitted (Sensitive) Semantics
@@ -460,6 +492,15 @@ Omitted must not automatically propagate:
 - from child to parent
 - from member datapoint to aggregate
 - from aggregate to member datapoints
+- from source input to derived datapoint
+
+Derived datapoint clarification:
+
+If a derived datapoint is manually marked Omitted, recompute must preserve that state.
+
+If the user later removes Omitted from a derived datapoint, the UI must trigger the relevant recompute RPC so the latest persisted source values can repopulate the derived target if valid.
+
+Omitted source inputs must block B3 derived GHG calculations because derived values could indirectly disclose hidden information.
 
 ---
 
@@ -494,6 +535,7 @@ Rules:
 - prefill write should set source = "company_profile"
 - system-generated write may set source = "system" where explicitly defined
 - NA/Omitted toggles must preserve source
+- system-generated writes must merge source without destroying na or omitted_sensitive
 
 Legacy rows:
 
@@ -536,6 +578,14 @@ For select / enum fields:
 
 empty string means cleared / no selection,
 not a valid selected option.
+
+For system-generated derived values:
+
+Missing derived values should clear the derived typed value while preserving / merging:
+
+value_jsonb.source = "system"
+
+unless the derived target is user-marked N/A or Omitted.
 
 ---
 
@@ -616,6 +666,10 @@ Submitted reports must not be rewritten by prefill.
 
 Open reports may receive deterministic prefills only for eligible fields.
 
+System-generated derived datapoints are also part of the report snapshot where product logic defines server-side persistence.
+
+For B3 derived GHG totals and intensity, export must use persisted disclosure_answer values written by recompute_b3_derived_values.
+
 ---
 
 # Units
@@ -677,11 +731,20 @@ docs/12_multi_member_datapoint_pattern.md
 
 Important:
 
-- only fact datapoints count toward completion
+- only fact datapoints count toward completion unless explicitly excluded by product logic
 - technical members do not carry completion semantics
 - omitted should apply only to eligible fact datapoints
 - technical datapoints must not be marked Omitted
 - UI table rows must not become alternative completion units
+- helper calculation inputs must not be reintroduced into completion by UI
+
+B3 Energy current behavior:
+
+- breakdown rows are optional calculation inputs
+- breakdown rows do not expose N/A / Omitted controls
+- breakdown rows are excluded from CTA completion
+- TotalEnergyConsumption is the completion-driving aggregate datapoint
+- TotalEnergyConsumption exposes normal answer-state controls
 
 ---
 
@@ -693,23 +756,73 @@ Example:
 
 GHG emissions intensity metrics depend on:
 
-- emissions values
-- turnover
+- emissions values in B3
+- turnover in B1
 
 Derived datapoints may:
 
-- be recomputed in UI
 - be persisted in disclosure_answer
 - be recalculated when source values change
+- be exported from persisted report snapshot values
 
-This creates cross-section coupling.
+Where a server-side recompute contract exists, DB/RPC is the persistence authority.
 
-Future improvements may introduce deterministic server-side recomputation.
+Current B3 authority:
+
+recompute_b3_derived_values(p_report_id uuid)
+
+UI may:
+
+- trigger recompute RPC
+- display helper-calculated previews where needed
+
+UI must not:
+
+- directly persist B3 derived totals
+- directly persist B3 derived intensity
+- treat helper previews as report snapshot values
+
+Current B3 derived outputs:
+
+- TotalGrossLocationBasedScope1AndScope2GHGEmissions
+- TotalGrossMarketBasedScope1AndScope2GHGEmissions
+- Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
+- Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
+
+B3 derived totals:
+
+- are strict and non-partial
+- compute only when both required source inputs are numeric
+- become Missing when any required source input is Missing, N/A, or Omitted
+- must not auto-set N/A
+- must not auto-set Omitted
+
+B3 intensity:
+
+- is strict
+- computes only when the corresponding total is numeric
+- requires Turnover to be numeric and greater than 0
+- requires Turnover not to be N/A or Omitted
+- becomes Missing otherwise
+- must not auto-set N/A
+- must not auto-set Omitted
+
+User override preservation:
+
+If a derived datapoint is marked N/A:
+
+- N/A state takes precedence for answer-state interpretation
+- recompute must not overwrite it
 
 If a derived datapoint is marked Omitted:
 
 - Omitted state takes precedence for answer-state interpretation
-- underlying value may still be stored
+- recompute must not overwrite it
+
+When N/A or Omitted is later removed from a derived target:
+
+- UI must trigger recompute
+- recompute may restore the derived value from latest persisted source inputs if valid
 
 Default rule where no datapoint-specific logic exists:
 
@@ -722,6 +835,10 @@ For Omitted inputs:
 
 - Omitted does not globally propagate
 - if Omitted blocks computation → derived should default to Missing unless explicitly defined otherwise
+
+Important:
+
+Do not generalize B3 strict logic to all derived datapoints unless that flow explicitly defines the same behavior.
 
 ---
 
@@ -837,6 +954,58 @@ This RPC defines the authoritative completion state.
 UI may optimistically update local progress state,
 but must reconcile with RPC results.
 
+Current B3 completion exclusions include:
+
+- Scope 3 temporary datapoints until activation is implemented
+- B3 Energy breakdown calculation inputs:
+  - EnergyConsumptionFromElectricity
+  - EnergyConsumptionFromSelfGeneratedElectricity
+  - EnergyConsumptionFromFuels
+
+TotalEnergyConsumption must remain completion-active.
+
+---
+
+## recompute_b3_derived_values
+
+Helper recompute RPC.
+
+Purpose:
+
+- persist B3 Scope 1 + Scope 2 derived totals
+- persist B3 Scope 1 + Scope 2 intensity values
+- preserve user-set N/A / Omitted on derived targets
+- set / merge source = "system" for system-generated values
+
+Current source datapoints:
+
+- GrossScope1GreenhouseGasEmissions
+- GrossLocationBasedScope2GreenhouseGasEmissions
+- GrossMarketBasedScope2GreenhouseGasEmissions
+- Turnover
+
+Current derived targets:
+
+- TotalGrossLocationBasedScope1AndScope2GHGEmissions
+- TotalGrossMarketBasedScope1AndScope2GHGEmissions
+- Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
+- Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
+
+Trigger expectations:
+
+- run after relevant source value saves
+- run after relevant source N/A / Omitted toggles
+- run after removing N/A / Omitted from a B3 derived target
+- run on B3 load safety sync where implemented
+
+Must not:
+
+- overwrite user-set N/A on derived targets
+- overwrite user-set Omitted on derived targets
+- compute partial Scope 1 + Scope 2 totals
+- auto-propagate N/A or Omitted to derived targets
+- bypass RLS / tenant boundaries
+
 ---
 
 ## prefill_company_profile_into_open_reports
@@ -893,6 +1062,10 @@ When proposing changes:
 - preserve source ownership semantics
 - avoid destructive parent-child mutations
 - avoid destructive clear behavior for prefillable fields
+- do not persist B3 derived values directly in UI
+- use recompute_b3_derived_values for B3 derived persistence
+- do not reintroduce partial B3 GHG total computation
+- do not reintroduce B3 Energy breakdown inputs into completion
 
 Always include verification steps.
 
@@ -902,6 +1075,7 @@ Example verification sequence:
 2. RPC output check
 3. UI rendering check
 4. Progress calculation check
+5. Derived recompute check where applicable
 
 ---
 
