@@ -228,6 +228,15 @@ type B4PollutantRow = {
   instanceId: string | null;
 };
 
+type B5SiteRow = {
+  id: string; // B5 repeatable_instance_id
+  linkedSiteInstanceId: string | null;
+  linkedSiteLabel: string | null;
+  relationChoice: 'in' | 'near' | null;
+  area: string | null;
+  isOmitted?: boolean;
+};
+
 type B1QuestionGroup = {
   id?: string;
   code?: string;
@@ -492,6 +501,10 @@ export default function VsmeSectionClient() {
   const [b4PollutantHighlightIdx, setB4PollutantHighlightIdx] = useState<number>(-1);
   const [b4OpenRowOptionsId, setB4OpenRowOptionsId] = useState<string | null>(null);
   const b4SavedTimeoutsRef = useRef<Record<string, number | null>>({});
+  const [b5Rows, setB5Rows] = useState<B5SiteRow[]>([]);
+  const [b5Loading, setB5Loading] = useState(false);
+  const [b5SavedByRowId, setB5SavedByRowId] = useState<Record<string, boolean>>({});
+  const [b5OpenRowMenuId, setB5OpenRowMenuId] = useState<string | null>(null);
   const [openSiteFieldOptionsKey, setOpenSiteFieldOptionsKey] = useState<string | null>(null);
   const [subsidiaryRowCount, setSubsidiaryRowCount] = useState(1);
   const [subsidiaryUiAnswersByKey, setSubsidiaryUiAnswersByKey] = useState<Record<string, LocalAnswer>>({});
@@ -860,6 +873,106 @@ export default function VsmeSectionClient() {
     return () => {
       cancelled = true;
     };
+  }, [normalizedSectionCode, reportId, sectionQuestions]);
+
+  useEffect(() => {
+    if (normalizedSectionCode !== 'B5') return;
+    setB5Loading(true);
+    const supabase = createSupabaseBrowserClient();
+    let cancelled = false;
+    (async () => {
+      try {
+        // Load B5 repeatable instances
+        const { data: instances, error: instErr } = await supabase
+          .from('report_repeatable_instance')
+          .select('id, sort_order, label')
+          .eq('report_id', reportId)
+          .eq('section_code', 'B5')
+          .eq('group_code', 'B5_BIODIVERSITY_TABLE')
+          .order('sort_order', { ascending: true });
+        
+        if (instErr || !Array.isArray(instances)) {
+          if (!cancelled) setB5Rows([]);
+          if (!cancelled) setB5Loading(false);
+          return;
+        }
+
+        const instanceIds = instances.map((row: any) => String(row.id));
+        
+        // Load all B5 answers for these instances
+        let answers: any[] = [];
+        if (instanceIds.length > 0) {
+          const { data: ans, error: ansErr } = await supabase
+            .from('disclosure_answer')
+            .select('repeatable_instance_id, question_id, value_numeric, value_boolean, value_jsonb')
+            .eq('report_id', reportId)
+            .in('repeatable_instance_id', instanceIds);
+          if (!ansErr && Array.isArray(ans)) answers = ans;
+        }
+
+        // Map answers by instance and datapoint
+        const byInstance: Record<string, Record<string, any>> = {};
+        for (const ans of answers) {
+          const iid = String(ans.repeatable_instance_id);
+          const qid = String(ans.question_id);
+          if (!byInstance[iid]) byInstance[iid] = {};
+          byInstance[iid][qid] = ans;
+        }
+
+        // Find question_ids for B5 datapoints
+        const b5Questions = sectionQuestions.filter((q: any) =>
+          ['AREAOFSITEINBIODIVERSITYSENSITIVEAREA', 'SITELOCATEDINABIODIVERSITYSENSITIVEAREA', 'SITELOCATEDNEARABIODIVERSITYSENSITIVEAREA'].includes(
+            String((q as any).vsme_datapoint_id ?? '').toUpperCase(),
+          ),
+        );
+        const qidByDatapoint: Record<string, string> = {};
+        for (const q of b5Questions) {
+          qidByDatapoint[String((q as any).vsme_datapoint_id ?? '').toUpperCase()] = String(q.question_id);
+        }
+
+        // Build B5 rows
+        const rows: B5SiteRow[] = instances.map((inst: any) => {
+          const iid = String(inst.id);
+          const a = byInstance[iid] || {};
+          const areaAns = a[qidByDatapoint['AREAOFSITEINBIODIVERSITYSENSITIVEAREA']] || {};
+          const inAns = a[qidByDatapoint['SITELOCATEDINABIODIVERSITYSENSITIVEAREA']] || {};
+          const nearAns = a[qidByDatapoint['SITELOCATEDNEARABIODIVERSITYSENSITIVEAREA']] || {};
+
+          // Relation logic
+          let relationChoice: 'in' | 'near' | null = null;
+          if (inAns.value_boolean === true && nearAns.value_boolean === false) relationChoice = 'in';
+          else if (inAns.value_boolean === false && nearAns.value_boolean === true) relationChoice = 'near';
+
+          // Omit logic (any omitted marks row omitted)
+          const isOmitted = !!(areaAns.value_jsonb?.omitted_sensitive || inAns.value_jsonb?.omitted_sensitive || nearAns.value_jsonb?.omitted_sensitive);
+
+          // Linked site (metadata)
+          const linkedSiteInstanceId = areaAns.value_jsonb?.linked_site_id ?? null;
+
+          return {
+            id: iid,
+            linkedSiteInstanceId,
+            linkedSiteLabel: null,
+            relationChoice,
+            area: areaAns.value_numeric != null ? String(areaAns.value_numeric) : '',
+            isOmitted,
+          };
+        });
+
+        if (!cancelled) {
+          setB5Rows(rows);
+          setB5Loading(false);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          if (process.env.NODE_ENV !== 'production') {
+            console.error('[B5] Failed to load B5 rows:', error);
+          }
+          setB5Rows([]);
+          setB5Loading(false);
+        }
+      }
+    })();
   }, [normalizedSectionCode, reportId, sectionQuestions]);
 
   useEffect(() => {
@@ -8374,6 +8487,245 @@ export default function VsmeSectionClient() {
                         </>
                       );
                     }
+
+                    // ── B5 BIODIVERSITY-SENSITIVE AREAS TABLE ───────────────────────────────
+
+                    if (normalizedSectionCode === 'B5') {
+                      const saveB5Row = async (row: B5SiteRow, updates: Partial<B5SiteRow>) => {
+                        if (!reportId || !row.id) return;
+                        setB5SavedByRowId((prev) => ({ ...prev, [row.id]: true }));
+                        const supabase = createSupabaseBrowserClient();
+                        const updatedArea = updates.area !== undefined ? updates.area : row.area;
+                        const areaNumeric = updatedArea && updatedArea !== '' ? parseFloat(updatedArea) : null;
+                        const params: Record<string, any> = {
+                          p_report_id: reportId,
+                          p_b5_repeatable_instance_id: row.id,
+                          p_linked_site_repeatable_instance_id: updates.linkedSiteInstanceId ?? row.linkedSiteInstanceId,
+                          p_area_numeric: areaNumeric,
+                          p_relation_choice: updates.relationChoice ?? row.relationChoice,
+                          p_set_omitted: updates.isOmitted === true,
+                          p_clear_row: false,
+                        };
+                        try {
+                          await supabase.rpc('upsert_b5_repeatable_row', params);
+                          setB5SavedByRowId((prev) => ({ ...prev, [row.id]: false }));
+                          await refreshCta();
+                        } catch (error) {
+                          if (process.env.NODE_ENV !== 'production') {
+                            console.error('[B5] Failed to save row:', error);
+                          }
+                          setB5SavedByRowId((prev) => ({ ...prev, [row.id]: false }));
+                        }
+                      };
+
+                      const toggleB5Omitted = async (row: B5SiteRow, nextOmitted: boolean) => {
+                        await saveB5Row(row, { isOmitted: nextOmitted });
+                      };
+
+                      const createNewB5Row = () => {
+                        setB5Rows((prev) => [
+                          ...prev,
+                          {
+                            id: `b5-row-${crypto.randomUUID()}`,
+                            linkedSiteInstanceId: null,
+                            linkedSiteLabel: null,
+                            relationChoice: null,
+                            area: null,
+                            isOmitted: false,
+                          },
+                        ]);
+                      };
+
+                      const deleteB5Row = async (rowId: string) => {
+                        const row = b5Rows.find((r) => r.id === rowId);
+                        if (!row || !row.id.startsWith('b5-row-') || row.id.includes('b5-row-') && row.id.length > 30) {
+                          // Persisted row - call delete RPC
+                          if (reportId && row) {
+                            const supabase = createSupabaseBrowserClient();
+                            try {
+                              await supabase.rpc('delete_b5_site_instance', {
+                                p_report_id: reportId,
+                                p_b5_repeatable_instance_id: row.id,
+                              });
+                              setB5Rows((prev) => prev.filter((r) => r.id !== rowId));
+                              await refreshCta();
+                            } catch (error) {
+                              if (process.env.NODE_ENV !== 'production') {
+                                console.error('[B5] Failed to delete row:', error);
+                              }
+                            }
+                          }
+                        } else {
+                          // Unsaved local row - just remove from state
+                          setB5Rows((prev) => prev.filter((r) => r.id !== rowId));
+                        }
+                      };
+
+                      const b5TableBlock = b5Loading ? (
+                        <div className="mx-auto max-w-[640px] p-4 text-center text-sm text-gray-500">Loading B5 data...</div>
+                      ) : (
+                        <div className="mx-auto max-w-[640px] mt-4 mb-6 bg-white rounded-xl border border-gray-200 shadow p-4">
+                          <div className="mb-4">
+                            <h3 className="text-sm font-semibold text-gray-900">Biodiversity-Sensitive Sites</h3>
+                          </div>
+                          <div className="overflow-x-auto md:overflow-visible">
+                            <table className="w-full table-fixed border-separate border-spacing-0 text-left text-xs text-gray-900">
+                              <colgroup>
+                                <col className="w-[150px]" />
+                                <col className="w-[100px]" />
+                                <col className="w-[140px]" />
+                                <col className="w-[100px]" />
+                              </colgroup>
+                              <thead>
+                                <tr>
+                                  <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Area (ha)</th>
+                                  <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Relation</th>
+                                  <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Site Link</th>
+                                  <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Actions</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {b5Rows.map((row) => (
+                                  <tr key={row.id} className={[
+                                    'align-middle transition-colors',
+                                    row.isOmitted ? 'bg-amber-50/40' : 'hover:bg-gray-50',
+                                  ].join(' ')}>
+                                    <td className="px-2 py-2 border-b border-gray-200">
+                                      {row.isOmitted ? (
+                                        <div className="h-8 flex items-center rounded border border-amber-200 bg-amber-50 px-2.5 text-xs font-medium text-amber-700">
+                                          Omitted
+                                        </div>
+                                      ) : (
+                                        <input
+                                          type="number"
+                                          step="0.01"
+                                          min="0"
+                                          placeholder="e.g., 50"
+                                          value={row.area ?? ''}
+                                          onChange={(e) => {
+                                            const newArea = e.target.value;
+                                            setB5Rows((prev) => prev.map((r) => r.id === row.id ? { ...r, area: newArea } : r));
+                                            void saveB5Row(row, { area: newArea });
+                                          }}
+                                          disabled={row.isOmitted}
+                                          className="w-full px-2 py-1 border border-gray-300 rounded text-xs disabled:bg-gray-50 disabled:text-gray-500"
+                                        />
+                                      )}
+                                    </td>
+                                    <td className="px-2 py-2 border-b border-gray-200">
+                                      {row.isOmitted ? (
+                                        <span className="text-xs text-gray-500">—</span>
+                                      ) : (
+                                        <select
+                                          value={row.relationChoice ?? ''}
+                                          onChange={(e) => {
+                                            const newChoice = e.target.value as 'in' | 'near' | null;
+                                            setB5Rows((prev) => prev.map((r) => r.id === row.id ? { ...r, relationChoice: newChoice || null } : r));
+                                            void saveB5Row(row, { relationChoice: newChoice || null });
+                                          }}
+                                          disabled={row.isOmitted}
+                                          className="w-full px-2 py-1 border border-gray-300 rounded text-xs disabled:bg-gray-50 disabled:text-gray-500"
+                                        >
+                                          <option value="">— Select —</option>
+                                          <option value="in">In biodiversity area</option>
+                                          <option value="near">Near biodiversity area</option>
+                                        </select>
+                                      )}
+                                    </td>
+                                    <td className="px-2 py-2 border-b border-gray-200">
+                                      <span className="text-xs text-gray-500">{row.linkedSiteLabel || '(none)'}</span>
+                                    </td>
+                                    <td className="px-2 py-2 border-b border-gray-200">
+                                      <div className="flex items-center gap-1 justify-end">
+                                        {b5Rows.length > 1 ? (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              void deleteB5Row(row.id);
+                                            }}
+                                            className="rounded border border-red-200 px-1.5 py-1 text-[11px] font-medium text-red-600 hover:bg-red-50 whitespace-nowrap"
+                                          >
+                                            Delete
+                                          </button>
+                                        ) : null}
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setB5OpenRowMenuId((current) => (current === row.id ? null : row.id));
+                                          }}
+                                          className="group inline-flex h-6 w-6 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
+                                          aria-label="Row options"
+                                        >
+                                          <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
+                                            <span className="h-1 w-1 rounded-full bg-current" />
+                                            <span className="h-1 w-1 rounded-full bg-current" />
+                                            <span className="h-1 w-1 rounded-full bg-current" />
+                                          </span>
+                                        </button>
+                                        {b5OpenRowMenuId === row.id ? (
+                                          <div className="absolute right-0 top-8 z-50 min-w-[220px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg text-left">
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                void toggleB5Omitted(row, row.isOmitted !== true);
+                                                setB5OpenRowMenuId(null);
+                                              }}
+                                              className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
+                                            >
+                                              {row.isOmitted ? 'Remove omitted mark' : 'Mark as omitted (sensitive)'}
+                                            </button>
+                                          </div>
+                                        ) : null}
+                                      </div>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                          <div className="mt-3 px-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                createNewB5Row();
+                              }}
+                              className="rounded border border-gray-300 px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                            >
+                              Add site
+                            </button>
+                          </div>
+                        </div>
+                      );
+
+                      // Filter out B5 composite datapoints from generic rendering
+                      const remainingB5Questions = visibleQuestions.filter((q: any) => {
+                        const datapointId = normalizeDatapointId(q?.vsme_datapoint_id);
+                        // Suppress composite boolean datapoints in B5 section (rendered in table)
+                        if (datapointId === 'SITELOCATEDINABIODIVERSITYSENSITIVEAREA') return false;
+                        if (datapointId === 'SITELOCATEDNEARABIODIVERSITYSENSITIVEAREA') return false;
+                        return true;
+                      });
+
+                      const remainingB5Block = remainingB5Questions.length > 0 ? (
+                        <>
+                          {remainingB5Questions.map((q: any, idx: number) => renderQuestionCard(
+                            q,
+                            idx,
+                            Math.max(remainingB5Questions.length, 1),
+                            'full',
+                          ))}
+                        </>
+                      ) : null;
+
+                      return (
+                        <>
+                          {b5TableBlock}
+                          {remainingB5Block}
+                        </>
+                      );
+                    }
+
+                    // ── END B5 ──────────────────────────────────────────────────────────────
 
                     return visibleQuestions.map((q: any, idx: number) => renderQuestionCard(
                       q,
