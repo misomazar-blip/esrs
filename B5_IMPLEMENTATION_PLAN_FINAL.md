@@ -57,36 +57,61 @@ FILE: database/add_b5_repeatable_persistence.sql (NEW, ~250 lines)
 
 Content:
 
-  1. RPC: save_repeatable_b5_site_answer
+  1. RPC: upsert_b5_repeatable_row (CORRECTED: ROW-CENTRIC, NO p_question_id)
+     
+     Reason for change:
+       - One UI action updates Area + Relation (2 booleans) + Site metadata + Omit state
+       - Relation dropdown is ONE UI control persisting TWO datapoints atomically
+       - Omit applies to all 3 datapoints atomically
+       - This is a composite row state operation, not single-question save
+     
      Signature:
        p_report_id: UUID
-       p_question_id: UUID (one of: AreaOfSiteInBiodiversitySensitiveArea ID, SiteLocatedIn ID, SiteLocatedNear ID)
        p_b5_repeatable_instance_id: UUID (B5's own identity)
        p_linked_site_repeatable_instance_id: UUID (reference to B1 site, for metadata linkage)
-       p_value_numeric: NUMERIC (for Area in ha)
-       p_value_boolean: BOOLEAN (for relation booleans)
-       p_relation_choice: TEXT ("in" or "near", used ONLY for dual-persist logic)
-       p_set_omitted: BOOLEAN (optional, default FALSE)
-       p_clear: BOOLEAN (optional, default FALSE)
+       p_area_numeric: NUMERIC (for Area in ha, or NULL to leave unchanged)
+       p_relation_choice: TEXT ("in", "near", "clear", or NULL for empty/unset)
+       p_set_omitted: BOOLEAN (optional, default FALSE - marks all 3 datapoints omitted)
+       p_clear: BOOLEAN (optional, default FALSE - clears all 3 datapoints + omitted metadata)
 
      Logic (CRITICAL):
        - Validate p_b5_repeatable_instance_id exists in report_repeatable_instance (B5 row)
-       - If p_relation_choice = 'in':
-         * UPSERT SiteLocatedInABiodiversitySensitiveArea = true
-         * UPSERT SiteLocatedNearABiodiversitySensitiveArea = false
-       - Else if p_relation_choice = 'near':
-         * UPSERT SiteLocatedInABiodiversitySensitiveArea = false
-         * UPSERT SiteLocatedNearABiodiversitySensitiveArea = true
-       - Else if p_relation_choice = 'clear' or NULL (empty/unset):
-         * UPSERT SiteLocatedInABiodiversitySensitiveArea = NULL
-         * UPSERT SiteLocatedNearABiodiversitySensitiveArea = NULL
-         * (NEVER persist both false; empty state is NULL/NULL)
-       - If p_question_id is Area:
-         * UPSERT AreaOfSiteInBiodiversitySensitiveArea with value_numeric
-         * Set unit='ha' in metadata (override catalog default if needed)
-       - Store linked_site_repeatable_instance_id in value_jsonb.linked_site_id (linkage metadata only, not persisted as answer)
-       - Handle omitted_sensitive metadata per datapoint
-       - Preserve source metadata
+       
+       - Area Persistence (AreaOfSiteInBiodiversitySensitiveArea):
+         * If p_area_numeric is provided:
+           - UPSERT value_numeric = p_area_numeric
+           - UPSERT value_jsonb.unit = 'ha' (hardcoded, override catalog if needed)
+         * If p_clear=true: set value_numeric = NULL
+         * If p_set_omitted=true: mark omitted without clearing value
+       
+       - Relation Persistence (SiteLocatedInABiodiversitySensitiveArea + SiteLocatedNearABiodiversitySensitiveArea):
+         * If p_relation_choice = 'in':
+           - UPSERT SiteLocatedInABiodiversitySensitiveArea = true
+           - UPSERT SiteLocatedNearABiodiversitySensitiveArea = false (atomic)
+         * Else if p_relation_choice = 'near':
+           - UPSERT SiteLocatedInABiodiversitySensitiveArea = false
+           - UPSERT SiteLocatedNearABiodiversitySensitiveArea = true (atomic)
+         * Else if p_relation_choice = 'clear' or NULL (empty/unset):
+           - UPSERT SiteLocatedInABiodiversitySensitiveArea = NULL
+           - UPSERT SiteLocatedNearABiodiversitySensitiveArea = NULL (atomic, NEVER false/false)
+         * If p_clear=true: set both to NULL
+         * If p_set_omitted=true: mark omitted without clearing values
+       
+       - Site Metadata (linked_site_id in value_jsonb):
+         * Store p_linked_site_repeatable_instance_id in value_jsonb.linked_site_id
+         * Metadata linkage only (not completion-bearing)
+         * Duplicate sites allowed (same B1 site in multiple B5 rows)
+       
+       - Omit Flag (all 3 datapoints):
+         * If p_set_omitted=true:
+           - Mark all 3 datapoints omitted atomically
+           - Preserve typed values where applicable
+           - Row counts as Omitted in CTA projection
+         * If p_clear=true:
+           - Clear omitted metadata
+           - Clear all typed values
+       
+       - Handle source metadata & versioning as needed per disclosure_answer schema
 
   2. RPC: create_b5_site_instance
      Signature:
@@ -229,20 +254,21 @@ Changes:
        // Remove from state
      }
 
-     const saveB5Answer = async (instanceId: string, questionId: string, value: string | number | "in" | "near" | undefined) => {
-       // Handle triple persistence for relation choice:
-       // If value = "in" or "near":
-       //   Call save_repeatable_b5_site_answer with p_relation_choice = value
-       //   RPC internally UPSERT both boolean datapoints
-       // If value is numeric (Area):
-       //   Call save_repeatable_b5_site_answer with p_value_numeric = value, unit='ha'
+     const saveB5Answer = async (instanceId: string, linkedSiteId: string | null, areaValue?: number, relationChoice?: "in" | "near" | null) => {
+       // Single row-level RPC call (not question-specific)
+       // Call upsert_b5_repeatable_row with:
+       //   - p_b5_repeatable_instance_id = instanceId
+       //   - p_linked_site_repeatable_instance_id = linkedSiteId
+       //   - p_area_numeric = areaValue (or undefined to not update Area)
+       //   - p_relation_choice = relationChoice ('in', 'near', 'clear', or null)
+       // RPC handles dual-persist of both relation booleans atomically + Area + metadata in one call
        // Update local state
        // Refresh CTA
      }
 
-     const toggleB5Omitted = async (instanceId: string, questionId: string, nextOmitted: boolean) => {
-       // Call save_repeatable_b5_site_answer with p_set_omitted
-       // Applies to all three datapoints for this row (Area + both booleans)
+     const toggleB5Omitted = async (instanceId: string, nextOmitted: boolean) => {
+       // Call upsert_b5_repeatable_row with p_set_omitted = nextOmitted
+       // Row-level RPC applies omit to all three datapoints atomically
        // Update state
        // Refresh CTA
      }

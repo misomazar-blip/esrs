@@ -54,9 +54,9 @@ RPC BEHAVIOR (CORRECTED):
     * BOTH in SINGLE transaction (atomic)
     * NEVER persist FALSE/FALSE for empty state
 
-UI CONSTRAINT: NEVER make two separate RPC calls for the two booleans
+UI CONSTRAINT: ONE RPC call per row state change
   - Wrong: saveB5Answer(..., inQuestionId, true); saveB5Answer(..., nearQuestionId, false)
-  - Right: saveB5Answer(..., null, "in") [RPC handles dual-persist internally]
+  - Right: upsertB5Row(..., relation_choice='in') [RPC handles dual-persist + area + metadata atomically]
 
 ═══════════════════════════════════════════════════════════════════════════════
 3. SITE SELECTOR – METADATA LINKAGE ONLY
@@ -171,35 +171,61 @@ CONSTRAINTS:
   - Omit button: omits all three datapoints when clicked
 
 ═══════════════════════════════════════════════════════════════════════════════
-8. RPC SIGNATURES & DUAL-PERSIST LOGIC
+8. RPC SIGNATURE & ROW-LEVEL PERSISTENCE (CORRECTED)
 ═══════════════════════════════════════════════════════════════════════════════
 
-save_repeatable_b5_site_answer(
-  p_report_id: UUID,
-  p_question_id: UUID (AreaOfSite... or SiteLocatedIn... or SiteLocatedNear...),
-  p_b5_repeatable_instance_id: UUID,
-  p_linked_site_repeatable_instance_id: UUID (metadata linkage),
-  p_value_numeric: NUMERIC (for Area),
-  p_value_boolean: BOOLEAN (for relation booleans),
-  p_relation_choice: TEXT ("in" or "near" or "clear", used ONLY for dual-persist),
-  p_set_omitted: BOOLEAN (default FALSE),
-  p_clear: BOOLEAN (default FALSE)
+RPC NAME: upsert_b5_repeatable_row (or save_b5_repeatable_row)
+
+REASON FOR ROW-CENTRIC DESIGN:
+  - One UI action updates: Area + Relation (2 booleans) + Site metadata + Omit state
+  - Relation dropdown is ONE UI control persisting TWO datapoints atomically
+  - Omit applies to all 3 datapoints atomically
+  - This is a composite row state operation, not a single-question save
+
+SIGNATURE (CORRECTED):
+upsert_b5_repeatable_row(
+  p_report_id uuid,
+  p_b5_repeatable_instance_id uuid,
+  p_linked_site_repeatable_instance_id uuid,
+  p_area_numeric numeric,
+  p_relation_choice text, -- 'in', 'near', or 'clear'/null
+  p_set_omitted boolean default false,
+  p_clear boolean default false
 )
 
-LOGIC (CORRECTED):
-  - If p_relation_choice = "in":
-    * UPSERT SiteLocatedInABiodiversitySensitiveArea = true
-    * UPSERT SiteLocatedNearABiodiversitySensitiveArea = false
-  - Else if p_relation_choice = "near":
-    * UPSERT SiteLocatedInABiodiversitySensitiveArea = false
-    * UPSERT SiteLocatedNearABiodiversitySensitiveArea = true
-  - Else if p_relation_choice = "clear" or NULL (empty/unset):
-    * UPSERT SiteLocatedInABiodiversitySensitiveArea = NULL
-    * UPSERT SiteLocatedNearABiodiversitySensitiveArea = NULL
-    * (NEVER FALSE/FALSE)
-  - Else if p_value_numeric is provided:
-    * UPSERT AreaOfSiteInBiodiversitySensitiveArea with unit='ha'
-  - Always store p_linked_site_repeatable_instance_id in value_jsonb.linked_site_id
+PERSISTENCE LOGIC:
+
+  Area (AreaOfSiteInBiodiversitySensitiveArea):
+    - UPSERT value_numeric = p_area_numeric
+    - UPSERT value_jsonb.unit = 'ha' (hardcoded)
+    - If p_clear=true: set value_numeric=NULL
+    - If p_set_omitted=true: mark omitted without clearing value
+  
+  Relation (SiteLocatedInABiodiversitySensitiveArea + SiteLocatedNearABiodiversitySensitiveArea):
+    - If p_relation_choice = 'in':
+      * UPSERT In = true, Near = false (atomic)
+    - Else if p_relation_choice = 'near':
+      * UPSERT In = false, Near = true (atomic)
+    - Else if p_relation_choice = 'clear' or NULL:
+      * UPSERT In = NULL, Near = NULL (atomic, NEVER false/false)
+    - If p_clear=true: set both to NULL
+    - If p_set_omitted=true: mark omitted without clearing values
+  
+  Site Metadata (linked_site_id in value_jsonb):
+    - Store p_linked_site_repeatable_instance_id
+    - Site selector remains metadata/linkage only (not completion-bearing)
+    - Duplicate sites allowed (same B1 site in multiple B5 rows)
+  
+  Omit Flag (all 3 datapoints):
+    - If p_set_omitted=true:
+      * Mark all 3 datapoints omitted atomically
+      * Preserve typed values where applicable
+      * Row counts as Omitted in CTA projection
+    - If p_clear=true:
+      * Clear omitted metadata
+      * Clear typed values
+  
+  Note: p_question_id removed (this is row-level, not question-level operation)
 
 ═══════════════════════════════════════════════════════════════════════════════
 9. VERIFICATION CHECKLIST
@@ -213,13 +239,16 @@ LOGIC (CORRECTED):
 ✓ RPC returns all datapoints (no filtering at RPC layer)
 ✓ B5 UI component suppresses standalone rendering for these datapoint_ids
 ✓ B5 component loads them explicitly for composite dropdown
+✓ RPC is row-centric (upsert_b5_repeatable_row), not question-centric
+✓ No p_question_id in RPC signature (row-level operation)
+✓ One RPC call handles Area + Relation + Site metadata + Omit state
 ✓ Site selector is metadata only, not completion-bearing
 ✓ Area persisted with unit='ha' (not m2 or other)
 ✓ Area input hardcoded to ha (no UI option to change)
 ✓ Complete row requires: Area non-null + exactly ONE boolean true (other false)
 ✓ Partial/draft rows ignored by CTA (not Missing, not Answered)
 ✓ Synthetic missing row appears only when NO complete rows exist + not all-N/A
-✓ Omit button omits all three datapoints atomically
+✓ Omit button omits all three datapoints atomically (via upsert_b5_repeatable_row)
 ✓ Table-level N/A applies to all three datapoints
 
 ═══════════════════════════════════════════════════════════════════════════════
