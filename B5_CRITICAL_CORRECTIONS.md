@@ -32,21 +32,27 @@ DATABASE SEED ACTION:
 
 RULE: Single UI Relation dropdown → Atomic dual-persist to TWO boolean datapoints
 
-UI STATES:
-  1. (empty/unset) — neither boolean answered (draft state)
+UI STATES (CORRECTED):
+  1. (empty/unset) — both booleans = NULL (NOT FALSE/FALSE)
   2. "Located in biodiversity sensitive area" — in=true, near=false
   3. "Located near biodiversity sensitive area" — in=false, near=true
 
-RPC BEHAVIOR:
-  - When user selects "in":
+RPC BEHAVIOR (CORRECTED):
+  - When user selects "in" (or changes from "near" to "in"):
     * save SiteLocatedInABiodiversitySensitiveArea = true
     * save SiteLocatedNearABiodiversitySensitiveArea = false
     * BOTH in SINGLE transaction (atomic)
   
-  - When user selects "near":
+  - When user selects "near" (or changes from "in" to "near"):
     * save SiteLocatedInABiodiversitySensitiveArea = false
     * save SiteLocatedNearABiodiversitySensitiveArea = true
     * BOTH in SINGLE transaction (atomic)
+  
+  - When user CLEARS relation (reverts to empty/unset):
+    * save SiteLocatedInABiodiversitySensitiveArea = NULL
+    * save SiteLocatedNearABiodiversitySensitiveArea = NULL
+    * BOTH in SINGLE transaction (atomic)
+    * NEVER persist FALSE/FALSE for empty state
 
 UI CONSTRAINT: NEVER make two separate RPC calls for the two booleans
   - Wrong: saveB5Answer(..., inQuestionId, true); saveB5Answer(..., nearQuestionId, false)
@@ -108,25 +114,29 @@ PERSISTENCE:
 5. COMPLETION SEMANTICS – 3 DATAPOINTS, MUTUAL EXCLUSIVITY
 ═══════════════════════════════════════════════════════════════════════════════
 
-RULE: Row is COMPLETE when all 3 completion-bearing datapoints are correctly answered
+RULE: Row is COMPLETE when all 3 completion-bearing datapoints are correctly answered (CORRECTED)
 
 COMPLETION-BEARING DATAPOINTS:
-  1. AreaOfSiteInBiodiversitySensitiveArea (must be non-null numeric)
-  2. SiteLocatedInABiodiversitySensitiveArea (must be true or false, not null)
-  3. SiteLocatedNearABiodiversitySensitiveArea (must be true or false, not null)
+  1. AreaOfSiteInBiodiversitySensitiveArea (must be non-null numeric, any value >= 0)
+  2. SiteLocatedInABiodiversitySensitiveArea (must be true OR false, NOT null)
+  3. SiteLocatedNearABiodiversitySensitiveArea (must be true OR false, NOT null, and OPPOSITE of #2)
 
-COMPLETENESS RULES:
-  - Area: non-null AND not N/A AND not Omitted
-  - Relation: exactly ONE of (in, near) is true (mutual exclusivity)
-    * Both true = ERROR (invalid state, should never occur)
-    * Both false = incomplete (treated same as null)
-    * Exactly one true = COMPLETE
+COMPLETENESS RULES (CORRECTED):
+  - Area: non-null numeric AND not N/A AND not Omitted
+  - Relation: exactly ONE boolean is TRUE, the other is FALSE (not both NULL)
+    * Both NULL = incomplete (unset relation state)
+    * Both FALSE = INVALID (RPC must prevent this)
+    * Both TRUE = INVALID (should never occur)
+    * Exactly one TRUE, one FALSE = COMPLETE
   - Site selector: irrelevant to completeness
 
-CTA PROJECTION:
-  - Complete row appears as answered item in section CTA
-  - Incomplete row (missing Area or Relation) appears as missing item
-  - Synthetic missing row added if table empty + not all-N/A
+CTA PROJECTION (CORRECTED):
+  - Complete rows appear as answered items in section CTA
+  - Partial/incomplete rows are IGNORED by CTA (not counted as Missing, not as Answered)
+  - Synthetic missing row added ONLY if:
+    * NO COMPLETE rows exist (table may have only partial/draft rows)
+    * AND table not all-N/A
+  - Result: only 1 Missing item (synthetic row), not per-partial-row Missing items
 
 ═══════════════════════════════════════════════════════════════════════════════
 6. QUESTION GROUP & ORDERING
@@ -171,18 +181,22 @@ save_repeatable_b5_site_answer(
   p_linked_site_repeatable_instance_id: UUID (metadata linkage),
   p_value_numeric: NUMERIC (for Area),
   p_value_boolean: BOOLEAN (for relation booleans),
-  p_relation_choice: TEXT ("in" or "near", used ONLY for dual-persist),
+  p_relation_choice: TEXT ("in" or "near" or "clear", used ONLY for dual-persist),
   p_set_omitted: BOOLEAN (default FALSE),
   p_clear: BOOLEAN (default FALSE)
 )
 
-LOGIC:
+LOGIC (CORRECTED):
   - If p_relation_choice = "in":
     * UPSERT SiteLocatedInABiodiversitySensitiveArea = true
     * UPSERT SiteLocatedNearABiodiversitySensitiveArea = false
   - Else if p_relation_choice = "near":
     * UPSERT SiteLocatedInABiodiversitySensitiveArea = false
     * UPSERT SiteLocatedNearABiodiversitySensitiveArea = true
+  - Else if p_relation_choice = "clear" or NULL (empty/unset):
+    * UPSERT SiteLocatedInABiodiversitySensitiveArea = NULL
+    * UPSERT SiteLocatedNearABiodiversitySensitiveArea = NULL
+    * (NEVER FALSE/FALSE)
   - Else if p_value_numeric is provided:
     * UPSERT AreaOfSiteInBiodiversitySensitiveArea with unit='ha'
   - Always store p_linked_site_repeatable_instance_id in value_jsonb.linked_site_id
@@ -193,13 +207,15 @@ LOGIC:
 
 ✓ No new datapoints created (only disclosure_question seeding)
 ✓ Relation stored as TWO boolean datapoints (not one text/string)
-✓ UI dropdown state (in/near) atomically dual-persists to both booleans
+✓ UI dropdown state (in/near/empty) atomically dual-persists to both booleans
+✓ Empty relation → both NULL (NOT FALSE/FALSE)
 ✓ Site selector is metadata only, not completion-bearing
 ✓ Area persisted with unit='ha' (not m2 or other)
 ✓ Area input hardcoded to ha (no UI option to change)
-✓ Complete row requires: Area non-null + exactly ONE boolean true
-✓ Synthetic missing row appears when table empty + not all-N/A
-✓ Omit button omits all three datapoints
+✓ Complete row requires: Area non-null + exactly ONE boolean true (other false)
+✓ Partial/draft rows ignored by CTA (not Missing, not Answered)
+✓ Synthetic missing row appears only when NO complete rows exist + not all-N/A
+✓ Omit button omits all three datapoints atomically
 ✓ Table-level N/A applies to all three datapoints
 
 ═══════════════════════════════════════════════════════════════════════════════
@@ -215,11 +231,11 @@ SCENARIO 1: User adds row, selects site "Smith Farm", enters area 50, selects "i
     * linked_site_id = {B1 site instance ID}
 
 SCENARIO 2: User adds row, selects site, enters area, but doesn't select relation
-  - Result: INCOMPLETE row (appears as Missing in CTA)
+  - Result: INCOMPLETE/DRAFT row (IGNORED by CTA, not Missing, not Answered)
   - Persisted:
     * AreaOfSiteInBiodiversitySensitiveArea = (value entered)
-    * SiteLocatedInABiodiversitySensitiveArea = null or false
-    * SiteLocatedNearABiodiversitySensitiveArea = null or false
+    * SiteLocatedInABiodiversitySensitiveArea = NULL (both NULL = unset relation)
+    * SiteLocatedNearABiodiversitySensitiveArea = NULL
 
 SCENARIO 3: User adds row, doesn't select site, but enters area and relation "near"
   - Result: COMPLETE row (site selector is metadata only)
@@ -233,9 +249,10 @@ SCENARIO 4: User adds row A (site1, in), then row B (site1, near)
   - Result: TWO separate COMPLETE rows, same B1 site, different relations
   - Allowed by design (site selector is metadata, allows duplicates)
 
-SCENARIO 5: Empty table, user hasn't marked N/A
+SCENARIO 5: Empty table (or only partial/draft rows), user hasn't marked N/A
   - Result: Synthetic missing row appears in CTA (Total=1, Missing=1)
-  - No actual data persisted, purely projection logic
+  - Partial/draft rows do NOT count as Complete or Missing
+  - No actual data persisted for synthetic row, purely projection logic
 
 SCENARIO 6: Row exists with all fields, user clicks Omit
   - Result: Row marked omitted, CTA updated to omitted=1

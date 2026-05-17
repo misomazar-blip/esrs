@@ -77,6 +77,10 @@ Content:
        - Else if p_relation_choice = 'near':
          * UPSERT SiteLocatedInABiodiversitySensitiveArea = false
          * UPSERT SiteLocatedNearABiodiversitySensitiveArea = true
+       - Else if p_relation_choice = 'clear' or NULL (empty/unset):
+         * UPSERT SiteLocatedInABiodiversitySensitiveArea = NULL
+         * UPSERT SiteLocatedNearABiodiversitySensitiveArea = NULL
+         * (NEVER persist both false; empty state is NULL/NULL)
        - If p_question_id is Area:
          * UPSERT AreaOfSiteInBiodiversitySensitiveArea with value_numeric
          * Set unit='ha' in metadata (override catalog default if needed)
@@ -132,22 +136,27 @@ New CTEs (insert after B4 sections):
   2. b5_active_instances CTE
      – Selects report_repeatable_instance rows where section_code = 'B5' and group_code = 'B5_BIODIVERSITY_TABLE'
 
-  3. b5_active_sites CTE
-     – For each B5 instance, check if all 3 completion datapoints are answered (non-empty, not N/A, not Omitted)
+  3. b5_active_sites CTE (COMPLETE row detection)
+     – For each B5 instance, check if all 3 repeatable datapoints are answered correctly
      – A COMPLETE row requires:
-         * AreaOfSiteInBiodiversitySensitiveArea: non-null numeric (any positive value)
-         * SiteLocatedInABiodiversitySensitiveArea: true OR false (must have a value, not null)
-         * SiteLocatedNearABiodiversitySensitiveArea: true OR false (must have a value, not null)
-         * AND at least one of the two booleans is true (mutual exclusivity: exactly 1 true)
-       OR (if any blank, row is incomplete/draft)
+         * AreaOfSiteInBiodiversitySensitiveArea: non-null numeric (any value > 0 or >= 0 per policy)
+         * SiteLocatedInABiodiversitySensitiveArea: true (AND the other must be false)
+         * SiteLocatedNearABiodiversitySensitiveArea: false (when LocationIn is true)
+         OR (in vice versa: in=false, near=true)
+         * Both must have non-null values (TRUE/FALSE pair, NEVER NULL/NULL)
+       – If any field is NULL, blank, N/A, or Omitted → INCOMPLETE (draft only)
+       – Important: INCOMPLETE rows are NOT included in CTA projection (not Missing, not Answered)
 
   4. b5_sites_all_na CTE
      – Boolean: checks if table-level N/A is set (non-repeatable level)
      – All three datapoints marked N/A at (report_id, question_id, repeatable_instance_id=NULL)
 
   5. b5_table_empty_projection CTE
-     – If table empty AND not all-N/A, add synthetic missing row
-     – Returns one fake datapoint row to represent "missing site disclosure"
+     – Synthetic missing row logic (CRITICAL):
+       * If NO COMPLETE rows exist AND table not all-N/A → add 1 synthetic Missing row
+       * If ONLY partial/draft rows exist (no complete rows) AND not all-N/A → STILL add 1 synthetic Missing row
+       * Partial rows are ignored; they do NOT count as completion
+       * Synthetic row represents: "need at least one complete disclosure"
 
   6. Update in_scope_questions WHERE clause
      – Exclude B5 repeatable datapoints from generic flow:
@@ -305,11 +314,16 @@ Key SQL Patterns:
 
 3. Definition of "COMPLETE B5 row":
    – Area: non-null, not N/A, not Omitted
-   – Relation: exactly ONE of (LocationIn, LocationNear) is true
+   – Relation: exactly ONE boolean is TRUE (the other is FALSE, NOT NULL)
    – Both conditions required
+   – If either field is NULL, draft, or incomplete → NOT counted as Complete or Missing
 
-4. Synthetic missing row:
-   – If no active B5 instances exist AND table not all-N/A, return 1 fake row
+4. Synthetic missing row logic:
+   – Triggered when:
+     * NO COMPLETE rows exist (table may have partial/draft rows)
+     * AND table not all-N/A
+   – Returns 1 synthetic Missing row
+   – Does NOT count each partial row as Missing (only the synthetic row appears)
 
 ═══════════════════════════════════════════════════════════════════════════════
 D. REACT/TS CHANGES REQUIRED
