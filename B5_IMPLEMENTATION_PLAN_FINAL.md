@@ -18,13 +18,15 @@ A. MINIMAL PATCH PLAN
 PHASE 1: DATABASE SCHEMA & QUESTIONS
 ────────────────────────────────────
 
-FILE: database/seed_b5_questions.sql (NEW, ~150 lines)
+FILE: database/seed_b5_questions.sql (NEW, ~100 lines)
 
 Content:
-  1. Create 3 disclosure_question rows for B5 repeatable datapoints
-     - SiteLocatedInABiodiversitySensitiveArea (string)
-     - SiteLocatedNearABiodiversitySensitiveArea (string)
+  1. Create 2 disclosure_question rows for B5 repeatable completion datapoints
      - AreaOfSiteInBiodiversitySensitiveArea (number, unit: ha)
+     - SiteLocatedInABiodiversitySensitiveArea (boolean, labeled as "Located in area")
+     - SiteLocatedNearABiodiversitySensitiveArea (boolean, labeled as "Located near area")
+       * Note: These 3 questions/datapoints already exist in vsme_datapoint catalog
+       * Seed only creates disclosure_question rows linking them to B5 section
 
   2. Create 1 question_group for B5 table header
      - code: 'B5_BIODIVERSITY_TABLE'
@@ -33,9 +35,14 @@ Content:
 
   3. Create 3 question_group_items linking questions to group
      - Role: 'entry' for all (not technical)
-     - sort_order: 1, 2, 3
+     - sort_order: 1 (Area), 2 (Located in), 3 (Located near)
 
-  4. Keep 4 summary datapoints as standalone questions (NOT repeatable)
+  4. IdentifierOfSitesInBiodiversitySensitiveAreasTypedAxis
+     - Already exists in catalog (technical/axis metadata)
+     - Used to link B5 row to B1 site via value_jsonb.linked_site_id
+     - NOT rendered in UI, not completion-bearing
+
+  5. Keep 4 summary datapoints as standalone questions (NOT repeatable)
      - These remain in question catalog but are NOT part of B5 table rendering
      - They are future/technical scope
 
@@ -46,43 +53,50 @@ Location: database/seed_b5_questions.sql
 PHASE 2: RPC PERSISTENCE & HELPERS
 ──────────────────────────────────
 
-FILE: database/add_b5_repeatable_persistence.sql (NEW, ~200 lines)
+FILE: database/add_b5_repeatable_persistence.sql (NEW, ~250 lines)
 
 Content:
 
   1. RPC: save_repeatable_b5_site_answer
      Signature:
        p_report_id: UUID
-       p_question_id: UUID
+       p_question_id: UUID (one of: AreaOfSiteInBiodiversitySensitiveArea ID, SiteLocatedIn ID, SiteLocatedNear ID)
        p_b5_repeatable_instance_id: UUID (B5's own identity)
-       p_linked_site_repeatable_instance_id: UUID (reference to B1 site)
-       p_value_text: TEXT (for Relation: "Located in" / "Located near")
+       p_linked_site_repeatable_instance_id: UUID (reference to B1 site, for metadata linkage)
        p_value_numeric: NUMERIC (for Area in ha)
+       p_value_boolean: BOOLEAN (for relation booleans)
+       p_relation_choice: TEXT ("in" or "near", used ONLY for dual-persist logic)
        p_set_omitted: BOOLEAN (optional, default FALSE)
        p_clear: BOOLEAN (optional, default FALSE)
 
-     Logic:
+     Logic (CRITICAL):
        - Validate p_b5_repeatable_instance_id exists in report_repeatable_instance (B5 row)
-       - Validate p_linked_site_repeatable_instance_id exists in report_repeatable_instance (B1 row, if provided)
-       - UPSERT into disclosure_answer using:
-         * (report_id, question_id, repeatable_instance_id = p_b5_repeatable_instance_id)
-       - Store linked_site_repeatable_instance_id in value_jsonb.linked_site_id (for display/reference)
-       - Handle omitted_sensitive metadata
+       - If p_relation_choice = 'in':
+         * UPSERT SiteLocatedInABiodiversitySensitiveArea = true
+         * UPSERT SiteLocatedNearABiodiversitySensitiveArea = false
+       - Else if p_relation_choice = 'near':
+         * UPSERT SiteLocatedInABiodiversitySensitiveArea = false
+         * UPSERT SiteLocatedNearABiodiversitySensitiveArea = true
+       - If p_question_id is Area:
+         * UPSERT AreaOfSiteInBiodiversitySensitiveArea with value_numeric
+         * Set unit='ha' in metadata (override catalog default if needed)
+       - Store linked_site_repeatable_instance_id in value_jsonb.linked_site_id (linkage metadata only, not persisted as answer)
+       - Handle omitted_sensitive metadata per datapoint
        - Preserve source metadata
 
   2. RPC: create_b5_site_instance
      Signature:
        p_report_id: UUID
        p_linked_site_repeatable_instance_id: UUID (reference to existing B1 Site)
-       p_relation: TEXT ("Located in" or "Located near")
 
      Logic:
        - Create new report_repeatable_instance row
          * section_code: 'B5'
          * group_code: 'B5_BIODIVERSITY_TABLE'
          * axis_identifier: generated UUID
-         * label: "{B1 Site label} — {Relation}" or similar
+         * label: "{B1 Site label}" (or similar, relation not in label yet)
          * sort_order: next in sequence
+       - Store p_linked_site_repeatable_instance_id in metadata (for UI display)
        - Return created instance ID
 
   3. RPC: delete_b5_site_instance
@@ -109,8 +123,8 @@ Changes: Add B5 projection CTEs at the same level as B4 projections
 
 New CTEs (insert after B4 sections):
 
-  1. b5_site_questions CTE
-     – Identifies B5 repeatable datapoint IDs
+  1. b5_completion_questions CTE
+     – Identifies 3 B5 repeatable datapoint IDs (completion-bearing only)
      – Filters: vsme_datapoint_id IN ('SiteLocatedInABiodiversitySensitiveArea', 
                                       'SiteLocatedNearABiodiversitySensitiveArea',
                                       'AreaOfSiteInBiodiversitySensitiveArea')
@@ -119,12 +133,13 @@ New CTEs (insert after B4 sections):
      – Selects report_repeatable_instance rows where section_code = 'B5' and group_code = 'B5_BIODIVERSITY_TABLE'
 
   3. b5_active_sites CTE
-     – For each B5 instance, check if all 3 repeatable datapoints are answered (non-empty, not N/A, not Omitted)
+     – For each B5 instance, check if all 3 completion datapoints are answered (non-empty, not N/A, not Omitted)
      – A COMPLETE row requires:
-         * SiteLocatedInABiodiversitySensitiveArea: non-empty string
-         * AreaOfSiteInBiodiversitySensitiveArea: non-null numeric
-         * SiteLocatedNearABiodiversitySensitiveArea: non-empty string (one of the two relation choices filled)
-         OR (if neither relation filled, row is incomplete/draft)
+         * AreaOfSiteInBiodiversitySensitiveArea: non-null numeric (any positive value)
+         * SiteLocatedInABiodiversitySensitiveArea: true OR false (must have a value, not null)
+         * SiteLocatedNearABiodiversitySensitiveArea: true OR false (must have a value, not null)
+         * AND at least one of the two booleans is true (mutual exclusivity: exactly 1 true)
+       OR (if any blank, row is incomplete/draft)
 
   4. b5_sites_all_na CTE
      – Boolean: checks if table-level N/A is set (non-repeatable level)
@@ -136,7 +151,7 @@ New CTEs (insert after B4 sections):
 
   6. Update in_scope_questions WHERE clause
      – Exclude B5 repeatable datapoints from generic flow:
-       WHERE NOT (datapoint_id IN b5_site_questions AND has_repeatable_instance)
+       WHERE NOT (datapoint_id IN b5_completion_questions AND has_repeatable_instance)
        OR already have custom projection clause
 
   7. Update answer_states UNION
@@ -162,10 +177,10 @@ Changes:
      
      type B5SiteRow = {
        id: string;                            // B5 repeatable_instance_id
-       linkedSiteInstanceId: string | null;   // reference to B1 Site
+       linkedSiteInstanceId: string | null;   // reference to B1 Site (metadata, not completion-bearing)
        linkedSiteLabel: string | null;        // display: "{street} — {city}"
-       relationChoice: string;                // "Located in" or "Located near"
-       area: string;                          // numeric in ha
+       relationChoice: "in" | "near" | null; // UI selector; persists to two boolean datapoints
+       area: string | null;                   // numeric in ha (with unit='ha' metadata)
        isOmitted?: boolean;
      };
 
@@ -196,14 +211,20 @@ Changes:
        // Remove from state
      }
 
-     const saveB5Answer = async (instanceId: string, questionId: string, value: string | number | undefined) => {
-       // Call save_repeatable_b5_site_answer RPC
+     const saveB5Answer = async (instanceId: string, questionId: string, value: string | number | "in" | "near" | undefined) => {
+       // Handle triple persistence for relation choice:
+       // If value = "in" or "near":
+       //   Call save_repeatable_b5_site_answer with p_relation_choice = value
+       //   RPC internally UPSERT both boolean datapoints
+       // If value is numeric (Area):
+       //   Call save_repeatable_b5_site_answer with p_value_numeric = value, unit='ha'
        // Update local state
        // Refresh CTA
      }
 
      const toggleB5Omitted = async (instanceId: string, questionId: string, nextOmitted: boolean) => {
        // Call save_repeatable_b5_site_answer with p_set_omitted
+       // Applies to all three datapoints for this row (Area + both booleans)
        // Update state
        // Refresh CTA
      }
@@ -214,10 +235,10 @@ Changes:
      – Render table header: "Sites in biodiversity-sensitive areas"
      – Render "Add site" button
      – For each B5 row:
-       * Site selector (dropdown, shows "B1 site address — city")
-       * Area input (numeric, ha)
-       * Relation selector (dropdown: "Located in" / "Located near")
-       * Row menu (Omit button)
+       * Site selector (dropdown, shows "B1 site address — city", UX/metadata only, not completion-bearing)
+       * Area input (numeric, ha only, unit='ha' in persistence)
+       * Relation selector (ONE dropdown: "Located in" / "Located near", persists to TWO boolean datapoints)
+       * Row menu (Omit button; omits all three datapoints)
      – Render table-level N/A toggle (like B4)
 
 Location: app/[locale]/reports/[id]/sections/[sectionCode]/VsmeSectionClient.tsx
@@ -248,45 +269,44 @@ Key SQL Patterns:
    – (report_id, question_id, repeatable_instance_id) = (?, ?, p_b5_repeatable_instance_id)
    – Store linked B1 site ref in value_jsonb.linked_site_id
 
-2. B5 projection CTEs (simplified):
+2. B5 projection CTEs (simplified, dual-boolean logic):
 
    b5_active_sites AS (
      SELECT
-       da1.repeatable_instance_id as b5_instance_id,
-       COUNT(DISTINCT CASE 
-         WHEN da1.vsme_datapoint_id = 'SiteLocatedInABiodiversitySensitiveArea' 
-              AND da1.value_text IS NOT NULL 
-              AND da1.value_jsonb->>'na' IS NOT 'true'
-              AND da1.value_jsonb->>'omitted_sensitive' IS NOT 'true'
+       da_area.repeatable_instance_id as b5_instance_id,
+       CASE 
+         WHEN da_area.value_numeric IS NOT NULL
+              AND da_area.value_jsonb->>'na' IS NOT 'true'
+              AND da_area.value_jsonb->>'omitted_sensitive' IS NOT 'true'
+              AND (
+                (da_in.value_boolean = true AND da_near.value_boolean = false)
+                OR (da_in.value_boolean = false AND da_near.value_boolean = true)
+              )
          THEN 1 
-       END) as relation_answered,
-       COUNT(DISTINCT CASE 
-         WHEN da2.vsme_datapoint_id = 'AreaOfSiteInBiodiversitySensitiveArea'
-              AND da2.value_numeric IS NOT NULL
-              AND da2.value_jsonb->>'na' IS NOT 'true'
-              AND da2.value_jsonb->>'omitted_sensitive' IS NOT 'true'
-         THEN 1 
-       END) as area_answered,
-       COUNT(DISTINCT CASE 
-         WHEN da3.vsme_datapoint_id = 'SiteLocatedNearABiodiversitySensitiveArea'
-              AND da3.value_text IS NOT NULL
-              AND da3.value_jsonb->>'na' IS NOT 'true'
-              AND da3.value_jsonb->>'omitted_sensitive' IS NOT 'true'
-         THEN 1 
-       END) as relation_near_answered
+         ELSE 0 
+       END as is_complete
      FROM report_repeatable_instance rri
-     LEFT JOIN disclosure_answer da1 ON ... (join logic)
-     LEFT JOIN disclosure_answer da2 ON ...
-     LEFT JOIN disclosure_answer da3 ON ...
+     LEFT JOIN disclosure_answer da_area ON 
+       rri.report_id = da_area.report_id
+       AND da_area.repeatable_instance_id = rri.id
+       AND da_area.vsme_datapoint_id = 'AreaOfSiteInBiodiversitySensitiveArea'
+     LEFT JOIN disclosure_answer da_in ON 
+       rri.report_id = da_in.report_id
+       AND da_in.repeatable_instance_id = rri.id
+       AND da_in.vsme_datapoint_id = 'SiteLocatedInABiodiversitySensitiveArea'
+     LEFT JOIN disclosure_answer da_near ON 
+       rri.report_id = da_near.report_id
+       AND da_near.repeatable_instance_id = rri.id
+       AND da_near.vsme_datapoint_id = 'SiteLocatedNearABiodiversitySensitiveArea'
      WHERE rri.report_id = p_report_id
        AND rri.section_code = 'B5'
        AND rri.group_code = 'B5_BIODIVERSITY_TABLE'
-     GROUP BY da1.repeatable_instance_id
    )
 
 3. Definition of "COMPLETE B5 row":
-   – relation_answered > 0 AND area_answered > 0
-   – OR (both are 0 but row is marked omitted)
+   – Area: non-null, not N/A, not Omitted
+   – Relation: exactly ONE of (LocationIn, LocationNear) is true
+   – Both conditions required
 
 4. Synthetic missing row:
    – If no active B5 instances exist AND table not all-N/A, return 1 fake row
@@ -307,28 +327,37 @@ Key Patterns (mirror B4 exactly):
    – Query: report_repeatable_instance where section_code='B1' and group_code=sitesGroupCode
    – Display: "{address} — {city}"
    – Store: linked_site_repeatable_instance_id
+   – METADATA/LINKAGE ONLY: Not completion-bearing, not counted in CTA
+   – onChange: if new site selected, update row label, preserve existing answers
 
 3. Area input:
    – type="number"
    – No unit conversion (ha only)
+   – Persist with unit='ha' metadata (override catalog default m2 if found)
    – onBlur: call saveB5Answer
 
-4. Relation selector:
-   – <select> with 2 options:
-     * "Located in biodiversity sensitive area"
-     * "Located near biodiversity sensitive area"
-   – onBlur: call saveB5Answer
+4. Relation selector (CRITICAL dual-persistence):
+   – <select> with 2 options + empty state:
+     * (empty) — neither boolean set (draft state)
+     * "Located in biodiversity sensitive area" → persists SiteLocatedInABiodiversitySensitiveArea=true, SiteLocatedNearABiodiversitySensitiveArea=false
+     * "Located near biodiversity sensitive area" → persists SiteLocatedInABiodiversitySensitiveArea=false, SiteLocatedNearABiodiversitySensitiveArea=true
+   – onChange: call saveB5Answer with p_relation_choice and RPC handles dual-persist
+   – NEVER call two separate saves (RPC must atomic dual-persist)
 
 5. Row menu (3-dot):
    – Omit button (same as B4)
-   – Calls toggleB5Omitted
+   – Calls toggleB5Omitted, which omits ALL three datapoints (Area + both booleans)
+   – Appears amber "Omitted due to sensitive/confidential information"
 
 6. Table-level N/A toggle:
    – Same as B4 N/A logic
-   – Applies to all three repeatable datapoints at non-repeatable level
+   – Applies to all three repeatable datapoints at non-repeatable level (report_id, question_id, repeatable_instance_id=NULL)
+   – User can set N/A only if table has no rows OR all rows are drafts
 
 7. Add/Remove row buttons:
    – Same pattern as B1 Sites
+   – Add opens Site selector dropdown, creates B5 row
+   – Remove deletes row + all its answers
 
 ═══════════════════════════════════════════════════════════════════════════════
 E. EDGE CASES & SIDE EFFECTS
@@ -339,15 +368,16 @@ E. EDGE CASES & SIDE EFFECTS
    – Mitigation: Add CASCADE DELETE on report_repeatable_instance.id
    – B5 rows auto-deleted when B1 site deleted
 
-2. Partial Row (Site selected, but Area/Relation empty)
+2. Partial Row (Area or Relation incomplete, Site selected or empty)
    – Treated as draft, not Missing
    – Does NOT suppress synthetic missing row
-   – Saved as-is in DB
+   – Site selector is metadata, not completion-bearing
+   – Saved as-is in DB (partial persistence allowed)
 
 3. Duplicate Sites (Same B1 site referenced in multiple B5 rows)
-   – Allowed by design
-   – Each row can have different relation choice
-   – No uniqueness constraint
+   – Allowed by design (site selector is metadata only, no uniqueness)
+   – Each row can have different relation choice (in vs near)
+   – Multiple rows per site support different disclosure scenarios
 
 4. Site Selector Performance
    – If report has 100+ B1 Sites, dropdown is slow
@@ -381,7 +411,7 @@ DATABASE VERIFICATION
        'AreaOfSiteInBiodiversitySensitiveArea'
      )
    ORDER BY vsme_datapoint_id;
-   Expected: 3 rows
+   Expected: 3 rows (3 completion-bearing datapoints)
 
 2. Check question group:
    SELECT qg.id, qg.code, COUNT(qgi.id) as item_count
