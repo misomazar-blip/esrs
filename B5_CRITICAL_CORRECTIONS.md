@@ -182,23 +182,28 @@ REASON FOR ROW-CENTRIC DESIGN:
   - Omit applies to all 3 datapoints atomically
   - This is a composite row state operation, not a single-question save
 
-SIGNATURE (CORRECTED):
+SIGNATURE (CORRECTED & REFINED):
 upsert_b5_repeatable_row(
   p_report_id uuid,
   p_b5_repeatable_instance_id uuid,
   p_linked_site_repeatable_instance_id uuid,
   p_area_numeric numeric,
-  p_relation_choice text, -- 'in', 'near', or 'clear'/null
+  p_relation_choice text, -- 'in', 'near', 'clear', or NULL (validated only)
   p_set_omitted boolean default false,
-  p_clear boolean default false
+  p_clear_row boolean default false
 )
 
 PERSISTENCE LOGIC:
 
+  Validation (CRITICAL):
+    - p_relation_choice must be one of: 'in', 'near', 'clear', NULL
+    - Any other value raises exception (prevents UI drift, typos, invalid states)
+    - Never allows or accepts FALSE/FALSE state (invalid combination)
+  
   Area (AreaOfSiteInBiodiversitySensitiveArea):
-    - UPSERT value_numeric = p_area_numeric
+    - UPSERT value_numeric = p_area_numeric (if provided)
     - UPSERT value_jsonb.unit = 'ha' (hardcoded)
-    - If p_clear=true: set value_numeric=NULL
+    - If p_clear_row=true: set value_numeric=NULL
     - If p_set_omitted=true: mark omitted without clearing value
   
   Relation (SiteLocatedInABiodiversitySensitiveArea + SiteLocatedNearABiodiversitySensitiveArea):
@@ -208,12 +213,13 @@ PERSISTENCE LOGIC:
       * UPSERT In = false, Near = true (atomic)
     - Else if p_relation_choice = 'clear' or NULL:
       * UPSERT In = NULL, Near = NULL (atomic, NEVER false/false)
-    - If p_clear=true: set both to NULL
+    - If p_clear_row=true: set both to NULL
     - If p_set_omitted=true: mark omitted without clearing values
   
   Site Metadata (linked_site_id in value_jsonb):
-    - Store p_linked_site_repeatable_instance_id
+    - Store p_linked_site_repeatable_instance_id in linkage
     - Site selector remains metadata/linkage only (not completion-bearing)
+    - If p_clear_row=true: clear linked site metadata
     - Duplicate sites allowed (same B1 site in multiple B5 rows)
   
   Omit Flag (all 3 datapoints):
@@ -221,9 +227,18 @@ PERSISTENCE LOGIC:
       * Mark all 3 datapoints omitted atomically
       * Preserve typed values where applicable
       * Row counts as Omitted in CTA projection
-    - If p_clear=true:
+    - If p_clear_row=true:
       * Clear omitted metadata
-      * Clear typed values
+      * Clear all typed values (area + relation)
+      * Clear site metadata linkage
+      * Preserve the B5 repeatable instance row itself (NOT deleted)
+  
+  Clear Row vs Delete (IMPORTANT DISTINCTION):
+    - p_clear_row=true: Clears row state (area, relation, omitted, linkage) but row instance remains
+    - delete_b5_site_instance: Deletes the row instance entirely (separate RPC)
+    - This separation ensures explicit API semantics and prevents accidental deletes
+    - Result of p_clear_row: row instance exists but all fields are NULL/empty
+    - Result of delete: row instance and all answers are gone
   
   Note: p_question_id removed (this is row-level, not question-level operation)
 
@@ -241,7 +256,11 @@ PERSISTENCE LOGIC:
 ✓ B5 component loads them explicitly for composite dropdown
 ✓ RPC is row-centric (upsert_b5_repeatable_row), not question-centric
 ✓ No p_question_id in RPC signature (row-level operation)
+✓ p_relation_choice validated: only 'in', 'near', 'clear', NULL allowed
+✓ p_relation_choice rejects any other value (prevents UI drift, typos)
 ✓ One RPC call handles Area + Relation + Site metadata + Omit state
+✓ p_clear_row semantics: clears row state, preserves instance row
+✓ p_clear_row is NOT the same as delete_b5_site_instance (separate RPCs)
 ✓ Site selector is metadata only, not completion-bearing
 ✓ Area persisted with unit='ha' (not m2 or other)
 ✓ Area input hardcoded to ha (no UI option to change)

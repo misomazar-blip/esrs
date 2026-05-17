@@ -70,18 +70,23 @@ Content:
        p_b5_repeatable_instance_id: UUID (B5's own identity)
        p_linked_site_repeatable_instance_id: UUID (reference to B1 site, for metadata linkage)
        p_area_numeric: NUMERIC (for Area in ha, or NULL to leave unchanged)
-       p_relation_choice: TEXT ("in", "near", "clear", or NULL for empty/unset)
+       p_relation_choice: TEXT ("in", "near", "clear", or NULL - VALIDATED only)
        p_set_omitted: BOOLEAN (optional, default FALSE - marks all 3 datapoints omitted)
-       p_clear: BOOLEAN (optional, default FALSE - clears all 3 datapoints + omitted metadata)
+       p_clear_row: BOOLEAN (optional, default FALSE - clears all row state, preserves instance)
 
-     Logic (CRITICAL):
+     Validation (CRITICAL):
+       - p_relation_choice must be one of: 'in', 'near', 'clear', NULL
+       - Any other value raises exception (prevents UI drift, typos, invalid boolean combinations)
+       - Never persist or accept FALSE/FALSE state
+     
+     Logic:
        - Validate p_b5_repeatable_instance_id exists in report_repeatable_instance (B5 row)
        
        - Area Persistence (AreaOfSiteInBiodiversitySensitiveArea):
          * If p_area_numeric is provided:
            - UPSERT value_numeric = p_area_numeric
            - UPSERT value_jsonb.unit = 'ha' (hardcoded, override catalog if needed)
-         * If p_clear=true: set value_numeric = NULL
+         * If p_clear_row=true: set value_numeric = NULL
          * If p_set_omitted=true: mark omitted without clearing value
        
        - Relation Persistence (SiteLocatedInABiodiversitySensitiveArea + SiteLocatedNearABiodiversitySensitiveArea):
@@ -94,12 +99,13 @@ Content:
          * Else if p_relation_choice = 'clear' or NULL (empty/unset):
            - UPSERT SiteLocatedInABiodiversitySensitiveArea = NULL
            - UPSERT SiteLocatedNearABiodiversitySensitiveArea = NULL (atomic, NEVER false/false)
-         * If p_clear=true: set both to NULL
+         * If p_clear_row=true: set both to NULL
          * If p_set_omitted=true: mark omitted without clearing values
        
        - Site Metadata (linked_site_id in value_jsonb):
          * Store p_linked_site_repeatable_instance_id in value_jsonb.linked_site_id
          * Metadata linkage only (not completion-bearing)
+         * If p_clear_row=true: clear linked site metadata
          * Duplicate sites allowed (same B1 site in multiple B5 rows)
        
        - Omit Flag (all 3 datapoints):
@@ -107,9 +113,16 @@ Content:
            - Mark all 3 datapoints omitted atomically
            - Preserve typed values where applicable
            - Row counts as Omitted in CTA projection
-         * If p_clear=true:
+         * If p_clear_row=true:
            - Clear omitted metadata
-           - Clear all typed values
+           - Clear all typed values (area + relation)
+           - Clear site metadata linkage
+           - Preserve the B5 repeatable instance row itself (NOT deleted)
+       
+       - Clear Row vs Delete (IMPORTANT):
+         * p_clear_row=true clears row state (all fields NULL/empty) but row instance remains
+         * delete_b5_site_instance(RPC) deletes entire row instance (separate operation)
+         * This separation ensures explicit API semantics and prevents accidental deletes
        
        - Handle source metadata & versioning as needed per disclosure_answer schema
 
