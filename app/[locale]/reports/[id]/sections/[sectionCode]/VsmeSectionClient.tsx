@@ -1608,9 +1608,16 @@ export default function VsmeSectionClient() {
       return null;
     }
 
+    // Suppress standalone rendering of B5 composite datapoints
+    const B5_COMPOSITE_DP_IDS = new Set([
+      'SITELOCATEDINABIODIVERSITYSENSITIVEAREA',
+      'SITELOCATEDNEARABIODIVERSITYSENSITIVEAREA',
+    ]);
     const visibleNonTechnical = sectionQuestions.filter((q: any) => {
       const questionId = String((q as any)?.question_id ?? '').trim();
       if (!questionId) return false;
+      const dpId = String(q?.vsme_datapoint_id ?? '').toUpperCase();
+      if (normalizedSectionCode === 'B5' && B5_COMPOSITE_DP_IDS.has(dpId)) return false;
       const isTechnicalQuestion = b1QuestionGroupItems.some((item: any) => {
         const itemQuestionId = String(item?.question_id ?? '').trim();
         const role = String(item?.role ?? '').trim().toLowerCase();

@@ -548,6 +548,92 @@ BEGIN
       ('EnergyConsumptionFromFuels'::TEXT)
     ) AS t(datapoint_id)
   ),
+  -- =============================
+  -- B5 CTA PROJECTION CTEs
+  -- =============================
+  b5_completion_questions AS (
+    SELECT q.id AS question_id, q.vsme_datapoint_id
+    FROM disclosure_question q
+    WHERE q.section_code = 'B5'
+      AND q.vsme_datapoint_id IN (
+        'SiteLocatedInABiodiversitySensitiveArea',
+        'SiteLocatedNearABiodiversitySensitiveArea',
+        'AreaOfSiteInBiodiversitySensitiveArea'
+      )
+  ),
+  b5_active_instances AS (
+    SELECT rri.id AS b5_instance_id
+    FROM report_repeatable_instance rri
+    WHERE rri.report_id = p_report_id
+      AND rri.section_code = 'B5'
+      AND rri.group_code = 'B5_BIODIVERSITY_TABLE'
+  ),
+  b5_row_answers AS (
+    SELECT
+      da.repeatable_instance_id AS b5_instance_id,
+      q.vsme_datapoint_id,
+      da.value_numeric,
+      da.value_boolean,
+      da.value_jsonb
+    FROM disclosure_answer da
+    JOIN disclosure_question q ON q.id = da.question_id
+    WHERE da.report_id = p_report_id
+      AND da.repeatable_instance_id IS NOT NULL
+      AND q.section_code = 'B5'
+      AND q.vsme_datapoint_id IN (
+        'SiteLocatedInABiodiversitySensitiveArea',
+        'SiteLocatedNearABiodiversitySensitiveArea',
+        'AreaOfSiteInBiodiversitySensitiveArea'
+      )
+  ),
+  b5_active_sites AS (
+    -- Each row: b5_instance_id, answer_state ('answered' or 'omitted')
+    SELECT
+      ai.b5_instance_id,
+      CASE
+        WHEN bool_or((ra.value_jsonb->>'omitted_sensitive')::boolean IS TRUE) THEN 'omitted'
+        WHEN min(
+          CASE
+            WHEN ra.vsme_datapoint_id = 'AreaOfSiteInBiodiversitySensitiveArea'
+              THEN (ra.value_numeric IS NOT NULL AND coalesce((ra.value_jsonb->>'na')::boolean, false) = false AND coalesce((ra.value_jsonb->>'omitted_sensitive')::boolean, false) = false)
+            WHEN ra.vsme_datapoint_id = 'SiteLocatedInABiodiversitySensitiveArea'
+              THEN (ra.value_boolean IS NOT NULL AND coalesce((ra.value_jsonb->>'na')::boolean, false) = false AND coalesce((ra.value_jsonb->>'omitted_sensitive')::boolean, false) = false)
+            WHEN ra.vsme_datapoint_id = 'SiteLocatedNearABiodiversitySensitiveArea'
+              THEN (ra.value_boolean IS NOT NULL AND coalesce((ra.value_jsonb->>'na')::boolean, false) = false AND coalesce((ra.value_jsonb->>'omitted_sensitive')::boolean, false) = false)
+            ELSE false
+          END
+        )
+        AND (
+          max(CASE WHEN ra.vsme_datapoint_id = 'SiteLocatedInABiodiversitySensitiveArea' THEN ra.value_boolean::int ELSE NULL END) +
+          max(CASE WHEN ra.vsme_datapoint_id = 'SiteLocatedNearABiodiversitySensitiveArea' THEN ra.value_boolean::int ELSE NULL END)
+        ) = 1
+        THEN 'answered'
+        ELSE NULL
+      END AS answer_state
+    FROM b5_active_instances ai
+    LEFT JOIN b5_row_answers ra ON ra.b5_instance_id = ai.b5_instance_id
+    GROUP BY ai.b5_instance_id
+    HAVING bool_or((ra.value_jsonb->>'na')::boolean IS DISTINCT FROM TRUE)
+  ),
+  b5_sites_all_na AS (
+    SELECT count(*) = 3 AS all_na
+    FROM b5_completion_questions q
+    LEFT JOIN disclosure_answer da
+      ON da.question_id = q.question_id
+      AND da.report_id = p_report_id
+      AND da.repeatable_instance_id IS NULL
+    WHERE coalesce((da.value_jsonb->>'na')::boolean, false) = true
+  ),
+  b5_table_empty_projection AS (
+    SELECT 'B5'::TEXT AS section_code, 'missing'::TEXT AS answer_state
+    WHERE NOT (SELECT all_na FROM b5_sites_all_na)
+      AND NOT EXISTS (
+        SELECT 1 FROM b5_active_sites WHERE answer_state IN ('answered', 'omitted')
+      )
+  ),
+  -- =============================
+  -- END B5 CTA PROJECTION CTEs
+  -- =============================
   in_scope_questions AS (
     SELECT
       q.id AS question_id,
@@ -588,6 +674,14 @@ BEGIN
       )
       AND q.vsme_datapoint_id NOT IN (
         SELECT datapoint_id FROM energy_breakdown_completion_exclusions
+      )
+      AND NOT (
+        q.section_code = 'B5'
+        AND q.vsme_datapoint_id IN (
+          'SiteLocatedInABiodiversitySensitiveArea',
+          'SiteLocatedNearABiodiversitySensitiveArea',
+          'AreaOfSiteInBiodiversitySensitiveArea'
+        )
       )
       AND NOT EXISTS (
         SELECT 1
@@ -650,6 +744,23 @@ BEGIN
     FROM in_scope_questions q
     LEFT JOIN answer_rollup ar
       ON ar.question_id = q.question_id
+
+    UNION ALL
+    -- B5 projected rows: one per complete/omitted B5 row
+    SELECT
+      NULL::UUID AS question_id,
+      'B5'::TEXT AS section_code,
+      bas.answer_state
+    FROM b5_active_sites bas
+    WHERE bas.answer_state IS NOT NULL
+
+    UNION ALL
+    -- B5 synthetic missing row if needed
+    SELECT
+      NULL::UUID AS question_id,
+      b5_table_empty_projection.section_code,
+      b5_table_empty_projection.answer_state
+    FROM b5_table_empty_projection
   ),
   section_totals AS (
     SELECT
