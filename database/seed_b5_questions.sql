@@ -76,14 +76,16 @@ BEGIN
     vsme_level,
     framework,
     order_index,
-    has_repeatable_rows
+    has_repeatable_rows,
+    config_jsonb
   ) VALUES
-  -- Located in area (completion-bearing, boolean)
+  -- Located in area (COMPOSITE PART - not rendered standalone)
+  -- Rendered as part of B5 Relation dropdown only
   (
     gen_random_uuid(),
     'B5-LOCATED-IN',
     'Site located in biodiversity-sensitive area',
-    'Select if this site is located in a biodiversity-sensitive area. Mutually exclusive with "located near".',
+    'Implementation detail of B5 Relation dropdown. Not rendered as standalone question.',
     'true',
     'boolean',
     'boolean',
@@ -92,7 +94,8 @@ BEGIN
     'core',
     'VSME',
     2,
-    true
+    true,
+    '{"composite_datapoint": true, "part_of": "B5_RELATION_DROPDOWN"}'
   )
   RETURNING id INTO v_in_q_id;
 
@@ -109,14 +112,16 @@ BEGIN
     vsme_level,
     framework,
     order_index,
-    has_repeatable_rows
+    has_repeatable_rows,
+    config_jsonb
   ) VALUES
-  -- Located near area (completion-bearing, boolean)
+  -- Located near area (COMPOSITE PART - not rendered standalone)
+  -- Rendered as part of B5 Relation dropdown only
   (
     gen_random_uuid(),
     'B5-LOCATED-NEAR',
     'Site located near biodiversity-sensitive area',
-    'Select if this site is located near (but not in) a biodiversity-sensitive area. Mutually exclusive with "located in".',
+    'Implementation detail of B5 Relation dropdown. Not rendered as standalone question.',
     'false',
     'boolean',
     'boolean',
@@ -125,7 +130,8 @@ BEGIN
     'core',
     'VSME',
     3,
-    true
+    true,
+    '{"composite_datapoint": true, "part_of": "B5_RELATION_DROPDOWN"}'
   )
   RETURNING id INTO v_near_q_id;
 
