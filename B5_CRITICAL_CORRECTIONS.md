@@ -209,9 +209,10 @@ LOGIC (CORRECTED):
 ✓ Relation stored as TWO boolean datapoints (not one text/string)
 ✓ UI dropdown state (in/near/empty) atomically dual-persists to both booleans
 ✓ Empty relation → both NULL (NOT FALSE/FALSE)
-✓ Both boolean datapoints marked as composite_datapoint=true in config_jsonb
-✓ Generic rendering excludes composite datapoints (not rendered as standalone questions)
-✓ B5 table rendering loads composite datapoints explicitly for dropdown
+✓ Both boolean datapoints marked as composite_datapoint=true in config_jsonb (UI hint)
+✓ RPC returns all datapoints (no filtering at RPC layer)
+✓ B5 UI component suppresses standalone rendering for these datapoint_ids
+✓ B5 component loads them explicitly for composite dropdown
 ✓ Site selector is metadata only, not completion-bearing
 ✓ Area persisted with unit='ha' (not m2 or other)
 ✓ Area input hardcoded to ha (no UI option to change)
@@ -222,37 +223,41 @@ LOGIC (CORRECTED):
 ✓ Table-level N/A applies to all three datapoints
 
 ═══════════════════════════════════════════════════════════════════════════════
-10. RENDERING EXCLUSION – COMPOSITE DATAPOINT BEHAVIOR
+10. RENDERING SUPPRESSION – COMPOSITE DATAPOINT BEHAVIOR (UI LAYER ONLY)
 ═══════════════════════════════════════════════════════════════════════════════
 
-RULE: Do NOT render SiteLocatedInABiodiversitySensitiveArea and SiteLocatedNearABiodiversitySensitiveArea as standalone questions
+RULE: Suppress standalone rendering of SiteLocatedInABiodiversitySensitiveArea and SiteLocatedNearABiodiversitySensitiveArea IN B5 UI COMPONENT ONLY
 
-WHY: These two boolean datapoints are IMPLEMENTATION DETAILS of a single composite UI dropdown. They exist in the database but should never appear as separate form fields.
+ARCHITECTURE:
+  - RPC (get_vsme_questions_for_report_v2) returns ALL datapoints including these two booleans
+  - RPC layer does NOT filter or hide composite datapoints (keeps authoritative dataset intact)
+  - B5 UI component suppresses their standalone rendering (knows they're composite)
+  - B5 component loads them explicitly by datapoint_id for composite dropdown widget
 
-EXPECTED UI:
-  - ONE Relation dropdown in B5 table row
-  - Shows 3 states: (empty), "Located in", "Located near"
-  
-INCORRECT UI (DO NOT IMPLEMENT):
-  - Two separate boolean toggle questions
-  - Both rendered as individual form elements
+WHY THIS APPROACH:
+  - Keeps RPC authoritative and close to true dataset (like technical datapoints)
+  - Follows same pattern as B4 composite projection behavior
+  - Rendering logic lives in UI layer, not hidden in RPC filtering semantics
+  - Consistent with platform architecture: RPC returns data, UI interprets it
+
+IMPLEMENTATION:
+  1. RPC layer: NO CHANGES - returns all datapoints normally
+  2. UI layer (B5 component):
+     - When rendering generic section questions, check datapoint_id
+     - SKIP standalone rendering for:
+       * 'SiteLocatedInABiodiversitySensitiveArea'
+       * 'SiteLocatedNearABiodiversitySensitiveArea'
+     - These are rendered ONLY as part of composite Relation dropdown
 
 DATABASE MARKING:
-  - disclosure_question rows for these two datapoints marked with:
+  - disclosure_question rows marked with:
     config_jsonb = {"composite_datapoint": true, "part_of": "B5_RELATION_DROPDOWN"}
+  - This is a UI HINT for the B5 component, not a data filter
 
-RENDERING LOGIC REQUIREMENT:
-  - Generic question rendering RPC/function must EXCLUDE datapoints with config_jsonb->>'composite_datapoint' = 'true'
-  - B5 section rendering loads these questions by datapoint_id explicitly (not from generic flow)
-  - B5 rendering handles both booleans as a single composite dropdown widget
-
-VERIFICATION:
-  - When loading questions for B5 section: include composite datapoints (need them for persistence)
-  - When loading questions for generic rendering: EXCLUDE composite datapoints
-  - Get_vsme_questions_for_report_v2 or similar RPC should filter:
-    WHERE (config_jsonb->>'composite_datapoint' IS NULL 
-           OR config_jsonb->>'composite_datapoint' = 'false')
-           OR section_code = 'B5' [if loading specifically for B5 table]
+EXPECTED BEHAVIOR:
+  - Generic section question loop: renders all questions except datapoint_ids matching above list
+  - B5 component: loads these datapoints explicitly for composite dropdown
+  - Result: ONE Relation dropdown, not two standalone booleans
 
 ═══════════════════════════════════════════════════════════════════════════════
 11. EXAMPLE SCENARIOS

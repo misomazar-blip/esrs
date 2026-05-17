@@ -171,13 +171,14 @@ New CTEs (insert after B4 sections):
 Location: In function get_vsme_ctas_for_report_v2 inside database/add_b4_repeatable_pollutant_persistence.sql
 Estimated: ~80 lines of new SQL
 
-RENDERING EXCLUSION REQUIREMENT:
-  - Composite datapoints (SiteLocatedInABiodiversitySensitiveArea, SiteLocatedNearABiodiversitySensitiveArea)
-    are marked with config_jsonb->>'composite_datapoint' = 'true'
-  - Generic question rendering MUST exclude these from normal flow
-  - B5 table rendering loads them explicitly by datapoint_id for composite dropdown
-  - Update get_vsme_questions_for_report_v2 WHERE clause:
-    WHERE ... AND (config_jsonb->>'composite_datapoint' IS NULL OR config_jsonb->>'composite_datapoint' = 'false')
+RENDERING SUPPRESSION REQUIREMENT (UI LAYER ONLY):
+  - Composite datapoints marked with config_jsonb->>'composite_datapoint' = 'true' (UI hint only)
+  - RPC layer (get_vsme_questions_for_report_v2): NO FILTERING - returns all datapoints
+  - B5 UI component: suppress standalone rendering for these datapoint_ids:
+    * 'SiteLocatedInABiodiversitySensitiveArea'
+    * 'SiteLocatedNearABiodiversitySensitiveArea'
+  - B5 component loads them explicitly by datapoint_id for composite dropdown
+  - Keep RPC authoritative, move rendering logic to UI layer only
 
 ───────────────────────────────────────────────────────────────────────────────
 
