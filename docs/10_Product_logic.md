@@ -1821,4 +1821,162 @@ empty rows should not be exported
 Future product logic may introduce stricter validation,
 but MVP should remain soft and non-blocking.
 
+25.4 B4 Pollutant Table Product Pattern
+
+B4 pollutant disclosure uses a repeatable table-style UX pattern with projection-based completion semantics.
+
+The pollutant table is backed by these datapoints:
+
+- TypeOfPollutant
+- AmountOfEmissionToAir
+- AmountOfEmissionToWater
+- AmountOfEmissionToSoil
+
+Additional public metadata datapoints remain independent:
+
+- PubliclyAvailableDisclosure
+- URLOrLinkToThePubliclyAvailableDisclosure
+
+Important product rule:
+
+The pollutant table behaves as one logical disclosure flow for UX purposes,
+but persistence authority remains datapoint-based.
+
+Completion semantics are projection-based and are intentionally different from raw datapoint counting.
+
+25.4.1 ACTIVE Medium Semantics
+
+Air / Water / Soil become completion-active only when at least one COMPLETE repeatable pollutant row exists for the corresponding medium.
+
+A COMPLETE row requires:
+
+- TypeOfPollutant answered
+- corresponding medium datapoint answered
+- same repeatable_instance_id
+
+Examples:
+
+Air row:
+
+- TypeOfPollutant
+- AmountOfEmissionToAir
+
+Water row:
+
+- TypeOfPollutant
+- AmountOfEmissionToWater
+
+Soil row:
+
+- TypeOfPollutant
+- AmountOfEmissionToSoil
+
+Partial rows must not activate completion scope.
+
+25.4.2 Partial Draft Rows
+
+Incomplete rows are treated as transient draft editing state.
+
+Examples:
+
+- pollutant selected but amount missing
+- amount entered but medium missing
+- partially edited row not yet persisted
+
+Such rows:
+
+- do not count as Missing
+- do not count as Answered
+- do not activate Air/Water/Soil completion scope
+- may disappear after refresh if not persisted
+
+Important clarification:
+
+Completion semantics apply only to persisted completion-bearing disclosure state.
+
+25.4.3 Empty Table Projection
+
+If:
+
+- no COMPLETE pollutant rows exist
+AND
+- all three media are not explicit N/A
+
+then the pollutant table contributes one synthetic Missing projection.
+
+Result:
+
+- Total +1
+- Missing +1
+
+Purpose:
+
+represent “pollutant disclosure not started yet” without forcing all three media datapoints into Missing state.
+
+This synthetic projection exists only in completion semantics.
+
+No synthetic disclosure_answer row is stored.
+
+25.4.4 Table-Level N/A
+
+If all three media datapoints are explicitly marked N/A:
+
+- AmountOfEmissionToAir
+- AmountOfEmissionToWater
+- AmountOfEmissionToSoil
+
+then completion semantics become:
+
+- Air = N/A
+- Water = N/A
+- Soil = N/A
+
+Result:
+
+- Total +3
+- N/A +3
+- Missing +0
+
+This differs intentionally from the synthetic empty-table projection because explicit N/A represents deliberate user intent.
+
+25.4.5 Medium Aggregation Semantics
+
+Multiple rows for the same medium do not multiply completion totals.
+
+Example:
+
+Three Air rows still count as:
+
+- Air Total +1
+- Air Answered +1
+
+Completion semantics track disclosure coverage per medium, not row count.
+
+25.4.6 Public Metadata Independence
+
+The following datapoints remain normal independent completion-bearing datapoints:
+
+- PubliclyAvailableDisclosure
+- URLOrLinkToThePubliclyAvailableDisclosure
+
+Conditional child activation rules continue to apply normally.
+
+Example:
+
+PubliclyAvailableDisclosure = Yes
+URL empty
+
+Result:
+
+- parent Answered
+- URL Missing
+
+25.4.7 Current UX Nuance
+
+B4 repeatable pollutant table may temporarily require refresh/revalidation before sticky-header and section counters visually reconcile with authoritative CTA RPC totals.
+
+Authoritative RPC state remains correct.
+
+This is currently treated as acceptable UI synchronization debt rather than completion-authority inconsistency.
+
 END OF DOCUMENT

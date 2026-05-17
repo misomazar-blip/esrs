@@ -476,6 +476,8 @@ Technical / structural datapoints do not carry completion semantics and must not
 
 MULTI-MEMBER DATAPOINT CONTRACT
 
+MULTI-MEMBER DATAPOINT CONTRACT
+
 Some logical questionnaire blocks represent multiple related datapoints.
 
 Typical structure:
@@ -515,6 +517,304 @@ Additional clarification:
 
 Composite-card support for Omitted or N/A must not turn technical helper rows into completion-bearing datapoints.
 Only eligible fact datapoints may carry completion semantics.
+
+Additional B3 Energy clarification:
+
+B3 Energy currently uses a composite card where breakdown rows are optional calculation inputs and TotalEnergyConsumption is the completion-driving aggregate datapoint.
+
+The following B3 Energy breakdown datapoints are intentionally excluded from CTA completion:
+
+EnergyConsumptionFromElectricity
+EnergyConsumptionFromSelfGeneratedElectricity
+EnergyConsumptionFromFuels
+
+They may still be present in render flows and persisted as helper calculation inputs.
+
+---
+
+### B4 Table CTA Projection Contract
+
+B4 pollutant disclosure uses an explicit CTA projection model.
+
+Purpose:
+
+avoid misleading completion counters caused by repeatable table UX while preserving datapoint-based persistence semantics.
+
+Important architectural rule:
+
+B4 persistence remains datapoint-based and answer-row authoritative.
+
+The CTA projection layer modifies only completion aggregation semantics inside:
+
+get_vsme_ctas_for_report_v2
+
+It does NOT redefine:
+
+- render scope
+- disclosure_answer storage model
+- repeatable persistence model
+- render RPC behavior
+- UI answer-state authority
+
+---
+
+### B4 Backing Datapoints
+
+The pollutant table is backed by:
+
+- TypeOfPollutant
+- AmountOfEmissionToAir
+- AmountOfEmissionToWater
+- AmountOfEmissionToSoil
+
+Additional public metadata datapoints remain separate:
+
+- PubliclyAvailableDisclosure
+- URLOrLinkToThePubliclyAvailableDisclosure
+
+---
+
+### TypeOfPollutant Completion Rule
+
+TypeOfPollutant is a structural/helper datapoint for repeatable pollutant rows.
+
+It must NOT:
+
+- count toward CTA totals
+- count toward answered_count
+- count toward missing_count
+- count toward completed
+
+It exists to support row completeness and deterministic persistence semantics.
+
+---
+
+### B4 ACTIVE Medium Projection Rule
+
+B4 media datapoints use projection-based ACTIVE semantics.
+
+The following datapoints:
+
+- AmountOfEmissionToAir
+- AmountOfEmissionToWater
+- AmountOfEmissionToSoil
+
+become CTA-active only when at least one COMPLETE repeatable pollutant row exists for the corresponding medium.
+
+---
+
+### COMPLETE Repeatable Pollutant Row Definition
+
+A repeatable pollutant row is COMPLETE only when all of the following are true within the same repeatable_instance_id:
+
+- TypeOfPollutant has an answered value
+- corresponding medium datapoint has an answered value
+- medium selection matches the corresponding medium datapoint
+
+Examples:
+
+Air row requires:
+
+- TypeOfPollutant answered
+- AmountOfEmissionToAir answered
+- shared repeatable_instance_id
+
+Water row requires:
+
+- TypeOfPollutant answered
+- AmountOfEmissionToWater answered
+- shared repeatable_instance_id
+
+Soil row requires:
+
+- TypeOfPollutant answered
+- AmountOfEmissionToSoil answered
+- shared repeatable_instance_id
+
+Partial/draft rows must NOT activate CTA media scope.
+
+---
+
+### Partial / Draft Row Contract
+
+Incomplete repeatable pollutant rows are treated as transient draft UI state.
+
+Examples:
+
+- pollutant selected but amount missing
+- amount entered but medium missing
+- medium selected without pollutant
+- partially edited row not yet persisted as complete
+
+Such rows:
+
+- must NOT activate Air/Water/Soil CTA scope
+- must NOT suppress synthetic empty-table projection
+- must NOT count as Missing
+- must NOT count as Answered
+- may disappear after refresh if not persisted by save flow
+
+Important clarification:
+
+CTA semantics apply only to persisted completion-bearing disclosure state, not transient draft editing state.
+
+---
+
+### B4 Empty Table Projection Rule
+
+When:
+
+- no COMPLETE pollutant rows exist
+AND
+- Air/Water/Soil are not all explicit N/A
+
+the pollutant table contributes a synthetic completion projection:
+
+- Total +1
+- Missing +1
+
+Purpose:
+
+represent “pollutant disclosure not started yet” without forcing all three media datapoints into Missing state.
+
+Important clarification:
+
+This synthetic row exists only inside CTA aggregation semantics.
+
+No synthetic disclosure_answer row is persisted.
+
+---
+
+### B4 Table-Level N/A Rule
+
+When all three media datapoints are explicitly marked:
+
+value_jsonb.na = true
+
+for:
+
+- AmountOfEmissionToAir
+- AmountOfEmissionToWater
+- AmountOfEmissionToSoil
+
+then CTA semantics become:
+
+- Air counted as N/A
+- Water counted as N/A
+- Soil counted as N/A
+
+Result:
+
+- Total +3
+- N/A +3
+- Missing +0
+
+Important clarification:
+
+This is explicit user intent and therefore differs from the synthetic empty-table projection.
+
+---
+
+### B4 Inactive Medium Exclusion Rule
+
+If at least one COMPLETE pollutant row exists:
+
+only media actually present in COMPLETE rows remain CTA-active.
+
+Non-present media are excluded from completion totals.
+
+Example:
+
+Rows:
+
+- Air
+- Soil
+
+CTA-active media:
+
+- Air
+- Soil
+
+Inactive / excluded medium:
+
+- Water
+
+Result:
+
+Water does not count as Missing.
+
+---
+
+### Repeatable Row Aggregation Rule
+
+Multiple rows for the same medium do NOT multiply CTA totals.
+
+Example:
+
+Three Air rows:
+
+- Air
+- Air
+- Air
+
+still count as:
+
+- Total +1
+- Answered +1
+
+Purpose:
+
+completion semantics track disclosure coverage per medium, not row volume.
+
+---
+
+### Public Metadata Independence Rule
+
+The following datapoints remain generic completion-bearing datapoints independent of the pollutant table projection:
+
+- PubliclyAvailableDisclosure
+- URLOrLinkToThePubliclyAvailableDisclosure
+
+Conditional child activation rules still apply normally.
+
+Example:
+
+PubliclyAvailableDisclosure = Yes
+URL empty
+
+Result:
+
+- parent Answered
+- URL Missing
+
+This behavior remains governed by generic CTA activation semantics.
+
+---
+
+### B4 Projection Scope Limitation
+
+The B4 CTA projection rules apply ONLY inside:
+
+get_vsme_ctas_for_report_v2
+
+They must NOT alter:
+
+- render RPC row presence
+- disclosure_answer persistence semantics
+- repeatable save RPC contracts
+- export snapshot semantics
+- UI rendering structure
+- UI local draft editing behavior
+
+---
+
+### Current Known UX Nuance
+
+B4 repeatable pollutant table may require refresh/revalidation before sticky-header and section counters reconcile visually with updated CTA totals.
+
+Authoritative RPC state remains correct.
+
+This is currently treated as acceptable transitional UI behavior rather than completion-authority inconsistency.
 
 Additional B3 Energy clarification:
 

@@ -1274,6 +1274,39 @@ explicit row lifecycle states
 
 soft-delete semantics for repeatables
 
+33) B4 CTA projection and refresh reconciliation
 
+B4 pollutant disclosure currently uses projection-based completion semantics inside:
+
+get_vsme_ctas_for_report_v2
+
+instead of direct raw datapoint counting.
+
+Current behavior includes:
+
+- synthetic empty-table Missing projection
+- ACTIVE medium projection for Air / Water / Soil
+- repeatable row completeness semantics
+- medium-level aggregation instead of raw row-count semantics
+
+Known limitation:
+
+Sticky header and section counters may temporarily require refresh/revalidation before visually reconciling with the latest persisted B4 repeatable-row state.
+
+Authoritative CTA RPC state remains correct.
+
+This is currently treated as acceptable UI synchronization debt rather than completion-authority inconsistency.
+
+Additional clarification:
+
+Partial/incomplete pollutant rows are intentionally treated as transient draft UI state.
+
+Such rows:
+
+- do not count as Missing
+- do not activate Air / Water / Soil completion scope
+- may disappear after refresh if not persisted as COMPLETE rows
+
+This is intentional product behavior.
 
 END OF DOCUMENT

@@ -223,6 +223,9 @@ type B4PollutantRow = {
   pollutant: string;
   amount: string;
   medium: B4Medium;
+  previousMedium?: B4Medium;
+  isOmitted?: boolean;
+  instanceId: string | null;
 };
 
 type B1QuestionGroup = {
@@ -482,10 +485,13 @@ export default function VsmeSectionClient() {
   const [loadingSiteInstances, setLoadingSiteInstances] = useState(false);
   const [siteInstancesError, setSiteInstancesError] = useState<string | null>(null);
   const [b4Rows, setB4Rows] = useState<B4PollutantRow[]>([
-    { id: `b4-row-${crypto.randomUUID()}`, pollutant: '', amount: '', medium: '' },
+    { id: `b4-row-${crypto.randomUUID()}`, pollutant: '', amount: '', medium: '', instanceId: null },
   ]);
+  const [b4SavedByRowId, setB4SavedByRowId] = useState<Record<string, boolean>>({});
   const [b4OpenPollutantRowId, setB4OpenPollutantRowId] = useState<string | null>(null);
   const [b4PollutantHighlightIdx, setB4PollutantHighlightIdx] = useState<number>(-1);
+  const [b4OpenRowOptionsId, setB4OpenRowOptionsId] = useState<string | null>(null);
+  const b4SavedTimeoutsRef = useRef<Record<string, number | null>>({});
   const [openSiteFieldOptionsKey, setOpenSiteFieldOptionsKey] = useState<string | null>(null);
   const [subsidiaryRowCount, setSubsidiaryRowCount] = useState(1);
   const [subsidiaryUiAnswersByKey, setSubsidiaryUiAnswersByKey] = useState<Record<string, LocalAnswer>>({});
@@ -540,10 +546,45 @@ export default function VsmeSectionClient() {
 
   useEffect(() => {
     b4RowsHydratedRef.current = false;
-    setB4Rows([{ id: `b4-row-${crypto.randomUUID()}`, pollutant: '', amount: '', medium: '' }]);
+    setB4Rows([{ id: `b4-row-${crypto.randomUUID()}`, pollutant: '', amount: '', medium: '', instanceId: null }]);
+    setB4SavedByRowId({});
+    for (const timeoutId of Object.values(b4SavedTimeoutsRef.current)) {
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+    }
+    b4SavedTimeoutsRef.current = {};
     setB4OpenPollutantRowId(null);
     setB4PollutantHighlightIdx(-1);
+    setB4OpenRowOptionsId(null);
   }, [normalizedSectionCode, reportId]);
+
+  useEffect(() => {
+    if (!b4OpenRowOptionsId) return;
+
+    const onDocumentPointerDown = (event: MouseEvent) => {
+      const target = event.target as Element | null;
+      if (target?.closest('[data-b4-row-options-root]')) return;
+      setB4OpenRowOptionsId(null);
+    };
+
+    document.addEventListener('mousedown', onDocumentPointerDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocumentPointerDown);
+    };
+  }, [b4OpenRowOptionsId]);
+
+  const markB4RowSaved = useCallback((rowId: string) => {
+    setB4SavedByRowId((prev) => ({ ...prev, [rowId]: true }));
+
+    const existingTimeout = b4SavedTimeoutsRef.current[rowId];
+    if (existingTimeout !== null && existingTimeout !== undefined) {
+      window.clearTimeout(existingTimeout);
+    }
+
+    b4SavedTimeoutsRef.current[rowId] = window.setTimeout(() => {
+      setB4SavedByRowId((prev) => ({ ...prev, [rowId]: false }));
+      b4SavedTimeoutsRef.current[rowId] = null;
+    }, 1800);
+  }, []);
 
   useEffect(() => {
     setSubsidiaryRowCount(1);
@@ -596,40 +637,230 @@ export default function VsmeSectionClient() {
     if (normalizedSectionCode !== 'B4') return;
     if (b4RowsHydratedRef.current) return;
 
-    const amountDatapointToMedium: Array<{ datapointId: string; medium: Exclude<B4Medium, ''> }> = [
-      { datapointId: 'AMOUNTOFEMISSIONTOAIR', medium: 'Air' },
-      { datapointId: 'AMOUNTOFEMISSIONTOWATER', medium: 'Water' },
-      { datapointId: 'AMOUNTOFEMISSIONTOSOIL', medium: 'Soil' },
-    ];
+    let cancelled = false;
 
-    const rowsFromPersisted = amountDatapointToMedium
-      .map(({ datapointId, medium }) => {
-        const q = sectionQuestions.find((question: any) => normalizeDatapointId(question?.vsme_datapoint_id) === datapointId);
-        if (!q) return null;
+    const hydrateB4Rows = async () => {
+      try {
+        const supabase = createSupabaseBrowserClient();
 
-        const questionId = String(q?.question_id ?? '').trim();
-        if (!questionId) return null;
+        const typeQuestionId = String(
+          sectionQuestions.find((q: any) => normalizeDatapointId(q?.vsme_datapoint_id) === 'TYPEOFPOLLUTANT')?.question_id ?? '',
+        ).trim();
 
-        const localAnswer = answersById[questionId] ?? {};
-        const rawAmount = localAnswer.value_numeric ?? q?.value_numeric;
-        const amount = rawAmount == null ? '' : String(rawAmount).trim();
-        if (!amount) return null;
+        const amountQuestionByMedium: Array<{ medium: Exclude<B4Medium, ''>; questionId: string }> = [
+          {
+            medium: 'Air',
+            questionId: String(
+              sectionQuestions.find((q: any) => normalizeDatapointId(q?.vsme_datapoint_id) === 'AMOUNTOFEMISSIONTOAIR')?.question_id ?? '',
+            ).trim(),
+          },
+          {
+            medium: 'Water',
+            questionId: String(
+              sectionQuestions.find((q: any) => normalizeDatapointId(q?.vsme_datapoint_id) === 'AMOUNTOFEMISSIONTOWATER')?.question_id ?? '',
+            ).trim(),
+          },
+          {
+            medium: 'Soil',
+            questionId: String(
+              sectionQuestions.find((q: any) => normalizeDatapointId(q?.vsme_datapoint_id) === 'AMOUNTOFEMISSIONTOSOIL')?.question_id ?? '',
+            ).trim(),
+          },
+        ];
 
-        return {
-          id: `b4-row-${crypto.randomUUID()}`,
-          pollutant: '',
-          amount,
-          medium,
-        } as B4PollutantRow;
-      })
-      .filter((row): row is B4PollutantRow => row !== null);
+        const { data: instancesData, error: instancesError } = await supabase
+          .from('report_repeatable_instance')
+          .select('id, sort_order')
+          .eq('report_id', reportId)
+          .eq('section_code', 'B4')
+          .eq('group_code', 'PollutantsEmitted')
+          .order('sort_order', { ascending: true });
 
-    if (rowsFromPersisted.length > 0) {
-      setB4Rows(rowsFromPersisted);
-    }
+        if (instancesError) throw instancesError;
 
-    b4RowsHydratedRef.current = true;
-  }, [normalizedSectionCode, sectionQuestions, answersById]);
+        const instances = (instancesData ?? []) as Array<{ id: string; sort_order: number | null }>;
+
+        if (instances.length === 0) {
+          if (!cancelled) {
+            setB4Rows([{ id: `b4-row-${crypto.randomUUID()}`, pollutant: '', amount: '', medium: '', instanceId: null }]);
+            b4RowsHydratedRef.current = true;
+          }
+          return;
+        }
+
+        const instanceIds = instances
+          .map((instance) => String(instance.id ?? '').trim())
+          .filter(Boolean);
+
+        let answersData: Array<{
+          repeatable_instance_id: string | null;
+          question_id: string | null;
+          value_text: string | null;
+          value_numeric: number | null;
+          value_integer: number | null;
+          value_jsonb: { omitted_sensitive?: boolean } | null;
+          updated_at: string | null;
+          disclosure_question?: {
+            code?: string | null;
+            vsme_datapoint_id?: string | null;
+          } | null;
+        }> = [];
+
+        if (instanceIds.length > 0) {
+          const { data, error: answersError } = await supabase
+            .from('disclosure_answer')
+            .select('repeatable_instance_id, question_id, value_text, value_numeric, value_integer, value_jsonb, updated_at, disclosure_question:question_id(code, vsme_datapoint_id)')
+            .eq('report_id', reportId)
+            .in('repeatable_instance_id', instanceIds)
+            .not('repeatable_instance_id', 'is', null);
+
+          if (answersError) throw answersError;
+          answersData = (data ?? []) as typeof answersData;
+        }
+
+        const answersByInstance = new Map<string, typeof answersData>();
+        for (const answer of answersData) {
+          const instanceId = String(answer.repeatable_instance_id ?? '').trim();
+          if (!instanceId) continue;
+          const existing = answersByInstance.get(instanceId) ?? [];
+          existing.push(answer);
+          answersByInstance.set(instanceId, existing);
+        }
+
+        const extractAnswerValue = (answer: { value_numeric: number | null; value_integer: number | null; value_text: string | null }) => {
+          if (answer.value_numeric !== null && answer.value_numeric !== undefined) return String(answer.value_numeric);
+          if (answer.value_integer !== null && answer.value_integer !== undefined) return String(answer.value_integer);
+          return String(answer.value_text ?? '').trim();
+        };
+
+        const answerKeyFromMeta = (answer: {
+          question_id: string | null;
+          disclosure_question?: { code?: string | null; vsme_datapoint_id?: string | null } | null;
+        }) => {
+          const datapointKey = normalizeDatapointId(answer.disclosure_question?.vsme_datapoint_id);
+          if (datapointKey) return datapointKey;
+          const codeKey = String(answer.disclosure_question?.code ?? '').trim().toUpperCase();
+          if (codeKey) return codeKey;
+          const qid = String(answer.question_id ?? '').trim();
+          if (!qid) return '';
+          if (qid === typeQuestionId) return 'TYPEOFPOLLUTANT';
+          if (qid === amountQuestionByMedium[0]?.questionId) return 'AMOUNTOFEMISSIONTOAIR';
+          if (qid === amountQuestionByMedium[1]?.questionId) return 'AMOUNTOFEMISSIONTOWATER';
+          if (qid === amountQuestionByMedium[2]?.questionId) return 'AMOUNTOFEMISSIONTOSOIL';
+          return '';
+        };
+
+        const hydratedRows: B4PollutantRow[] = instances.map((instance) => {
+          const instanceId = String(instance.id ?? '').trim();
+          const instanceAnswers = answersByInstance.get(instanceId) ?? [];
+
+          const pollutantAnswer = instanceAnswers.find((answer) => answerKeyFromMeta(answer) === 'TYPEOFPOLLUTANT');
+          const pollutant = String(pollutantAnswer?.value_text ?? '').trim();
+          const isOmitted = instanceAnswers.some((answer) => answer?.value_jsonb?.omitted_sensitive === true);
+
+          let medium: B4Medium = '';
+          let amount = '';
+
+          const airAnswer = instanceAnswers.find((answer) => answerKeyFromMeta(answer) === 'AMOUNTOFEMISSIONTOAIR');
+          const waterAnswer = instanceAnswers.find((answer) => answerKeyFromMeta(answer) === 'AMOUNTOFEMISSIONTOWATER');
+          const soilAnswer = instanceAnswers.find((answer) => answerKeyFromMeta(answer) === 'AMOUNTOFEMISSIONTOSOIL');
+
+          const mediumPriority: Record<Exclude<B4Medium, ''>, number> = { Air: 1, Water: 2, Soil: 3 };
+          const amountCandidates: Array<{
+            medium: Exclude<B4Medium, ''>;
+            answer: {
+              value_numeric: number | null;
+              value_integer: number | null;
+              value_text: string | null;
+              updated_at: string | null;
+            };
+            updatedAtMs: number | null;
+          }> = [];
+
+          if (airAnswer) {
+            const parsed = Date.parse(String(airAnswer.updated_at ?? ''));
+            amountCandidates.push({
+              medium: 'Air',
+              answer: airAnswer,
+              updatedAtMs: Number.isFinite(parsed) ? parsed : null,
+            });
+          }
+          if (waterAnswer) {
+            const parsed = Date.parse(String(waterAnswer.updated_at ?? ''));
+            amountCandidates.push({
+              medium: 'Water',
+              answer: waterAnswer,
+              updatedAtMs: Number.isFinite(parsed) ? parsed : null,
+            });
+          }
+          if (soilAnswer) {
+            const parsed = Date.parse(String(soilAnswer.updated_at ?? ''));
+            amountCandidates.push({
+              medium: 'Soil',
+              answer: soilAnswer,
+              updatedAtMs: Number.isFinite(parsed) ? parsed : null,
+            });
+          }
+
+          if (amountCandidates.length > 0) {
+            amountCandidates.sort((a, b) => {
+              if (a.updatedAtMs !== null && b.updatedAtMs !== null && a.updatedAtMs !== b.updatedAtMs) {
+                return b.updatedAtMs - a.updatedAtMs;
+              }
+              if (a.updatedAtMs !== null && b.updatedAtMs === null) return -1;
+              if (a.updatedAtMs === null && b.updatedAtMs !== null) return 1;
+              return mediumPriority[a.medium] - mediumPriority[b.medium];
+            });
+
+            const winner = amountCandidates[0];
+            medium = winner.medium;
+            amount = extractAnswerValue(winner.answer);
+
+            if (process.env.NODE_ENV !== 'production' && amountCandidates.length > 1) {
+              console.warn('[B4] Multiple medium amount answers found for one instance; using deterministic winner.', {
+                instanceId,
+                winnerMedium: winner.medium,
+                mediums: amountCandidates.map((candidate) => candidate.medium),
+              });
+            }
+          }
+
+          return {
+            id: `b4-row-${instanceId}`,
+            pollutant,
+            amount,
+            medium,
+            previousMedium: medium,
+            isOmitted,
+            instanceId,
+          };
+        });
+
+        if (!cancelled) {
+          setB4Rows((prev) => {
+            const hydratedInstanceIds = new Set(hydratedRows.map((row) => row.instanceId).filter(Boolean) as string[]);
+            const unsyncedLocalRows = prev.filter((row) => row.instanceId && !hydratedInstanceIds.has(row.instanceId));
+            return [...hydratedRows, ...unsyncedLocalRows];
+          });
+          b4RowsHydratedRef.current = true;
+        }
+      } catch (error) {
+        if (!cancelled) {
+          if (process.env.NODE_ENV !== 'production') {
+            console.error('[B4] Failed to hydrate repeatable rows:', error);
+          }
+          setB4Rows([{ id: `b4-row-${crypto.randomUUID()}`, pollutant: '', amount: '', medium: '', instanceId: null }]);
+          b4RowsHydratedRef.current = true;
+        }
+      }
+    };
+
+    void hydrateB4Rows();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [normalizedSectionCode, reportId, sectionQuestions]);
 
   useEffect(() => {
     b3EnergyBreakdownValuesRef.current = b3EnergyBreakdownValues;
@@ -2757,7 +2988,6 @@ export default function VsmeSectionClient() {
       if (deleteError) throw deleteError;
 
       setAnswersById((prev) => ({
-        ...prev,
         [questionId]: {
           ...(prev[questionId] ?? {}),
           value_text: '',
@@ -3376,6 +3606,23 @@ export default function VsmeSectionClient() {
       {value}
     </div>
   );
+
+  // ...existing code...
+  const handleB4OmitClick = (questionId: string) => {
+    const isNa = answersById[questionId]?.na === true;
+    const isSensitive = answersById[questionId]?.omitted_sensitive === true;
+
+    if (!isSensitive && isNa) {
+      setPendingSensitiveConfirmById((prev) => ({
+        ...prev,
+        [questionId]: true,
+      }));
+      return;
+    }
+
+    void toggleSensitive(questionId, !isSensitive, { clearNaOnMark: true });
+  };
+  // ...existing code...
 
   const renderQuestionCard = (
     q: any,
@@ -6700,7 +6947,14 @@ export default function VsmeSectionClient() {
                       .map((q: any) => String(q?.question_id ?? '').trim())
                       .filter(Boolean));
 
-                    const amountQuestionIdSet = new Set<string>(amountQuestionIds);
+                    const typeQuestionIds = allB4Questions
+                      .filter((q: any) => normalizeDatapointId(q?.vsme_datapoint_id) === 'TYPEOFPOLLUTANT')
+                      .map((q: any) => String(q?.question_id ?? '').trim())
+                      .filter(Boolean);
+
+                    const b4CompositeQuestionIds = Array.from(new Set<string>([...amountQuestionIds, ...typeQuestionIds]));
+                    const b4CompositeQuestionIdSet = new Set<string>(b4CompositeQuestionIds);
+
                     const publicReferenceQuestionId = String(publicReferenceQuestion?.question_id ?? '').trim();
 
                     const isAmountOfEmissionsTable = (q: any) => {
@@ -6746,27 +7000,13 @@ export default function VsmeSectionClient() {
 
                     const disclosureNaActive = amountQuestionIds.some((questionId) => answersById[questionId]?.na === true);
 
+                    if (process.env.NODE_ENV !== 'production' && amountQuestionIds.length === 0) {
+                      console.error('[B4] Composite table rendered without amount questions (Air/Water/Soil). Rendering fallback-capable card anyway.');
+                    }
+
                     const toggleB4DisclosureNa = async (nextNa: boolean) => {
                       for (const questionId of amountQuestionIds) {
                         await toggleNA(questionId, nextNa);
-                      }
-                    };
-
-                    const syncB4RowsToAnswers = async (rows: B4PollutantRow[]) => {
-                      const mediumList: Array<Exclude<B4Medium, ''>> = ['Air', 'Water', 'Soil'];
-
-                      for (const medium of mediumList) {
-                        const targetQuestion = amountQuestionByMedium[medium];
-                        const questionId = String(targetQuestion?.question_id ?? '').trim();
-                        if (!questionId) continue;
-
-                        const firstRowForMedium = rows.find((row) => row.medium === medium && String(row.amount ?? '').trim() !== '');
-                        if (!firstRowForMedium) {
-                          await clearAnswer(questionId);
-                          continue;
-                        }
-
-                        await saveAnswer(questionId, targetQuestion?.answer_type ?? 'number', firstRowForMedium.amount);
                       }
                     };
 
@@ -6774,40 +7014,154 @@ export default function VsmeSectionClient() {
                       setB4Rows((prev) => prev.map((row) => (row.id === rowId ? { ...row, ...patch } : row)));
                     };
 
-                    const isPersistableMedium = (medium: B4Medium): medium is Exclude<B4Medium, ''> => {
-                      return medium === 'Air' || medium === 'Water' || medium === 'Soil';
+                    // Create new repeatable B4 instance and add row to state
+                    const createNewPollutant = async () => {
+                      try {
+                        const { data, error } = await supabase.rpc('create_b4_pollutant_instance', {
+                          p_report_id: reportId,
+                          p_sort_order: null,
+                          p_label: null,
+                        });
+                        if (error) {
+                          console.error('Failed to create B4 pollutant instance:', error);
+                          return;
+                        }
+                        const instanceId = String(data ?? '').trim();
+                        setB4Rows((prev) => [...prev, { id: `b4-row-${crypto.randomUUID()}`, pollutant: '', amount: '', medium: '', instanceId }]);
+                      } catch (err) {
+                        console.error('Error creating B4 pollutant instance:', err);
+                      }
                     };
 
-                    const duplicateMediumNotice = ['Air', 'Water', 'Soil']
-                      .map((medium) => {
-                        const rowsForMedium = b4Rows.filter((row) => row.medium === medium);
-                        return { medium, duplicates: Math.max(0, rowsForMedium.length - 1) };
-                      })
-                      .filter((entry) => entry.duplicates > 0);
+                    // Save pollutant name (TypeOfPollutant) for a repeatable row
+                    const saveB4Pollutant = async (rowId: string, pollutantValue: string) => {
+                      const row = b4Rows.find((r) => r.id === rowId);
+                      if (!row || !row.instanceId) return;
+                      const typeOfPollutantQuestion = allB4Questions.find((q: any) =>
+                        String(q?.vsme_datapoint_id ?? '').toUpperCase() === 'TYPEOFPOLLUTANT'
+                      );
+                      if (!typeOfPollutantQuestion) return;
+                      const questionId = String(typeOfPollutantQuestion.question_id ?? '').trim();
+                      if (!questionId) return;
+                      try {
+                        await supabase.rpc('save_repeatable_b4_pollutant_answer', {
+                          p_report_id: reportId,
+                          p_question_id: questionId,
+                          p_repeatable_instance_id: row.instanceId,
+                          p_value_text: pollutantValue || null,
+                          p_value_numeric: null,
+                          p_value_integer: null,
+                          p_value_date: null,
+                          p_value_boolean: null,
+                          p_set_na: false,
+                          p_set_omitted: false,
+                          p_clear: !pollutantValue,
+                        });
+                      } catch (err) {
+                        console.error('Error saving B4 pollutant:', err);
+                      }
+                    };
+
+                    // Save amount for a repeatable row's medium
+                    const saveB4Amount = async (rowId: string) => {
+                      const row = b4Rows.find((r) => r.id === rowId);
+                      if (!row || !row.instanceId || !row.medium) return;
+                      const targetQuestion = amountQuestionByMedium[row.medium as Exclude<B4Medium, ''>];
+                      if (!targetQuestion) return;
+                      const questionId = String(targetQuestion.question_id ?? '').trim();
+                      if (!questionId) return;
+                      const amountValue = String(row.amount ?? '').trim();
+                      try {
+                        await supabase.rpc('save_repeatable_b4_pollutant_answer', {
+                          p_report_id: reportId,
+                          p_question_id: questionId,
+                          p_repeatable_instance_id: row.instanceId,
+                          p_value_text: null,
+                          p_value_numeric: amountValue ? parseFloat(amountValue) : null,
+                          p_value_integer: null,
+                          p_value_date: null,
+                          p_value_boolean: null,
+                          p_set_na: false,
+                          p_set_omitted: false,
+                          p_clear: !amountValue,
+                        });
+                      } catch (err) {
+                        console.error('Error saving B4 amount:', err);
+                      }
+                    };
+
+                    // Change medium for a repeatable row
+                    const changeB4Medium = async (rowId: string, newMedium: B4Medium) => {
+                      const row = b4Rows.find((r) => r.id === rowId);
+                      if (!row || !row.instanceId || !newMedium) return;
+                      const targetQuestion = amountQuestionByMedium[newMedium as Exclude<B4Medium, ''>];
+                      if (!targetQuestion) return;
+                      const questionId = String(targetQuestion.question_id ?? '').trim();
+                      if (!questionId) return;
+                      const amountValue = String(row.amount ?? '').trim();
+                      try {
+                        await supabase.rpc('save_repeatable_b4_pollutant_answer', {
+                          p_report_id: reportId,
+                          p_question_id: questionId,
+                          p_repeatable_instance_id: row.instanceId,
+                          p_value_text: null,
+                          p_value_numeric: amountValue ? parseFloat(amountValue) : null,
+                          p_value_integer: null,
+                          p_value_date: null,
+                          p_value_boolean: null,
+                          p_set_na: false,
+                          p_set_omitted: false,
+                          p_clear: !amountValue,
+                        });
+                      } catch (err) {
+                        console.error('Error changing B4 medium:', err);
+                      }
+                    };
+
+                    // Delete a repeatable B4 row
+                    const deleteB4Row = async (rowId: string) => {
+                      const row = b4Rows.find((r) => r.id === rowId);
+                      if (!row || !row.instanceId) return;
+                      try {
+                        await supabase.rpc('delete_b4_pollutant_instance', {
+                          p_report_id: reportId,
+                          p_repeatable_instance_id: row.instanceId,
+                        });
+                        const nextRows = b4Rows.filter((candidate) => candidate.id !== rowId);
+                        const ensuredRows = nextRows.length > 0
+                          ? nextRows
+                          : [{ id: `b4-row-${crypto.randomUUID()}`, pollutant: '', amount: '', medium: '' as B4Medium, instanceId: null }];
+                        setB4Rows(ensuredRows);
+                      } catch (err) {
+                        console.error('Error deleting B4 pollutant instance:', err);
+                      }
+                    };
 
                     const b4MainCard = (
-                      <div className="relative left-1/2 w-[min(940px,calc(100vw-2rem))] max-w-4xl -translate-x-1/2 space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
+                      <div className="mx-auto w-full max-w-[720px] space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
                         <div className="px-1 pb-2 border-b border-gray-100">
                           <div className="text-base font-semibold text-gray-900">Pollutants emitted to air, water and soil</div>
                         </div>
 
-                        <div className="px-1 flex items-start justify-between gap-4">
-                          <p className="max-w-xl text-xs text-gray-500">
+                        <div className="px-1 flex items-stretch justify-between gap-4">
+                          <p className="max-w-xl flex-1 text-xs text-gray-500">
                             Report pollutants only if your company reports them to authorities or under an Environmental Management System. Otherwise mark this disclosure as Not applicable.
                           </p>
-                          <label className="inline-flex flex-shrink-0 items-center gap-2 whitespace-nowrap select-none cursor-pointer">
-                            <span className="text-xs font-normal text-gray-500">Not applicable</span>
-                            <div className="relative">
-                              <input
-                                type="checkbox"
-                                checked={disclosureNaActive}
-                                onChange={(e) => { void toggleB4DisclosureNa(e.target.checked); }}
-                                className="sr-only peer"
-                              />
-                              <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
-                              <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
-                            </div>
-                          </label>
+                          <div className="flex shrink-0 items-center self-stretch">
+                            <label className="inline-flex flex-shrink-0 items-center gap-2 whitespace-nowrap select-none cursor-pointer">
+                              <span className="text-xs font-normal text-gray-500">Not applicable</span>
+                              <div className="relative">
+                                <input
+                                  type="checkbox"
+                                  checked={disclosureNaActive}
+                                  onChange={(e) => { void toggleB4DisclosureNa(e.target.checked); }}
+                                  className="sr-only peer"
+                                />
+                                <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
+                                <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
+                              </div>
+                            </label>
+                          </div>
                         </div>
 
                         {!disclosureNaActive ? (
@@ -6830,7 +7184,6 @@ export default function VsmeSectionClient() {
                                 </thead>
                                 <tbody>
                                   {b4Rows.map((row, rowIndex) => {
-                                    const canPersistMedium = isPersistableMedium(row.medium);
                                     const pollutantQuery = String(row.pollutant ?? '').trim().toLowerCase();
                                     const filteredPollutantOptions = pollutantOptions.filter((opt: string) =>
                                       String(opt ?? '').toLowerCase().includes(pollutantQuery),
@@ -6847,6 +7200,7 @@ export default function VsmeSectionClient() {
                                             onChange={(e) => {
                                               updateB4Row(row.id, { pollutant: e.target.value });
                                               setB4OpenPollutantRowId(row.id);
+                                              void saveB4Pollutant(row.id, e.target.value);
                                             }}
                                             onFocus={() => setB4OpenPollutantRowId(row.id)}
                                             onBlur={() => {
@@ -6879,6 +7233,7 @@ export default function VsmeSectionClient() {
                                                   onMouseDown={(e) => {
                                                     e.preventDefault();
                                                     updateB4Row(row.id, { pollutant: opt });
+                                                    void saveB4Pollutant(row.id, opt);
                                                     setB4OpenPollutantRowId(null);
                                                   }}
                                                   className="block w-full px-2.5 py-1.5 text-left text-xs text-gray-900 hover:bg-blue-50"
@@ -6897,7 +7252,7 @@ export default function VsmeSectionClient() {
                                               type="number"
                                               value={row.amount}
                                               onChange={(e) => updateB4Row(row.id, { amount: e.target.value })}
-                                              onBlur={() => { void syncB4RowsToAnswers(b4Rows); }}
+                                              onBlur={() => { void saveB4Amount(row.id); }}
                                               className="h-8 w-full rounded border border-gray-300 px-2.5 py-1 text-xs text-gray-900"
                                               placeholder="0"
                                             />
@@ -6912,7 +7267,7 @@ export default function VsmeSectionClient() {
                                                 candidate.id === row.id ? { ...candidate, medium: e.target.value as B4Medium } : candidate,
                                               );
                                               setB4Rows(nextRows);
-                                              void syncB4RowsToAnswers(nextRows);
+                                              void changeB4Medium(row.id, e.target.value as B4Medium);
                                             }}
                                             className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
                                           >
@@ -6928,12 +7283,7 @@ export default function VsmeSectionClient() {
                                               <button
                                                 type="button"
                                                 onClick={() => {
-                                                  const nextRows = b4Rows.filter((candidate) => candidate.id !== row.id);
-                                                  const ensuredRows = nextRows.length > 0
-                                                    ? nextRows
-                                                    : [{ id: `b4-row-${crypto.randomUUID()}`, pollutant: '', amount: '', medium: '' as B4Medium }];
-                                                  setB4Rows(ensuredRows);
-                                                  void syncB4RowsToAnswers(ensuredRows);
+                                                  void deleteB4Row(row.id);
                                                 }}
                                                 className="rounded border border-red-200 px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50"
                                               >
@@ -6941,9 +7291,6 @@ export default function VsmeSectionClient() {
                                               </button>
                                             ) : null}
                                           </div>
-                                          {canPersistMedium && b4Rows.filter((candidate) => candidate.medium === row.medium).findIndex((candidate) => candidate.id === row.id) > 0 ? (
-                                            <div className="mt-1 text-[11px] text-amber-700">Only the first row for this medium is currently persisted.</div>
-                                          ) : null}
                                         </td>
                                       </tr>
                                     );
@@ -6956,19 +7303,13 @@ export default function VsmeSectionClient() {
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setB4Rows((prev) => [...prev, { id: `b4-row-${crypto.randomUUID()}`, pollutant: '', amount: '', medium: '' }]);
+                                  void createNewPollutant();
                                 }}
                                 className="rounded border border-gray-300 px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50"
                               >
                                 Add pollutant
                               </button>
                             </div>
-
-                            {duplicateMediumNotice.length > 0 ? (
-                              <div className="px-1 text-[11px] text-amber-700">
-                                Current persistence stores one amount per medium (Air/Water/Soil). Additional rows with the same medium are kept in UI only.
-                              </div>
-                            ) : null}
 
                             {publicReferenceQuestion ? (
                               <div className="px-1 pt-1">
@@ -7003,7 +7344,7 @@ export default function VsmeSectionClient() {
                     const remainingQuestions = allB4Questions.filter((q: any) => {
                       const questionId = String(q?.question_id ?? '').trim();
                       if (!questionId) return false;
-                      if (amountQuestionIdSet.has(questionId)) return false;
+                      if (b4CompositeQuestionIdSet.has(questionId)) return false;
                       if (publicReferenceQuestionId && questionId === publicReferenceQuestionId) return false;
                       return true;
                     });
@@ -7083,68 +7424,7 @@ export default function VsmeSectionClient() {
                     });
 
                     if (normalizedSectionCode === 'B4') {
-                      const normalizeText = (value: unknown) => String(value ?? '').trim().toLowerCase();
-
-                      const resolveB4Medium = (q: any): B4Medium => {
-                        const datapointId = normalizeDatapointId(q?.vsme_datapoint_id);
-                        const questionText = normalizeText(q?.question_text ?? q?.title ?? '');
-
-                        if (datapointId === 'AMOUNTOFEMISSIONTOAIR' || questionText.includes('emitted to air')) return 'Air';
-                        if (datapointId === 'AMOUNTOFEMISSIONTOWATER' || questionText.includes('emitted to water')) return 'Water';
-                        if (datapointId === 'AMOUNTOFEMISSIONTOSOIL' || questionText.includes('emitted to soil')) return 'Soil';
-
-                        return '';
-                      };
-
-                      const isB4AmountQuestion = (q: any) => {
-                        const datapointId = normalizeDatapointId(q?.vsme_datapoint_id);
-                        const questionText = normalizeText(q?.question_text ?? q?.title ?? '');
-                        return (
-                          datapointId === 'AMOUNTOFEMISSIONTOAIR' ||
-                          datapointId === 'AMOUNTOFEMISSIONTOWATER' ||
-                          datapointId === 'AMOUNTOFEMISSIONTOSOIL' ||
-                          (questionText.includes('pollutant') && (
-                            questionText.includes('emitted to air') ||
-                            questionText.includes('emitted to water') ||
-                            questionText.includes('emitted to soil')
-                          ))
-                        );
-                      };
-
-                      const isB4UrlQuestion = (q: any) => {
-                        const datapointId = normalizeDatapointId(q?.vsme_datapoint_id);
-                        const questionText = normalizeText(q?.question_text ?? q?.title ?? '');
-                        return (
-                          datapointId === 'URLORLINKTOTHEPUBLICLYAVAILABLEDISCLOSURE' ||
-                          questionText.includes('url') ||
-                          questionText.includes('publicly available') ||
-                          questionText.includes('link or reference')
-                        );
-                      };
-
-                      const b4AmountQuestions = visibleQuestions.filter(isB4AmountQuestion);
-                      const b4UrlQuestion = visibleQuestions.find(isB4UrlQuestion) ?? null;
-
-                      if (process.env.NODE_ENV !== 'production') {
-                        console.debug('B4 questions detected (fallback branch)', {
-                          normalizedSectionCode,
-                          sourceArray: 'visibleQuestions derived from sectionQuestions',
-                          amountQuestions: b4AmountQuestions.map((q: any) => ({
-                            section_code: String(q?.section_code ?? q?.sectionCode ?? q?.section ?? ''),
-                            code: String(q?.code ?? ''),
-                            vsme_datapoint_id: String(q?.vsme_datapoint_id ?? ''),
-                            question_text: String(q?.question_text ?? q?.title ?? ''),
-                          })),
-                          urlQuestion: b4UrlQuestion
-                            ? {
-                                section_code: String(b4UrlQuestion?.section_code ?? b4UrlQuestion?.sectionCode ?? b4UrlQuestion?.section ?? ''),
-                                code: String(b4UrlQuestion?.code ?? ''),
-                                vsme_datapoint_id: String(b4UrlQuestion?.vsme_datapoint_id ?? ''),
-                                question_text: String(b4UrlQuestion?.question_text ?? b4UrlQuestion?.title ?? ''),
-                              }
-                            : null,
-                        });
-                      }
+                      const allB4Questions = visibleQuestions;
 
                       const amountQuestionByMedium: Record<Exclude<B4Medium, ''>, any | null> = {
                         Air: null,
@@ -7152,403 +7432,940 @@ export default function VsmeSectionClient() {
                         Soil: null,
                       };
 
-                      for (const q of b4AmountQuestions) {
-                        const medium = resolveB4Medium(q);
-                        if (!medium) continue;
-                        if (!amountQuestionByMedium[medium]) {
-                          amountQuestionByMedium[medium] = q;
-                        }
+                      let publicReferenceQuestion: any | null = null;
+                      let publicDisclosureQuestion: any | null = null;
+
+                      for (const q of allB4Questions) {
+                        const datapointId = normalizeDatapointId(q?.vsme_datapoint_id);
+                        if (datapointId === 'AMOUNTOFEMISSIONTOAIR') amountQuestionByMedium.Air = q;
+                        if (datapointId === 'AMOUNTOFEMISSIONTOWATER') amountQuestionByMedium.Water = q;
+                        if (datapointId === 'AMOUNTOFEMISSIONTOSOIL') amountQuestionByMedium.Soil = q;
+                        if (datapointId === 'URLORLINKTOTHEPUBLICLYAVAILABLEDISCLOSURE') publicReferenceQuestion = q;
+                        if (datapointId === 'PUBLICLYAVAILABLEDISCLOSURE') publicDisclosureQuestion = q;
                       }
 
                       const amountQuestionIds = (Object.values(amountQuestionByMedium)
                         .map((q: any) => String(q?.question_id ?? '').trim())
                         .filter(Boolean));
 
-                      const hasRenderableComposite = amountQuestionIds.length > 0;
-                      if (hasRenderableComposite) {
-                        const amountQuestionIdSet = new Set<string>(amountQuestionIds);
-                        const publicReferenceQuestionId = String(b4UrlQuestion?.question_id ?? '').trim();
-                        const disclosureNaActive = amountQuestionIds.some((questionId) => answersById[questionId]?.na === true);
+                      const typeQuestionIds = allB4Questions
+                        .filter((q: any) => normalizeDatapointId(q?.vsme_datapoint_id) === 'TYPEOFPOLLUTANT')
+                        .map((q: any) => String(q?.question_id ?? '').trim())
+                        .filter(Boolean);
 
-                        const allB4FromAllQuestions = (allQuestions as any[]).filter((q: any) => {
-                          const sc = String(q?.section_code ?? q?.sectionCode ?? q?.section ?? '').trim().toUpperCase();
-                          return sc === 'B4';
-                        });
-                        const groupedVisibleQuestions = sectionRenderModel?.grouped?.flatMap((group: any) => group?.visibleQuestions ?? []) ?? [];
-                        const standaloneQuestions = sectionRenderModel?.standaloneQuestions ?? [];
+                      const b4CompositeQuestionIdSet = new Set<string>([...amountQuestionIds, ...typeQuestionIds]);
+                      const typeOfPollutantQuestionId = typeQuestionIds[0] ?? '';
+                      const publicReferenceQuestionId = String(publicReferenceQuestion?.question_id ?? '').trim();
+                      const publicDisclosureQuestionId = String(publicDisclosureQuestion?.question_id ?? '').trim();
 
-                        const b4RuntimeSources: Array<{ source: string; questions: any[] }> = [
-                          { source: 'visibleQuestions', questions: visibleQuestions as any[] },
-                          { source: 'sectionQuestions', questions: sectionQuestions as any[] },
-                          { source: 'allQuestions(B4 filtered)', questions: allB4FromAllQuestions },
-                          { source: 'sectionRenderModel.grouped.visibleQuestions', questions: groupedVisibleQuestions as any[] },
-                          { source: 'sectionRenderModel.standaloneQuestions', questions: standaloneQuestions as any[] },
-                        ];
+                      const publicDisclosureAnswer =
+                        publicDisclosureQuestionId ? answersById[publicDisclosureQuestionId] : undefined;
+                      const publicReferenceAnswer =
+                        publicReferenceQuestionId ? answersById[publicReferenceQuestionId] : undefined;
+                      const publicDisclosureIsNa = publicDisclosureAnswer?.na === true;
+                      const publicDisclosureIsOmitted = publicDisclosureAnswer?.omitted_sensitive === true;
+                      const publicDisclosureIsAnsweredTrue = publicDisclosureAnswer?.value_boolean === true;
+                      const publicReferenceIsNa = publicReferenceAnswer?.na === true;
+                      const publicReferenceIsOmitted = publicReferenceAnswer?.omitted_sensitive === true;
 
-                        const isAmountOfEmissionsTable = (q: any) => {
-                          const code = String(q?.code ?? '').trim().toLowerCase();
-                          const datapointId = String(q?.vsme_datapoint_id ?? '').trim().toLowerCase();
-                          return code === 'amountofemissionstable' || datapointId === 'amountofemissionstable';
-                        };
+                      const isAmountOfEmissionsTable = (q: any) => {
+                        const code = String(q?.code ?? '').trim().toLowerCase();
+                        const datapointId = String(q?.vsme_datapoint_id ?? '').trim().toLowerCase();
+                        return code === 'amountofemissionstable' || datapointId === 'amountofemissionstable';
+                      };
 
-                        const extractPollutantOptions = (config: unknown): string[] => {
-                          let parsed: any = config;
-                          if (typeof parsed === 'string') {
-                            try {
-                              parsed = JSON.parse(parsed);
-                            } catch {
-                              return [];
+                      const extractPollutantOptions = (config: unknown): string[] => {
+                        let parsed: any = config;
+                        if (typeof parsed === 'string') {
+                          try {
+                            parsed = JSON.parse(parsed);
+                          } catch {
+                            return [];
+                          }
+                        }
+
+                        const raw = Array.isArray(parsed?.pollutant_options)
+                          ? parsed.pollutant_options
+                          : Array.isArray(parsed?.pollutantOptions)
+                            ? parsed.pollutantOptions
+                            : [];
+
+                        return raw
+                          .map((value: unknown) => String(value ?? '').trim())
+                          .filter((value: string) => value.length > 0);
+                      };
+
+                      const preferredQuestion = allB4Questions.find(isAmountOfEmissionsTable) ?? null;
+                      const preferredOptions = preferredQuestion ? extractPollutantOptions(preferredQuestion?.config_jsonb) : [];
+                      const optionsQuestion = preferredOptions.length > 0
+                        ? preferredQuestion
+                        : allB4Questions.find((q: any) => extractPollutantOptions(q?.config_jsonb).length > 0) ?? null;
+
+                      const defaultPollutantOptions: string[] = [];
+                      const runtimePollutantOptions = optionsQuestion
+                        ? extractPollutantOptions(optionsQuestion?.config_jsonb)
+                        : [];
+                      const pollutantOptions: string[] = runtimePollutantOptions.length > 0
+                        ? runtimePollutantOptions
+                        : defaultPollutantOptions;
+
+                      const disclosureNaActive = amountQuestionIds.some((questionId) => answersById[questionId]?.na === true);
+
+                      if (process.env.NODE_ENV !== 'production' && amountQuestionIds.length === 0) {
+                        console.error('[B4] Composite table rendered without amount questions (Air/Water/Soil). Rendering fallback-capable card anyway.');
+                      }
+
+                      const toggleB4DisclosureNa = async (nextNa: boolean) => {
+                        for (const questionId of amountQuestionIds) {
+                          await toggleNA(questionId, nextNa);
+                        }
+                      };
+
+                      const updateB4Row = (rowId: string, patch: Partial<B4PollutantRow>) => {
+                        setB4Rows((prev) => prev.map((row) => (row.id === rowId ? { ...row, ...patch } : row)));
+                      };
+
+                      const supabase = createSupabaseBrowserClient();
+
+                      const createNewPollutant = async () => {
+                        try {
+                          const { data, error } = await supabase.rpc('create_b4_pollutant_instance', {
+                            p_report_id: reportId,
+                            p_sort_order: null,
+                            p_label: null,
+                          });
+                          if (error) {
+                            console.error('Failed to create B4 pollutant instance:', error);
+                            return;
+                          }
+                          const instanceId = String(data ?? '').trim();
+                          setB4Rows((prev) => [...prev, { id: `b4-row-${crypto.randomUUID()}`, pollutant: '', amount: '', medium: '', instanceId }]);
+                        } catch (err) {
+                          console.error('Error creating B4 pollutant instance:', err);
+                        }
+                      };
+
+                      const saveB4Pollutant = async (rowId: string, pollutantValue: string) => {
+                        const row = b4Rows.find((r) => r.id === rowId);
+                        if (!row || !row.instanceId) return;
+                        const typeOfPollutantQuestion = allB4Questions.find((q: any) =>
+                          String(q?.vsme_datapoint_id ?? '').toUpperCase() === 'TYPEOFPOLLUTANT'
+                        );
+                        if (!typeOfPollutantQuestion) return;
+                        const questionId = String(typeOfPollutantQuestion.question_id ?? '').trim();
+                        if (!questionId) return;
+                        try {
+                          await supabase.rpc('save_repeatable_b4_pollutant_answer', {
+                            p_report_id: reportId,
+                            p_question_id: questionId,
+                            p_repeatable_instance_id: row.instanceId,
+                            p_value_text: pollutantValue || null,
+                            p_value_numeric: null,
+                            p_value_integer: null,
+                            p_value_date: null,
+                            p_value_boolean: null,
+                            p_set_na: false,
+                            p_set_omitted: false,
+                            p_clear: !pollutantValue,
+                          });
+                          markB4RowSaved(rowId);
+                        } catch (err) {
+                          console.error('Error saving B4 pollutant:', err);
+                        }
+                      };
+
+                      const saveB4Amount = async (rowId: string) => {
+                        const row = b4Rows.find((r) => r.id === rowId);
+                        if (!row || !row.instanceId || !row.medium) return;
+                        const targetQuestion = amountQuestionByMedium[row.medium as Exclude<B4Medium, ''>];
+                        if (!targetQuestion) return;
+                        const questionId = String(targetQuestion.question_id ?? '').trim();
+                        if (!questionId) return;
+                        const amountValue = String(row.amount ?? '').trim();
+                        try {
+                          await supabase.rpc('save_repeatable_b4_pollutant_answer', {
+                            p_report_id: reportId,
+                            p_question_id: questionId,
+                            p_repeatable_instance_id: row.instanceId,
+                            p_value_text: null,
+                            p_value_numeric: amountValue ? parseFloat(amountValue) : null,
+                            p_value_integer: null,
+                            p_value_date: null,
+                            p_value_boolean: null,
+                            p_set_na: false,
+                            p_set_omitted: false,
+                            p_clear: !amountValue,
+                          });
+                          markB4RowSaved(rowId);
+                        } catch (err) {
+                          if (process.env.NODE_ENV !== 'production') {
+                            console.error('Error saving B4 amount:', err);
+                          }
+                        }
+                      };
+
+                      const changeB4Medium = async (rowId: string, newMedium: B4Medium) => {
+                        const row = b4Rows.find((r) => r.id === rowId);
+                        if (!row || !row.instanceId || !newMedium) return;
+                        const previousMedium = (row.previousMedium || row.medium || '') as B4Medium;
+                        const targetQuestion = amountQuestionByMedium[newMedium as Exclude<B4Medium, ''>];
+                        if (!targetQuestion) return;
+                        const nextQuestionId = String(targetQuestion.question_id ?? '').trim();
+                        if (!nextQuestionId) return;
+                        const amountValue = String(row.amount ?? '').trim();
+                        try {
+                          if (previousMedium && previousMedium !== newMedium) {
+                            const previousQuestion = amountQuestionByMedium[previousMedium as Exclude<B4Medium, ''>];
+                            const previousQuestionId = String(previousQuestion?.question_id ?? '').trim();
+                            if (previousQuestionId) {
+                              await supabase.rpc('save_repeatable_b4_pollutant_answer', {
+                                p_report_id: reportId,
+                                p_question_id: previousQuestionId,
+                                p_repeatable_instance_id: row.instanceId,
+                                p_value_text: null,
+                                p_value_numeric: null,
+                                p_value_integer: null,
+                                p_value_date: null,
+                                p_value_boolean: null,
+                                p_set_na: false,
+                                p_set_omitted: false,
+                                p_clear: true,
+                              });
                             }
                           }
 
-                          const raw = Array.isArray(parsed?.pollutant_options)
-                            ? parsed.pollutant_options
-                            : Array.isArray(parsed?.pollutantOptions)
-                              ? parsed.pollutantOptions
-                              : [];
-
-                          return raw
-                            .map((value: unknown) => String(value ?? '').trim())
-                            .filter((value: string) => value.length > 0);
-                        };
-
-                        const preferredCandidate = b4RuntimeSources
-                          .map((entry) => {
-                            const technical = entry.questions.find(isAmountOfEmissionsTable) ?? null;
-                            const options = technical ? extractPollutantOptions(technical?.config_jsonb) : [];
-                            return { source: entry.source, question: technical, options };
-                          })
-                          .find((entry) => entry.options.length > 0) ?? null;
-
-                        const anyCandidate = b4RuntimeSources
-                          .map((entry) => {
-                            const questionWithOptions = entry.questions.find((q: any) => extractPollutantOptions(q?.config_jsonb).length > 0) ?? null;
-                            const options = questionWithOptions ? extractPollutantOptions(questionWithOptions?.config_jsonb) : [];
-                            return { source: entry.source, question: questionWithOptions, options };
-                          })
-                          .find((entry) => entry.options.length > 0) ?? null;
-
-                        const sourceWithOptions = preferredCandidate ?? anyCandidate;
-
-                        const defaultPollutantOptions: string[] = [];
-                        const runtimePollutantOptions = sourceWithOptions?.options ?? [];
-                        const pollutantOptions: string[] = runtimePollutantOptions.length > 0
-                          ? runtimePollutantOptions
-                          : defaultPollutantOptions;
-
-                        const toggleB4DisclosureNa = async (nextNa: boolean) => {
-                          for (const questionId of amountQuestionIds) {
-                            await toggleNA(questionId, nextNa);
+                          if (amountValue) {
+                            await supabase.rpc('save_repeatable_b4_pollutant_answer', {
+                              p_report_id: reportId,
+                              p_question_id: nextQuestionId,
+                              p_repeatable_instance_id: row.instanceId,
+                              p_value_text: null,
+                              p_value_numeric: parseFloat(amountValue),
+                              p_value_integer: null,
+                              p_value_date: null,
+                              p_value_boolean: null,
+                              p_set_na: false,
+                              p_set_omitted: false,
+                              p_clear: false,
+                            });
                           }
+
+                          updateB4Row(rowId, { previousMedium: newMedium });
+                          markB4RowSaved(rowId);
+                        } catch (err) {
+                          console.error('Error changing B4 medium:', err);
+                        }
+                      };
+
+                      const toggleB4RowOmitted = async (rowId: string, nextOmitted: boolean) => {
+                        const row = b4Rows.find((r) => r.id === rowId);
+                        if (!row || !row.instanceId) return;
+
+                        const amountQuestionIdByMedium: Record<Exclude<B4Medium, ''>, string> = {
+                          Air: String(amountQuestionByMedium.Air?.question_id ?? '').trim(),
+                          Water: String(amountQuestionByMedium.Water?.question_id ?? '').trim(),
+                          Soil: String(amountQuestionByMedium.Soil?.question_id ?? '').trim(),
                         };
 
-                        const syncB4RowsToAnswers = async (rows: B4PollutantRow[]) => {
-                          const mediumList: Array<Exclude<B4Medium, ''>> = ['Air', 'Water', 'Soil'];
+                        const candidateQuestionIds = [
+                          typeOfPollutantQuestionId,
+                          amountQuestionIdByMedium.Air,
+                          amountQuestionIdByMedium.Water,
+                          amountQuestionIdByMedium.Soil,
+                        ].filter(Boolean);
 
-                          for (const medium of mediumList) {
-                            const targetQuestion = amountQuestionByMedium[medium];
-                            const questionId = String(targetQuestion?.question_id ?? '').trim();
-                            if (!questionId) continue;
+                        if (candidateQuestionIds.length === 0) return;
 
-                            const firstRowForMedium = rows.find((row) => row.medium === medium && String(row.amount ?? '').trim() !== '');
-                            if (!firstRowForMedium) {
-                              await clearAnswer(questionId);
+                        try {
+                          const { data: existingAnswers, error: existingAnswersError } = await supabase
+                            .from('disclosure_answer')
+                            .select('question_id, value_text, value_numeric, value_integer, value_date, value_boolean')
+                            .eq('report_id', reportId)
+                            .eq('repeatable_instance_id', row.instanceId)
+                            .in('question_id', candidateQuestionIds);
+
+                          if (existingAnswersError) {
+                            throw existingAnswersError;
+                          }
+
+                          const existingByQuestionId = new Map<string, {
+                            value_text: string | null;
+                            value_numeric: number | null;
+                            value_integer: number | null;
+                            value_date: string | null;
+                            value_boolean: boolean | null;
+                          }>();
+
+                          for (const answer of (existingAnswers ?? []) as Array<{
+                            question_id: string | null;
+                            value_text: string | null;
+                            value_numeric: number | null;
+                            value_integer: number | null;
+                            value_date: string | null;
+                            value_boolean: boolean | null;
+                          }>) {
+                            const qid = String(answer.question_id ?? '').trim();
+                            if (!qid) continue;
+                            existingByQuestionId.set(qid, {
+                              value_text: answer.value_text,
+                              value_numeric: answer.value_numeric,
+                              value_integer: answer.value_integer,
+                              value_date: answer.value_date,
+                              value_boolean: answer.value_boolean,
+                            });
+                          }
+
+                          const targetQuestionIds = new Set<string>(existingByQuestionId.keys());
+                          if (typeOfPollutantQuestionId) {
+                            targetQuestionIds.add(typeOfPollutantQuestionId);
+                          }
+                          if (row.medium) {
+                            const activeMediumQuestionId = String(amountQuestionByMedium[row.medium as Exclude<B4Medium, ''>]?.question_id ?? '').trim();
+                            if (activeMediumQuestionId) {
+                              targetQuestionIds.add(activeMediumQuestionId);
+                            }
+                          }
+
+                          for (const questionId of targetQuestionIds) {
+                            const existing = existingByQuestionId.get(questionId);
+
+                            if (nextOmitted) {
+                              await supabase.rpc('save_repeatable_b4_pollutant_answer', {
+                                p_report_id: reportId,
+                                p_question_id: questionId,
+                                p_repeatable_instance_id: row.instanceId,
+                                p_value_text: null,
+                                p_value_numeric: null,
+                                p_value_integer: null,
+                                p_value_date: null,
+                                p_value_boolean: null,
+                                p_set_na: false,
+                                p_set_omitted: true,
+                                p_clear: false,
+                              });
                               continue;
                             }
 
-                            await saveAnswer(questionId, targetQuestion?.answer_type ?? 'number', firstRowForMedium.amount);
+                            const textValue = String(existing?.value_text ?? '').trim();
+                            const hasTypedValue =
+                              (existing?.value_numeric !== null && existing?.value_numeric !== undefined)
+                              || (existing?.value_integer !== null && existing?.value_integer !== undefined)
+                              || textValue.length > 0
+                              || String(existing?.value_date ?? '').trim().length > 0
+                              || existing?.value_boolean === true
+                              || existing?.value_boolean === false;
+
+                            if (!hasTypedValue) {
+                              await supabase.rpc('save_repeatable_b4_pollutant_answer', {
+                                p_report_id: reportId,
+                                p_question_id: questionId,
+                                p_repeatable_instance_id: row.instanceId,
+                                p_value_text: null,
+                                p_value_numeric: null,
+                                p_value_integer: null,
+                                p_value_date: null,
+                                p_value_boolean: null,
+                                p_set_na: false,
+                                p_set_omitted: false,
+                                p_clear: true,
+                              });
+                              continue;
+                            }
+
+                            await supabase.rpc('save_repeatable_b4_pollutant_answer', {
+                              p_report_id: reportId,
+                              p_question_id: questionId,
+                              p_repeatable_instance_id: row.instanceId,
+                              p_value_text: (existing?.value_numeric === null && existing?.value_integer === null && String(existing?.value_date ?? '').trim().length === 0 && existing?.value_boolean === null)
+                                ? (textValue || null)
+                                : null,
+                              p_value_numeric: existing?.value_numeric ?? null,
+                              p_value_integer: existing?.value_integer ?? null,
+                              p_value_date: String(existing?.value_date ?? '').trim().length > 0 ? String(existing?.value_date) : null,
+                              p_value_boolean: existing?.value_boolean ?? null,
+                              p_set_na: false,
+                              p_set_omitted: false,
+                              p_clear: false,
+                            });
                           }
-                        };
 
-                        const updateB4Row = (rowId: string, patch: Partial<B4PollutantRow>) => {
-                          setB4Rows((prev) => prev.map((row) => (row.id === rowId ? { ...row, ...patch } : row)));
-                        };
+                          updateB4Row(rowId, { isOmitted: nextOmitted });
+                          setB4OpenRowOptionsId((current) => (current === rowId ? null : current));
+                          markB4RowSaved(rowId);
+                        } catch (err) {
+                          console.error('Error toggling B4 row omitted state:', err);
+                        }
+                      };
 
-                        const isPersistableMedium = (medium: B4Medium): medium is Exclude<B4Medium, ''> => {
-                          return medium === 'Air' || medium === 'Water' || medium === 'Soil';
-                        };
+                      const deleteB4Row = async (rowId: string) => {
+                        const row = b4Rows.find((r) => r.id === rowId);
+                        if (!row || !row.instanceId) return;
+                        try {
+                          await supabase.rpc('delete_b4_pollutant_instance', {
+                            p_report_id: reportId,
+                            p_repeatable_instance_id: row.instanceId,
+                          });
+                          const nextRows = b4Rows.filter((candidate) => candidate.id !== rowId);
+                          const ensuredRows = nextRows.length > 0
+                            ? nextRows
+                            : [{ id: `b4-row-${crypto.randomUUID()}`, pollutant: '', amount: '', medium: '' as B4Medium, instanceId: null }];
+                          setB4Rows(ensuredRows);
+                        } catch (err) {
+                          console.error('Error deleting B4 pollutant instance:', err);
+                        }
+                      };
 
-                        const duplicateMediumNotice = ['Air', 'Water', 'Soil']
-                          .map((medium) => {
-                            const rowsForMedium = b4Rows.filter((row) => row.medium === medium);
-                            return { medium, duplicates: Math.max(0, rowsForMedium.length - 1) };
-                          })
-                          .filter((entry) => entry.duplicates > 0);
+                      const b4MainCard = (
+                        <div className="mx-auto max-w-[640px]">
+                          <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
+                          <div className="px-1 pb-2 border-b border-gray-100">
+                            <div className="text-base font-semibold text-gray-900">Pollutants emitted to air, water and soil</div>
+                          </div>
 
-                        const remainingQuestions = visibleQuestions.filter((q: any) => {
-                          const questionId = String(q?.question_id ?? '').trim();
-                          if (!questionId) return false;
-                          if (amountQuestionIdSet.has(questionId)) return false;
-                          if (publicReferenceQuestionId && questionId === publicReferenceQuestionId) return false;
-                          return true;
-                        });
-
-                        return (
-                          <>
-                            <div className="relative left-1/2 w-[min(940px,calc(100vw-2rem))] max-w-4xl -translate-x-1/2 space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
-                              <div className="px-1 pb-2 border-b border-gray-100">
-                                <div className="text-base font-semibold text-gray-900">Pollutants emitted to air, water and soil</div>
+                          <div className="px-1 flex items-start justify-between gap-4">
+                            <p className="max-w-xl text-xs text-gray-500">
+                              Report pollutants only if your company is required by law or national regulation to report them to competent authorities, or if it already reports them voluntarily under an Environmental Management System. If your company does not report pollutant emissions, mark this disclosure as Not applicable.
+                            </p>
+                            <label className="inline-flex flex-shrink-0 items-center gap-2 whitespace-nowrap select-none cursor-pointer">
+                              <span className="text-xs font-normal text-gray-500">Not applicable</span>
+                              <div className="relative">
+                                <input
+                                  type="checkbox"
+                                  checked={disclosureNaActive}
+                                  onChange={(e) => { void toggleB4DisclosureNa(e.target.checked); }}
+                                  className="sr-only peer"
+                                />
+                                <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
+                                <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
                               </div>
+                            </label>
+                          </div>
 
-                              <div className="px-1 flex items-start justify-between gap-4">
-                                <p className="max-w-xl text-xs text-gray-500">
-                                  Report pollutants only if your company reports them to authorities or under an Environmental Management System. Otherwise mark this disclosure as Not applicable.
-                                </p>
-                                <label className="inline-flex flex-shrink-0 items-center gap-2 whitespace-nowrap select-none cursor-pointer">
-                                  <span className="text-xs font-normal text-gray-500">Not applicable</span>
-                                  <div className="relative">
-                                    <input
-                                      type="checkbox"
-                                      checked={disclosureNaActive}
-                                      onChange={(e) => { void toggleB4DisclosureNa(e.target.checked); }}
-                                      className="sr-only peer"
-                                    />
-                                    <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
-                                    <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
-                                  </div>
-                                </label>
-                              </div>
+                          {!disclosureNaActive ? (
+                            <>
+                              <div className="overflow-x-auto md:overflow-visible">
+                                <table className="w-full table-fixed border-separate border-spacing-0 text-left text-xs text-gray-900">
+                                  <colgroup>
+                                    <col />
+                                    <col className="w-[120px]" />
+                                    <col className="w-[160px]" />
+                                    <col className="w-[100px]" />
+                                  </colgroup>
+                                  <thead>
+                                    <tr>
+                                      <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Pollutant</th>
+                                      <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Amount</th>
+                                      <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Medium of release</th>
+                                      <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Actions</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {b4Rows.map((row) => {
+                                      const pollutantQuery = String(row.pollutant ?? '').trim().toLowerCase();
+                                      const filteredPollutantOptions = pollutantOptions.filter((opt: string) =>
+                                        String(opt ?? '').toLowerCase().includes(pollutantQuery),
+                                      );
+                                      const isPollutantOpen = b4OpenPollutantRowId === row.id;
+                                      const dropdownId = `b4-pollutant-dropdown-${row.id}`;
 
-                              {!disclosureNaActive ? (
-                                <>
-                                  <div className="overflow-x-auto md:overflow-visible">
-                                    <table className="w-full table-fixed border-separate border-spacing-0 text-left text-xs text-gray-900">
-                                      <colgroup>
-                                        <col className="w-[220px]" />
-                                        <col className="w-[160px]" />
-                                        <col className="w-[160px]" />
-                                        <col className="w-[120px]" />
-                                      </colgroup>
-                                      <thead>
-                                        <tr>
-                                          <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">
-                                            Pollutant
-                                            <div className="mt-0.5 text-[10px] font-normal text-gray-400">Select from list or type your own value</div>
-                                          </th>
-                                          <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Amount</th>
-                                          <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Medium of release</th>
-                                          <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Actions</th>
-                                        </tr>
-                                      </thead>
-                                      <tbody>
-                                        {b4Rows.map((row, rowIndex) => {
-                                          const canPersistMedium = isPersistableMedium(row.medium);
-                                          const pollutantQuery = String(row.pollutant ?? '').trim().toLowerCase();
-                                          const filteredPollutantOptions = pollutantOptions.filter((opt: string) =>
-                                            String(opt ?? '').toLowerCase().includes(pollutantQuery),
-                                          );
-                                          const isPollutantOpen = b4OpenPollutantRowId === row.id;
-                                          const dropdownId = `b4-pollutant-dropdown-${row.id}`;
-
-                                          return (
-                                            <tr key={row.id} className="align-middle hover:bg-gray-50 transition-colors">
-                                              <td className="relative px-2 py-2 border-b border-gray-200">
-                                                <div className="relative">
-                                                  <input
-                                                    type="text"
-                                                    value={row.pollutant}
-                                                    onChange={(e) => {
-                                                      updateB4Row(row.id, { pollutant: e.target.value });
-                                                      setB4OpenPollutantRowId(row.id);
-                                                      setB4PollutantHighlightIdx(-1);
-                                                    }}
-                                                    onFocus={() => {
-                                                      setB4OpenPollutantRowId(row.id);
-                                                      setB4PollutantHighlightIdx(-1);
-                                                    }}
-                                                    onBlur={() => {
-                                                      window.setTimeout(() => {
-                                                        setB4OpenPollutantRowId((current) => (current === row.id ? null : current));
-                                                      }, 80);
-                                                    }}
-                                                    onKeyDown={(e) => {
-                                                      if (e.key === 'ArrowDown') {
-                                                        e.preventDefault();
-                                                        setB4OpenPollutantRowId(row.id);
-                                                        setB4PollutantHighlightIdx((i) => {
-                                                          const next = filteredPollutantOptions.length > 0 ? Math.min(i + 1, filteredPollutantOptions.length - 1) : -1;
-                                                          window.setTimeout(() => { document.getElementById(`${dropdownId}-opt-${next}`)?.scrollIntoView({ block: 'nearest' }); }, 0);
-                                                          return next;
-                                                        });
-                                                      } else if (e.key === 'ArrowUp') {
-                                                        e.preventDefault();
-                                                        setB4PollutantHighlightIdx((i) => {
-                                                          const next = Math.max(i - 1, 0);
-                                                          window.setTimeout(() => { document.getElementById(`${dropdownId}-opt-${next}`)?.scrollIntoView({ block: 'nearest' }); }, 0);
-                                                          return next;
-                                                        });
-                                                      } else if (e.key === 'Enter') {
-                                                        if (b4PollutantHighlightIdx >= 0 && b4PollutantHighlightIdx < filteredPollutantOptions.length) {
-                                                          e.preventDefault();
-                                                          updateB4Row(row.id, { pollutant: filteredPollutantOptions[b4PollutantHighlightIdx] });
-                                                          setB4OpenPollutantRowId(null);
-                                                          setB4PollutantHighlightIdx(-1);
-                                                        }
-                                                      } else if (e.key === 'Escape') {
-                                                        setB4OpenPollutantRowId((current) => (current === row.id ? null : current));
-                                                        setB4PollutantHighlightIdx(-1);
-                                                      }
-                                                    }}
-                                                    aria-expanded={isPollutantOpen}
-                                                    aria-controls={dropdownId}
-                                                    className="h-8 w-full rounded border border-gray-300 bg-white pl-2.5 pr-6 py-1 text-xs text-gray-900"
-                                                    placeholder="Search or type pollutant..."
-                                                    autoComplete="off"
-                                                  />
-                                                  <span
-                                                    aria-hidden="true"
-                                                    onClick={() => setB4OpenPollutantRowId((current) => (current === row.id ? null : row.id))}
-                                                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-gray-500 text-sm leading-none cursor-pointer select-none"
-                                                  >▾</span>
-                                                </div>
+                                      return (
+                                        <tr key={row.id} className={[
+                                          'align-middle transition-colors',
+                                          row.isOmitted ? 'bg-amber-50/40' : 'hover:bg-gray-50',
+                                        ].join(' ')}>
+                                          <td className="relative px-2 py-2 border-b border-gray-200">
+                                            {row.isOmitted ? (
+                                              <div className="h-8 flex items-center rounded border border-amber-200 bg-amber-50 px-2.5 text-xs font-medium text-amber-700">
+                                                Omitted due to sensitive/confidential information
+                                              </div>
+                                            ) : (
+                                              <>
+                                                <input
+                                                  id={`b4-pollutant-input-${row.id}`}
+                                                  type="text"
+                                                  value={row.pollutant}
+                                                  onChange={(e) => {
+                                                    updateB4Row(row.id, { pollutant: e.target.value });
+                                                    setB4OpenPollutantRowId(row.id);
+                                                    void saveB4Pollutant(row.id, e.target.value);
+                                                  }}
+                                                  onFocus={() => setB4OpenPollutantRowId(row.id)}
+                                                  onBlur={() => {
+                                                    void saveB4Pollutant(row.id, row.pollutant);
+                                                    window.setTimeout(() => {
+                                                      setB4OpenPollutantRowId((current) => (current === row.id ? null : current));
+                                                    }, 80);
+                                                  }}
+                                                  onKeyDown={(e) => {
+                                                    if (e.key === 'Escape') {
+                                                      setB4OpenPollutantRowId((current) => (current === row.id ? null : current));
+                                                    }
+                                                  }}
+                                                  aria-expanded={isPollutantOpen}
+                                                  aria-controls={dropdownId}
+                                                  className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 pr-7 py-1 text-xs text-gray-900"
+                                                  placeholder="Search pollutant..."
+                                                  autoComplete="off"
+                                                />
+                                                <button
+                                                  type="button"
+                                                  aria-label="Open pollutant options"
+                                                  onMouseDown={(e) => {
+                                                    e.preventDefault();
+                                                    setB4OpenPollutantRowId(row.id);
+                                                    const input = document.getElementById(`b4-pollutant-input-${row.id}`) as HTMLInputElement | null;
+                                                    input?.focus();
+                                                  }}
+                                                  className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-500"
+                                                >
+                                                  <svg width="12" height="12" viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                                                    <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                                                  </svg>
+                                                </button>
                                                 {isPollutantOpen ? (
                                                   <div
                                                     id={dropdownId}
                                                     role="listbox"
-                                                    className="absolute left-2 right-2 top-[calc(100%+0.25rem)] z-40 max-h-56 overflow-y-auto rounded border border-gray-200 bg-white shadow-lg"
+                                                    className="absolute left-2 right-2 top-[calc(100%+0.25rem)] z-40 max-h-60 overflow-y-auto rounded border border-gray-200 bg-white shadow-lg"
                                                   >
-                                                    {filteredPollutantOptions.length > 0 ? filteredPollutantOptions.map((opt: string, optIdx: number) => (
+                                                    {filteredPollutantOptions.length > 0 ? filteredPollutantOptions.map((opt: string) => (
                                                       <button
                                                         key={`${row.id}-${opt}`}
-                                                        id={`${dropdownId}-opt-${optIdx}`}
                                                         type="button"
                                                         role="option"
-                                                        aria-selected={optIdx === b4PollutantHighlightIdx}
-                                                        onMouseEnter={() => setB4PollutantHighlightIdx(optIdx)}
                                                         onMouseDown={(e) => {
                                                           e.preventDefault();
                                                           updateB4Row(row.id, { pollutant: opt });
+                                                          void saveB4Pollutant(row.id, opt);
                                                           setB4OpenPollutantRowId(null);
-                                                          setB4PollutantHighlightIdx(-1);
                                                         }}
-                                                        className={`block w-full px-3 py-1.5 text-left text-xs text-gray-900 ${optIdx === b4PollutantHighlightIdx ? 'bg-blue-100' : 'hover:bg-blue-50'}`}
+                                                        className="block w-full px-2.5 py-1.5 text-left text-xs text-gray-900 hover:bg-blue-50"
                                                       >
                                                         {opt}
                                                       </button>
                                                     )) : (
-                                                      <div className="px-3 py-2 text-xs text-gray-500 italic">No match — your typed value will be saved as-is.</div>
+                                                      <div className="px-2.5 py-1.5 text-xs text-gray-500">No pollutants found</div>
                                                     )}
                                                   </div>
                                                 ) : null}
-                                              </td>
-                                              <td className="px-2 py-2 border-b border-gray-200">
-                                                <div className="flex items-center gap-1.5">
-                                                  <input
-                                                    type="number"
-                                                    value={row.amount}
-                                                    onChange={(e) => updateB4Row(row.id, { amount: e.target.value })}
-                                                    onBlur={() => { void syncB4RowsToAnswers(b4Rows); }}
-                                                    className="h-8 w-full rounded border border-gray-300 px-2.5 py-1 text-xs text-gray-900"
-                                                    placeholder="Enter amount"
-                                                  />
-                                                  <span className="text-xs text-gray-500 whitespace-nowrap">t</span>
-                                                </div>
-                                              </td>
-                                              <td className="px-2 py-2 border-b border-gray-200">
-                                                <select
-                                                  value={row.medium}
-                                                  onChange={(e) => {
-                                                    const nextRows = b4Rows.map((candidate) =>
-                                                      candidate.id === row.id ? { ...candidate, medium: e.target.value as B4Medium } : candidate,
-                                                    );
-                                                    setB4Rows(nextRows);
-                                                    void syncB4RowsToAnswers(nextRows);
+                                              </>
+                                            )}
+                                          </td>
+                                          <td className="px-2 py-2 border-b border-gray-200">
+                                            {row.isOmitted ? (
+                                              <div className="h-8 flex items-center text-xs text-amber-700">—</div>
+                                            ) : (
+                                              <div className="flex items-center gap-1.5">
+                                                <input
+                                                  type="number"
+                                                  value={row.amount}
+                                                  onChange={(e) => updateB4Row(row.id, { amount: e.target.value })}
+                                                  onBlur={() => { void saveB4Amount(row.id); }}
+                                                  className="h-8 w-[88px] rounded border border-gray-300 px-2 py-1 text-xs text-gray-900"
+                                                  placeholder="0"
+                                                />
+                                                <span className="text-xs text-gray-500 whitespace-nowrap">t</span>
+                                              </div>
+                                            )}
+                                          </td>
+                                          <td className="px-2 py-2 border-b border-gray-200">
+                                            {row.isOmitted ? (
+                                              <div className="h-8 flex items-center text-xs text-amber-700">—</div>
+                                            ) : (
+                                              <select
+                                                value={row.medium}
+                                                onChange={(e) => {
+                                                  const nextRows = b4Rows.map((candidate) =>
+                                                    candidate.id === row.id ? { ...candidate, medium: e.target.value as B4Medium } : candidate,
+                                                  );
+                                                  setB4Rows(nextRows);
+                                                  void changeB4Medium(row.id, e.target.value as B4Medium);
+                                                }}
+                                                className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                                              >
+                                                <option value="">Select medium</option>
+                                                <option value="Air">Air</option>
+                                                <option value="Water">Water</option>
+                                                <option value="Soil">Soil</option>
+                                              </select>
+                                            )}
+                                          </td>
+                                          <td className="px-2 py-2 border-b border-gray-200">
+                                            <div className="relative flex items-center gap-2 justify-end whitespace-nowrap" data-b4-row-options-root>
+                                              {b4Rows.length > 1 ? (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    void deleteB4Row(row.id);
                                                   }}
-                                                  className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                                                  className="rounded border border-red-200 px-1.5 py-1 text-[11px] font-medium text-red-600 hover:bg-red-50 whitespace-nowrap"
                                                 >
-                                                  <option value="">Select medium</option>
-                                                  <option value="Air">Air</option>
-                                                  <option value="Water">Water</option>
-                                                  <option value="Soil">Soil</option>
-                                                </select>
-                                              </td>
-                                              <td className="px-2 py-2 border-b border-gray-200">
-                                                <div className="flex items-center justify-end">
-                                                  {b4Rows.length > 1 ? (
-                                                    <button
-                                                      type="button"
-                                                      onClick={() => {
-                                                        const nextRows = b4Rows.filter((candidate) => candidate.id !== row.id);
-                                                        const ensuredRows = nextRows.length > 0
-                                                          ? nextRows
-                                                          : [{ id: `b4-row-${crypto.randomUUID()}`, pollutant: '', amount: '', medium: '' as B4Medium }];
-                                                        setB4Rows(ensuredRows);
-                                                        void syncB4RowsToAnswers(ensuredRows);
-                                                      }}
-                                                      className="rounded border border-red-200 px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50"
-                                                    >
-                                                      Delete row
-                                                    </button>
-                                                  ) : null}
+                                                  Delete row
+                                                </button>
+                                              ) : null}
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setB4OpenRowOptionsId((current) => (current === row.id ? null : row.id));
+                                                }}
+                                                className="group inline-flex h-6 w-6 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
+                                                aria-label="Row options"
+                                                title="Row options"
+                                              >
+                                                <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
+                                                  <span className="h-1 w-1 rounded-full bg-current" />
+                                                  <span className="h-1 w-1 rounded-full bg-current" />
+                                                  <span className="h-1 w-1 rounded-full bg-current" />
+                                                </span>
+                                              </button>
+                                              {b4OpenRowOptionsId === row.id ? (
+                                                <div className="absolute right-0 top-8 z-50 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg text-left">
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => { void toggleB4RowOmitted(row.id, row.isOmitted !== true); }}
+                                                    className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
+                                                  >
+                                                    {row.isOmitted ? 'Remove omitted mark' : 'Mark as omitted due to sensitive/confidential information'}
+                                                  </button>
                                                 </div>
-                                                {canPersistMedium && b4Rows.filter((candidate) => candidate.medium === row.medium).findIndex((candidate) => candidate.id === row.id) > 0 ? (
-                                                  <div className="mt-1 text-[11px] text-amber-700">Only the first row for this medium is currently persisted.</div>
-                                                ) : null}
-                                              </td>
-                                            </tr>
-                                          );
-                                        })}
-                                      </tbody>
-                                    </table>
-                                  </div>
+                                              ) : null}
+                                            </div>
+                                          </td>
+                                        </tr>
+                                      );
+                                    })}
+                                  </tbody>
+                                </table>
+                              </div>
 
-                                  <div className="px-1">
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setB4Rows((prev) => [...prev, { id: `b4-row-${crypto.randomUUID()}`, pollutant: '', amount: '', medium: '' }]);
-                                      }}
-                                      className="rounded border border-gray-300 px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50"
-                                    >
-                                      Add pollutant
-                                    </button>
-                                  </div>
+                              <div className="px-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void createNewPollutant();
+                                  }}
+                                  className="rounded border border-gray-300 px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                                >
+                                  Add pollutant
+                                </button>
+                              </div>
+                            </>
+                          ) : (
+                            <div className="px-1 py-2 text-sm font-medium text-gray-700">Marked as Not applicable (answer preserved)</div>
+                          )}
+                          </div>
+                        </div>
+                      );
 
-                                  {duplicateMediumNotice.length > 0 ? (
-                                    <div className="px-1 text-[11px] text-amber-700">
-                                      Current persistence stores one amount per medium (Air/Water/Soil). Additional rows with the same medium are kept in UI only.
+                      const b4MetadataCard = publicDisclosureQuestion ? (
+                        <div className="mx-auto mt-3 max-w-[640px]">
+                          <ul className="list-none p-0 m-0">
+                            <li key={publicDisclosureQuestionId} className="relative isolate">
+                              <div className="rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2" data-question-options-root>
+                                <div className="px-1">
+                                  <div className="flex items-start justify-between gap-3">
+                                    <div className="flex-1">
+                                      <div className="text-sm font-medium text-gray-900">Is this disclosure already publicly available?</div>
                                     </div>
-                                  ) : null}
-
-                                  {b4UrlQuestion ? (
-                                    <div className="px-1 pt-1">
-                                      <div className="text-xs font-semibold text-gray-700">Public report link or reference</div>
-                                      <div className="mt-1 text-xs text-gray-500">If there are multiple references, separate them with commas.</div>
-                                      <input
-                                        type="text"
-                                        value={answersById[publicReferenceQuestionId]?.value_text ?? ''}
-                                        onChange={(e) => {
-                                          const v = e.target.value;
-                                          setAnswersById((prev) => ({
-                                            ...prev,
-                                            [publicReferenceQuestionId]: {
-                                              ...(prev[publicReferenceQuestionId] ?? {}),
-                                              value_text: v,
-                                            },
-                                          }));
+                                    <div className="pt-0 relative flex flex-col gap-1 shrink-0">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setOpenQuestionOptionsId((current) => (current === publicDisclosureQuestionId ? null : publicDisclosureQuestionId));
                                         }}
-                                        onBlur={(e) => { void saveAnswer(publicReferenceQuestionId, b4UrlQuestion.answer_type ?? 'text', e.target.value); }}
-                                        className="mt-2 h-8 w-full rounded border border-gray-300 px-2.5 py-1 text-xs text-gray-900"
-                                        placeholder="https://... or report section"
-                                      />
+                                        className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
+                                        aria-label="Question options"
+                                        title="Question options"
+                                      >
+                                        <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
+                                          <span className="h-1 w-1 rounded-full bg-current" />
+                                          <span className="h-1 w-1 rounded-full bg-current" />
+                                          <span className="h-1 w-1 rounded-full bg-current" />
+                                        </span>
+                                      </button>
+                                      {pendingSensitiveConfirmById[publicDisclosureQuestionId] ? (
+                                        <div className="absolute right-0 top-full z-50 mt-2 w-80 rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
+                                          <div className="whitespace-normal text-xs text-gray-700">Marking this question as sensitive/confidential will remove 'Not applicable'. Continue?</div>
+                                          <div className="mt-2 flex items-center justify-end gap-2">
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                void toggleSensitive(publicDisclosureQuestionId, true, { clearNaOnMark: true });
+                                                setPendingSensitiveConfirmById((prev) => ({ ...prev, [publicDisclosureQuestionId]: false }));
+                                              }}
+                                              className="rounded bg-gray-900 px-2 py-1 text-xs text-white hover:bg-gray-800"
+                                            >
+                                              Confirm
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => setPendingSensitiveConfirmById((prev) => ({ ...prev, [publicDisclosureQuestionId]: false }))}
+                                              className="rounded border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50"
+                                            >
+                                              Cancel
+                                            </button>
+                                          </div>
+                                        </div>
+                                      ) : null}
+                                      {openQuestionOptionsId === publicDisclosureQuestionId ? (
+                                        <div className="absolute right-0 top-full z-50 mt-0.5 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              const questionId = publicDisclosureQuestionId;
+                                              const isNa = answersById[questionId]?.na === true;
+                                              const isSensitive = answersById[questionId]?.omitted_sensitive === true;
+                                              if (!isSensitive && isNa) {
+                                                setPendingSensitiveConfirmById((prev) => ({
+                                                  ...prev,
+                                                  [questionId]: true,
+                                                }));
+                                                setOpenQuestionOptionsId(null);
+                                                return;
+                                              }
+                                              void toggleSensitive(questionId, !isSensitive, {
+                                                clearNaOnMark: true,
+                                              });
+                                              setOpenQuestionOptionsId(null);
+                                            }}
+                                            className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
+                                          >
+                                            {publicDisclosureIsOmitted ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
+                                          </button>
+                                        </div>
+                                      ) : null}
+                                    </div>
+                                  </div>
+                                  <div className="mt-1 text-xs leading-5 text-gray-500">Select &quot;Yes&quot; if this information is published externally, for example on your website, in an annual report, or in a sustainability/environmental report. If you did not report any pollutant emissions in the table above, mark this question as Not applicable.</div>
+
+                                  {publicDisclosureIsOmitted ? (
+                                    <div className="mt-3 text-xs font-medium text-amber-700">
+                                      Omitted due to sensitive/confidential information
+                                    </div>
+                                  ) : (
+                                    <div className="mt-3 flex items-center gap-2">
+                                      <div className="min-w-0 flex-1">
+                                        {publicDisclosureIsNa ? (
+                                          <div className="text-xs text-gray-700 font-medium">
+                                            Marked as Not applicable (answer preserved)
+                                          </div>
+                                        ) : (
+                                          <div className="flex items-center gap-3">
+                                            <select
+                                              value={
+                                                publicDisclosureAnswer?.value_boolean === true
+                                                  ? 'true'
+                                                  : publicDisclosureAnswer?.value_boolean === false
+                                                    ? 'false'
+                                                    : ''
+                                              }
+                                              onChange={(e) => {
+                                                const v = e.target.value;
+                                                const boolVal = v === 'true' ? true : v === 'false' ? false : null;
+                                                setAnswersById((prev) => ({
+                                                  ...prev,
+                                                  [publicDisclosureQuestionId]: {
+                                                    ...(prev[publicDisclosureQuestionId] ?? {}),
+                                                    value_boolean: boolVal,
+                                                  },
+                                                }));
+                                                if (v !== '') {
+                                                  void saveAnswer(publicDisclosureQuestionId, 'boolean', boolVal);
+                                                }
+                                              }}
+                                              className="h-8 flex-1 rounded border border-gray-300 px-2.5 py-1 text-sm text-gray-900 bg-white"
+                                            >
+                                              <option value="">— Select —</option>
+                                              <option value="true">Yes</option>
+                                              <option value="false">No</option>
+                                            </select>
+                                          </div>
+                                        )}
+                                      </div>
+                                      <div className="ml-4 shrink-0 self-center">
+                                        <label className="inline-flex items-center gap-2 select-none cursor-pointer">
+                                          <span className="text-xs font-normal text-gray-500">Not applicable</span>
+                                          <div className="relative">
+                                            <input
+                                              type="checkbox"
+                                              checked={publicDisclosureIsNa}
+                                              onChange={(e) => {
+                                                void toggleNA(publicDisclosureQuestionId, e.target.checked);
+                                              }}
+                                              className="sr-only peer"
+                                            />
+                                            <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
+                                            <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
+                                          </div>
+                                        </label>
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  {publicDisclosureIsAnsweredTrue && !publicDisclosureIsNa && !publicDisclosureIsOmitted && publicReferenceQuestion ? (
+                                    <div className="mt-4 pt-4 border-t border-gray-200">
+                                      <div className="pl-2 flex items-start justify-between gap-3">
+                                        <div className="flex-1">
+                                          <div className="text-xs font-medium text-gray-700">{publicReferenceQuestion?.question_text || 'Please provide the relevant URL link or hyperlink of where this information is reported.'}</div>
+                                        </div>
+                                        <div className="pt-0.5 relative shrink-0">
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setOpenQuestionOptionsId((current) => (current === publicReferenceQuestionId ? null : publicReferenceQuestionId));
+                                            }}
+                                            className="group inline-flex h-6 w-6 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
+                                            aria-label="Question options"
+                                            title="Question options"
+                                          >
+                                            <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
+                                              <span className="h-1 w-1 rounded-full bg-current" />
+                                              <span className="h-1 w-1 rounded-full bg-current" />
+                                              <span className="h-1 w-1 rounded-full bg-current" />
+                                            </span>
+                                          </button>
+                                          {openQuestionOptionsId === publicReferenceQuestionId ? (
+                                            <div className="absolute right-0 top-full z-50 mt-0.5 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  const questionId = publicReferenceQuestionId;
+                                                  const isNa = answersById[questionId]?.na === true;
+                                                  const isSensitive = answersById[questionId]?.omitted_sensitive === true;
+                                                  if (!isSensitive && isNa) {
+                                                    setPendingSensitiveConfirmById((prev) => ({
+                                                      ...prev,
+                                                      [questionId]: true,
+                                                    }));
+                                                    setOpenQuestionOptionsId(null);
+                                                    return;
+                                                  }
+                                                  void toggleSensitive(questionId, !isSensitive, {
+                                                    clearNaOnMark: true,
+                                                  });
+                                                  setOpenQuestionOptionsId(null);
+                                                }}
+                                                className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
+                                              >
+                                                {publicReferenceIsOmitted ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
+                                              </button>
+                                            </div>
+                                          ) : null}
+                                          {pendingSensitiveConfirmById[publicReferenceQuestionId] ? (
+                                            <div className="absolute right-0 top-full z-50 mt-2 w-80 rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
+                                              <div className="whitespace-normal text-xs text-gray-700">Marking this question as sensitive/confidential will remove 'Not applicable'. Continue?</div>
+                                              <div className="mt-2 flex items-center justify-end gap-2">
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    void toggleSensitive(publicReferenceQuestionId, true, { clearNaOnMark: true });
+                                                    setPendingSensitiveConfirmById((prev) => ({ ...prev, [publicReferenceQuestionId]: false }));
+                                                  }}
+                                                  className="rounded bg-gray-900 px-2 py-1 text-xs text-white hover:bg-gray-800"
+                                                >
+                                                  Confirm
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => setPendingSensitiveConfirmById((prev) => ({ ...prev, [publicReferenceQuestionId]: false }))}
+                                                  className="rounded border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50"
+                                                >
+                                                  Cancel
+                                                </button>
+                                              </div>
+                                            </div>
+                                          ) : null}
+                                        </div>
+                                      </div>
+                                      <div className="mt-1 pl-2 text-xs leading-5 text-gray-500">Add one or more links or references where this information is reported. Enter each link on a new line.</div>
+
+                                      {publicReferenceIsOmitted ? (
+                                        <div className="mt-2 pl-2 text-xs font-medium text-amber-700">
+                                          Omitted due to sensitive/confidential information
+                                        </div>
+                                      ) : (
+                                        <div className="mt-2 pl-2 flex items-center gap-2">
+                                          <div className="flex-1 min-w-0">
+                                            {publicReferenceIsNa ? (
+                                              <div className="text-xs font-medium text-gray-700">
+                                                Marked as Not applicable (answer preserved)
+                                              </div>
+                                            ) : (
+                                              <textarea
+                                                value={publicReferenceAnswer?.value_text ?? ''}
+                                                onChange={(e) => {
+                                                  setAnswersById((prev) => ({
+                                                    ...prev,
+                                                    [publicReferenceQuestionId]: {
+                                                      ...(prev[publicReferenceQuestionId] ?? {}),
+                                                      value_text: e.target.value,
+                                                    },
+                                                  }));
+                                                }}
+                                                onBlur={(e) => {
+                                                  void saveAnswer(publicReferenceQuestionId, 'text', e.target.value);
+                                                }}
+                                                className="w-full min-h-[88px] px-2.5 py-2 text-sm text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400 resize-y"
+                                                placeholder="https://example.com&#10;https://another-link.com"
+                                              />
+                                            )}
+                                          </div>
+                                          <div className="ml-4 shrink-0 self-center">
+                                            <label className="inline-flex items-center gap-2 select-none cursor-pointer">
+                                              <span className="text-xs font-normal text-gray-500">Not applicable</span>
+                                              <div className="relative">
+                                                <input
+                                                  type="checkbox"
+                                                  checked={publicReferenceIsNa}
+                                                  onChange={(e) => {
+                                                    void toggleNA(publicReferenceQuestionId, e.target.checked);
+                                                  }}
+                                                  className="sr-only peer"
+                                                />
+                                                <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
+                                                <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
+                                              </div>
+                                            </label>
+                                          </div>
+                                        </div>
+                                      )}
                                     </div>
                                   ) : null}
-                                </>
-                              ) : (
-                                <div className="px-1 py-2 text-sm font-medium text-gray-700">Marked as Not applicable (answer preserved)</div>
-                              )}
-                            </div>
+                                </div>
+                              </div>
+                            </li>
+                          </ul>
+                        </div>
+                      ) : null;
 
-                            {remainingQuestions.map((q: any, idx: number) => renderQuestionCard(
-                              q,
-                              idx,
-                              remainingQuestions.length,
-                              'full',
-                              { noLeftAccent: normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2' },
-                            ))}
-                          </>
-                        );
-                      }
+                      const remainingQuestions = allB4Questions.filter((q: any) => {
+                        const questionId = String(q?.question_id ?? '').trim();
+                        if (!questionId) return false;
+                        if (b4CompositeQuestionIdSet.has(questionId)) return false;
+                        if (publicReferenceQuestionId && questionId === publicReferenceQuestionId) return false;
+                        if (publicDisclosureQuestionId && questionId === publicDisclosureQuestionId) return false;
+                        return true;
+                      });
+
+                      const remainingBlock = remainingQuestions.length > 0 ? (
+                        <>
+                          {remainingQuestions.map((q: any, idx: number) => renderQuestionCard(
+                            q,
+                            idx,
+                            Math.max(remainingQuestions.length, 1),
+                            'full',
+                            { noLeftAccent: normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2' },
+                          ))}
+                        </>
+                      ) : null;
+
+                      return (
+                        <>
+                          {b4MainCard}
+                          {b4MetadataCard}
+                          {remainingBlock}
+                        </>
+                      );
                     }
 
                     return visibleQuestions.map((q: any, idx: number) => renderQuestionCard(

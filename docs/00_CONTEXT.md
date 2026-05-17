@@ -875,6 +875,62 @@ cannot be marked as Omitted
 
 If Omitted is supported in a composite card, it applies only to the fact datapoint, not to technical members.
 
+20.1 B4 Pollutant Projection Pattern
+
+B4 pollutant disclosure uses a repeatable table-style UX flow with projection-based completion semantics.
+
+The underlying persistence model remains datapoint-based:
+
+- TypeOfPollutant
+- AmountOfEmissionToAir
+- AmountOfEmissionToWater
+- AmountOfEmissionToSoil
+
+However, completion semantics inside:
+
+get_vsme_ctas_for_report_v2
+
+are intentionally projection-based rather than raw datapoint-count based.
+
+Current B4 completion behavior includes:
+
+- ACTIVE medium projection
+- COMPLETE repeatable-row semantics
+- synthetic empty-table Missing projection
+- medium-level aggregation semantics
+- exclusion of TypeOfPollutant from completion totals
+
+Important clarification:
+
+Air / Water / Soil become completion-active only when at least one COMPLETE repeatable row exists for the corresponding medium.
+
+A COMPLETE row requires:
+
+- TypeOfPollutant answered
+- corresponding medium datapoint answered
+- same repeatable_instance_id
+
+Partial draft rows:
+
+- do not count as Missing
+- do not activate completion scope
+- may disappear after refresh if not persisted
+
+Additional clarification:
+
+Multiple rows for the same medium do not multiply completion totals.
+
+Completion semantics track disclosure coverage per medium, not raw row count.
+
+Additional clarification:
+
+Public metadata datapoints:
+
+- PubliclyAvailableDisclosure
+- URLOrLinkToThePubliclyAvailableDisclosure
+
+remain independent generic completion-bearing datapoints outside the pollutant projection logic.
+
 21. disclosure_answer JSONB metadata conventions
 
 value_jsonb is NOT NULL.
