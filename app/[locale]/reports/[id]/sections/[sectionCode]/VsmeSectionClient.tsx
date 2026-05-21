@@ -237,6 +237,11 @@ type B5SiteRow = {
   isOmitted?: boolean;
 };
 
+type B5LinkedSiteOption = {
+  id: string;
+  label: string;
+};
+
 type B1QuestionGroup = {
   id?: string;
   code?: string;
@@ -503,6 +508,7 @@ export default function VsmeSectionClient() {
   const b4SavedTimeoutsRef = useRef<Record<string, number | null>>({});
   const [b5Rows, setB5Rows] = useState<B5SiteRow[]>([]);
   const [b5Loading, setB5Loading] = useState(false);
+  const [b5LinkedSiteOptions, setB5LinkedSiteOptions] = useState<B5LinkedSiteOption[]>([]);
   const [b5SavedByRowId, setB5SavedByRowId] = useState<Record<string, boolean>>({});
   const [b5OpenRowMenuId, setB5OpenRowMenuId] = useState<string | null>(null);
   const [openSiteFieldOptionsKey, setOpenSiteFieldOptionsKey] = useState<string | null>(null);
@@ -584,6 +590,21 @@ export default function VsmeSectionClient() {
       document.removeEventListener('mousedown', onDocumentPointerDown);
     };
   }, [b4OpenRowOptionsId]);
+
+  useEffect(() => {
+    if (!b5OpenRowMenuId) return;
+
+    const onDocumentPointerDown = (event: MouseEvent) => {
+      const target = event.target as Element | null;
+      if (target?.closest('[data-b5-row-options-root]')) return;
+      setB5OpenRowMenuId(null);
+    };
+
+    document.addEventListener('mousedown', onDocumentPointerDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocumentPointerDown);
+    };
+  }, [b5OpenRowMenuId]);
 
   const markB4RowSaved = useCallback((rowId: string) => {
     setB4SavedByRowId((prev) => ({ ...prev, [rowId]: true }));
@@ -876,6 +897,91 @@ export default function VsmeSectionClient() {
   }, [normalizedSectionCode, reportId, sectionQuestions]);
 
   useEffect(() => {
+    if (normalizedSectionCode !== 'B5' || !reportId) {
+      setB5LinkedSiteOptions([]);
+      return;
+    }
+
+    let cancelled = false;
+    const supabase = createSupabaseBrowserClient();
+
+    (async () => {
+      try {
+        const { data: instancesData, error: instancesError } = await supabase
+          .from('report_repeatable_instance')
+          .select('id, sort_order, label, created_at, group_code')
+          .eq('report_id', reportId)
+          .eq('section_code', 'B1')
+          .order('sort_order', { ascending: true })
+          .order('created_at', { ascending: true })
+          .order('id', { ascending: true });
+
+        if (instancesError) throw instancesError;
+
+        const b1Instances = ((instancesData as any[]) ?? [])
+          .map((row: any) => ({
+            id: String(row?.id ?? '').trim(),
+            label: row?.label == null ? null : String(row.label).trim(),
+          }))
+          .filter((row) => row.id);
+
+        if (b1Instances.length === 0) {
+          if (!cancelled) setB5LinkedSiteOptions([]);
+          return;
+        }
+
+        const instanceIds = b1Instances.map((row) => row.id);
+        const { data: answersData, error: answersError } = await supabase
+          .from('disclosure_answer')
+          .select('repeatable_instance_id, value_text, disclosure_question:question_id(vsme_datapoint_id)')
+          .eq('report_id', reportId)
+          .in('repeatable_instance_id', instanceIds)
+          .not('repeatable_instance_id', 'is', null);
+
+        if (answersError) throw answersError;
+
+        const byInstance = new Map<string, { address: string; city: string }>();
+        for (const answer of (answersData as any[]) ?? []) {
+          const instanceId = String(answer?.repeatable_instance_id ?? '').trim();
+          if (!instanceId) continue;
+          const datapointId = normalizeDatapointId(answer?.disclosure_question?.vsme_datapoint_id);
+          if (datapointId !== 'ADDRESSOFSITE' && datapointId !== 'CITYOFSITE') continue;
+
+          const existing = byInstance.get(instanceId) ?? { address: '', city: '' };
+          const value = String(answer?.value_text ?? '').trim();
+          if (datapointId === 'ADDRESSOFSITE') existing.address = value;
+          if (datapointId === 'CITYOFSITE') existing.city = value;
+          byInstance.set(instanceId, existing);
+        }
+
+        const options: B5LinkedSiteOption[] = b1Instances.map((instance, idx) => {
+          const values = byInstance.get(instance.id);
+          const composed = [String(values?.address ?? '').trim(), String(values?.city ?? '').trim()]
+            .filter(Boolean)
+            .join(', ');
+          const label = composed || instance.label || `Site ${idx + 1}`;
+          return { id: instance.id, label };
+        });
+
+        if (!cancelled) {
+          setB5LinkedSiteOptions(options);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          if (process.env.NODE_ENV !== 'production') {
+            console.error('[B5] Failed to load linked site options:', error);
+          }
+          setB5LinkedSiteOptions([]);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [normalizedSectionCode, reportId]);
+
+  useEffect(() => {
     if (normalizedSectionCode !== 'B5') return;
     setB5Loading(true);
     const supabase = createSupabaseBrowserClient();
@@ -892,7 +998,16 @@ export default function VsmeSectionClient() {
           .order('sort_order', { ascending: true });
         
         if (instErr || !Array.isArray(instances)) {
-          if (!cancelled) setB5Rows([]);
+          if (!cancelled) {
+            setB5Rows([{
+              id: `b5-row-${crypto.randomUUID()}`,
+              linkedSiteInstanceId: null,
+              linkedSiteLabel: null,
+              relationChoice: null,
+              area: '',
+              isOmitted: false,
+            }]);
+          }
           if (!cancelled) setB5Loading(false);
           return;
         }
@@ -940,19 +1055,23 @@ export default function VsmeSectionClient() {
 
           // Relation logic
           let relationChoice: 'in' | 'near' | null = null;
-          if (inAns.value_boolean === true && nearAns.value_boolean === false) relationChoice = 'in';
-          else if (inAns.value_boolean === false && nearAns.value_boolean === true) relationChoice = 'near';
+          if (inAns.value_boolean === true) relationChoice = 'in';
+          else if (nearAns.value_boolean === true) relationChoice = 'near';
 
           // Omit logic (any omitted marks row omitted)
           const isOmitted = !!(areaAns.value_jsonb?.omitted_sensitive || inAns.value_jsonb?.omitted_sensitive || nearAns.value_jsonb?.omitted_sensitive);
 
           // Linked site (metadata)
-          const linkedSiteInstanceId = areaAns.value_jsonb?.linked_site_id ?? null;
+          const linkedSiteInstanceId =
+            areaAns.value_jsonb?.linked_site_id
+            ?? inAns.value_jsonb?.linked_site_id
+            ?? nearAns.value_jsonb?.linked_site_id
+            ?? null;
 
           return {
             id: iid,
             linkedSiteInstanceId,
-            linkedSiteLabel: null,
+            linkedSiteLabel: String(inst?.label ?? '').trim() || null,
             relationChoice,
             area: areaAns.value_numeric != null ? String(areaAns.value_numeric) : '',
             isOmitted,
@@ -960,7 +1079,14 @@ export default function VsmeSectionClient() {
         });
 
         if (!cancelled) {
-          setB5Rows(rows);
+          setB5Rows(rows.length > 0 ? rows : [{
+            id: `b5-row-${crypto.randomUUID()}`,
+            linkedSiteInstanceId: null,
+            linkedSiteLabel: null,
+            relationChoice: null,
+            area: '',
+            isOmitted: false,
+          }]);
           setB5Loading(false);
         }
       } catch (error) {
@@ -968,7 +1094,14 @@ export default function VsmeSectionClient() {
           if (process.env.NODE_ENV !== 'production') {
             console.error('[B5] Failed to load B5 rows:', error);
           }
-          setB5Rows([]);
+          setB5Rows([{
+            id: `b5-row-${crypto.randomUUID()}`,
+            linkedSiteInstanceId: null,
+            linkedSiteLabel: null,
+            relationChoice: null,
+            area: '',
+            isOmitted: false,
+          }]);
           setB5Loading(false);
         }
       }
@@ -1721,16 +1854,9 @@ export default function VsmeSectionClient() {
       return null;
     }
 
-    // Suppress standalone rendering of B5 composite datapoints
-    const B5_COMPOSITE_DP_IDS = new Set([
-      'SITELOCATEDINABIODIVERSITYSENSITIVEAREA',
-      'SITELOCATEDNEARABIODIVERSITYSENSITIVEAREA',
-    ]);
     const visibleNonTechnical = sectionQuestions.filter((q: any) => {
       const questionId = String((q as any)?.question_id ?? '').trim();
       if (!questionId) return false;
-      const dpId = String(q?.vsme_datapoint_id ?? '').toUpperCase();
-      if (normalizedSectionCode === 'B5' && B5_COMPOSITE_DP_IDS.has(dpId)) return false;
       const isTechnicalQuestion = b1QuestionGroupItems.some((item: any) => {
         const itemQuestionId = String(item?.question_id ?? '').trim();
         const role = String(item?.role ?? '').trim().toLowerCase();
@@ -3757,6 +3883,7 @@ export default function VsmeSectionClient() {
       compactShellClassName?: string;
       noLeftAccent?: boolean;
       hideProgressCounter?: boolean;
+      showProgressPlaceholder?: boolean;
       inlineRow?: boolean;
       inlineLabel?: string;
       inlineStateKey?: string;
@@ -3772,6 +3899,7 @@ export default function VsmeSectionClient() {
     const compactShellClassName = options?.compactShellClassName ?? null;
     const noLeftAccent = options?.noLeftAccent === true;
     const hideProgressCounter = options?.hideProgressCounter === true;
+    const showProgressPlaceholder = options?.showProgressPlaceholder === true;
     const inlineRow = options?.inlineRow === true;
     const inlineStateKey = String(options?.inlineStateKey ?? '').trim();
     const isInlineUiOnly = inlineRow && inlineStateKey.length > 0;
@@ -4191,7 +4319,7 @@ export default function VsmeSectionClient() {
             ) : (
               <div className={isB1CompanySizeCard ? 'grid grid-cols-[50px_minmax(0,1fr)_36px] gap-x-2 items-start' : 'grid grid-cols-[56px_minmax(0,1fr)_36px] gap-x-3 items-start'}>
                 <div className="col-start-1 row-start-1 pt-0.5">
-                  {!hideProgressCounter ? <span className={numberTextClass}>{idx + 1}/{total}</span> : null}
+                  {!hideProgressCounter ? <span className={numberTextClass}>{idx + 1}/{total}</span> : (showProgressPlaceholder ? <div className="ml-3 mt-1.5 h-1.5 w-1.5 rounded-full bg-gray-300" aria-hidden="true" /> : null)}
                 </div>
                 <div className="col-start-2 row-start-1 min-w-0">
                   {!hideQuestionTitle && (
@@ -6193,6 +6321,19 @@ export default function VsmeSectionClient() {
                   }
 
                   const hiddenQuestionIds = b3ComputedTotalsModel.hiddenQuestionIds;
+                  const b5TableDatapointIds = new Set([
+                    'AREAOFSITEINBIODIVERSITYSENSITIVEAREA',
+                    'SITELOCATEDINABIODIVERSITYSENSITIVEAREA',
+                    'SITELOCATEDNEARABIODIVERSITYSENSITIVEAREA',
+                  ]);
+                  // Guidance text enrichment for known B5 standalone datapoints (not used for filtering)
+                  const b5LandUseGuidanceByDatapoint: Record<string, string> = {
+                    TOTALUSEOFLAND: 'Enter the total land area used by your company during the reporting year.',
+                    TOTALSEALEDAREA: 'Enter the total sealed or impervious area, such as buildings, paved areas, roads or parking areas.',
+                    TOTALNATUREORIENTEDAREAONSITE: 'Enter the nature-oriented area located on your own sites, such as green areas, planted zones or natural habitats.',
+                    TOTALNATUREORIENTEDAREAONASITE: 'Enter the nature-oriented area located on your own sites, such as green areas, planted zones or natural habitats.',
+                    TOTALNATUREORIENTEDAREAOFFSITE: 'Enter the nature-oriented area managed outside your own sites, such as restoration or compensation areas.',
+                  };
                   let runningIndex = 0;
                   const visibleGroups = sectionRenderModel.grouped.map((group) => {
                     const visibleQuestions = group.visibleQuestions.filter((q: any) => {
@@ -6202,12 +6343,44 @@ export default function VsmeSectionClient() {
                     return { ...group, visibleQuestions };
                   }).filter((group) => group.visibleQuestions.length > 0);
 
+                  // Base standalone questions: for B5, pass everything except the 3 custom-table datapoints.
                   const standaloneQuestions = sectionRenderModel.standaloneQuestions.filter((q: any) => {
                     const questionId = String((q as any)?.question_id ?? '').trim();
+                    if (normalizedSectionCode === 'B5') {
+                      const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id);
+                      if (b5TableDatapointIds.has(datapointId)) return false;
+                      return !hiddenQuestionIds.has(questionId);
+                    }
+                    if (q?.config_jsonb?.mvp_hidden === true && q?.config_jsonb?.summary_category === 'B5_TOTALS') {
+                      return false;
+                    }
                     return !hiddenQuestionIds.has(questionId);
                   });
 
-                  const total = visibleGroups.reduce((acc, group) => acc + group.visibleQuestions.length, 0) + standaloneQuestions.length;
+                  // Generic renderer filter (B5 table datapoints are hidden only in generic cards)
+                  const filteredVisibleGroups = visibleGroups.map((group) => ({
+                    ...group,
+                    visibleQuestions: group.visibleQuestions.filter((q: any) => {
+                      const datapointId = normalizeDatapointId(q?.vsme_datapoint_id);
+                      if (normalizedSectionCode === 'B5' && b5TableDatapointIds.has(datapointId)) {
+                        return false;
+                      }
+                      if (normalizedSectionCode === 'B5' && q?.config_jsonb?.mvp_hidden === true && q?.config_jsonb?.summary_category === 'B5_TOTALS') {
+                        return false;
+                      }
+                      return true;
+                    }),
+                  })).filter((group) => group.visibleQuestions.length > 0);
+
+                  const filteredStandaloneQuestions = standaloneQuestions.filter((q: any) => {
+                    const datapointId = normalizeDatapointId(q?.vsme_datapoint_id);
+                    if (normalizedSectionCode === 'B5' && b5TableDatapointIds.has(datapointId)) {
+                      return false;
+                    }
+                    return true;
+                  });
+
+                  const total = filteredVisibleGroups.reduce((acc, group) => acc + group.visibleQuestions.length, 0) + filteredStandaloneQuestions.length;
 
                   if (normalizedSectionCode === 'B1') {
                     const companyInfoDatapoints = new Set([
@@ -6689,6 +6862,451 @@ export default function VsmeSectionClient() {
                         {renderedGroups}
                         {renderedSubsidiariesBlock}
                         {renderedStandalone}
+                      </>
+                    );
+                  }
+
+                  // B5: custom repeatable table renderer + generic remainder (without table datapoints)
+                  if (normalizedSectionCode === 'B5') {
+                    const allB5Questions = [
+                      ...visibleGroups.flatMap((g) => g.visibleQuestions as any[]),
+                      ...(standaloneQuestions as any[]),
+                    ];
+
+                    const b5QuestionIdByDatapoint: Record<string, string> = {};
+                    for (const q of allB5Questions) {
+                      const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id);
+                      const questionId = String((q as any)?.question_id ?? '').trim();
+                      if (!datapointId || !questionId) continue;
+                      if (
+                        datapointId === 'AREAOFSITEINBIODIVERSITYSENSITIVEAREA' ||
+                        datapointId === 'SITELOCATEDINABIODIVERSITYSENSITIVEAREA' ||
+                        datapointId === 'SITELOCATEDNEARABIODIVERSITYSENSITIVEAREA'
+                      ) {
+                        b5QuestionIdByDatapoint[datapointId] = questionId;
+                      }
+                    }
+
+                    const b5NaQuestionIds = Object.values(b5QuestionIdByDatapoint).filter(Boolean);
+                    const b5TableNaActive = b5NaQuestionIds.some((questionId) => answersById[questionId]?.na === true);
+                    const b5HasOmittedRow = b5Rows.some((row) => row.isOmitted === true);
+
+                    const toggleB5TableNa = async (nextNa: boolean) => {
+                      for (const questionId of b5NaQuestionIds) {
+                        await toggleNA(questionId, nextNa);
+                      }
+                    };
+
+                    const linkedSiteLabelById = new Map(b5LinkedSiteOptions.map((opt) => [opt.id, opt.label]));
+                    const isUuid = (value: string) =>
+                      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+                    const b5SelectedSiteIds = new Set(
+                      b5Rows
+                        .map((r) => String(r.linkedSiteInstanceId ?? '').trim())
+                        .filter((id) => id.length > 0),
+                    );
+                    const b5AllSitesSelected =
+                      b5LinkedSiteOptions.length > 0 &&
+                      b5SelectedSiteIds.size >= b5LinkedSiteOptions.length;
+                    const b5DisableAddSite = b5LinkedSiteOptions.length === 0 || b5AllSitesSelected;
+                    const b5AddSiteHelperText =
+                      b5LinkedSiteOptions.length === 0
+                        ? 'Add sites first in B1 - Basis for preparation.'
+                        : b5AllSitesSelected
+                          ? 'All available B1 sites are already selected.'
+                          : 'New sites can be added in B1 - Basis for preparation.';
+
+                    const saveB5Row = async (row: B5SiteRow, updates: Partial<B5SiteRow>) => {
+                      if (!reportId || !row.id) return;
+                      const rowErrorKey = `b5:${row.id}`;
+                      setB5SavedByRowId((prev) => ({ ...prev, [row.id]: true }));
+                      setErrorById((prev) => ({ ...prev, [rowErrorKey]: null }));
+                      const supabase = createSupabaseBrowserClient();
+                      try {
+                        let resolvedInstanceId = row.id;
+                        if (row.id.startsWith('b5-row-')) {
+                          const createPayload = {
+                            p_report_id: reportId,
+                            p_linked_site_repeatable_instance_id: updates.linkedSiteInstanceId ?? row.linkedSiteInstanceId,
+                          };
+                          const { data: createdId, error: createError } = await supabase.rpc('create_b5_site_instance', createPayload);
+                          if (createError) {
+                            const message = createError.message ?? JSON.stringify(createError);
+                            console.error('B5 create_b5_site_instance failed', { error: createError, payload: createPayload, rowId: row.id });
+                            throw new Error(message);
+                          }
+                          resolvedInstanceId = String(createdId ?? '').trim();
+                          if (!resolvedInstanceId) {
+                            throw new Error('Failed to create B5 instance id');
+                          }
+                          setB5Rows((prev) => prev.map((r) => (
+                            r.id === row.id ? { ...r, id: resolvedInstanceId } : r
+                          )));
+                        }
+
+                        const updatedLinkedSiteId = updates.linkedSiteInstanceId !== undefined
+                          ? updates.linkedSiteInstanceId
+                          : row.linkedSiteInstanceId;
+                        const updatedRelationChoice = updates.relationChoice !== undefined
+                          ? updates.relationChoice
+                          : row.relationChoice;
+                        const updatedArea = updates.area !== undefined ? updates.area : row.area;
+                        const areaText = String(updatedArea ?? '').trim();
+                        const areaNumeric = areaText.length > 0 ? parseFloat(areaText) : null;
+                        const shouldClearRow =
+                          updates.isOmitted !== true
+                          && !String(updatedLinkedSiteId ?? '').trim()
+                          && !String(updatedRelationChoice ?? '').trim()
+                          && areaText.length === 0;
+                        const params: Record<string, any> = {
+                          p_report_id: reportId,
+                          p_b5_repeatable_instance_id: resolvedInstanceId,
+                          p_linked_site_repeatable_instance_id: shouldClearRow ? null : updatedLinkedSiteId,
+                          p_area_numeric: shouldClearRow ? null : areaNumeric,
+                          p_relation_choice: shouldClearRow
+                            ? 'clear'
+                            : (updates.relationChoice !== undefined && updates.relationChoice === null
+                              ? 'clear'
+                              : updatedRelationChoice),
+                          p_set_omitted: updates.isOmitted === true,
+                          p_clear_row: shouldClearRow,
+                        };
+                        const { error: upsertError } = await supabase.rpc('upsert_b5_repeatable_row', params);
+                        if (upsertError) {
+                          const message = upsertError.message ?? JSON.stringify(upsertError);
+                          console.error('B5 upsert_b5_repeatable_row failed', { error: upsertError, payload: params, rowId: row.id, resolvedInstanceId });
+                          throw new Error(message);
+                        }
+                        setB5SavedByRowId((prev) => ({ ...prev, [row.id]: false, [resolvedInstanceId]: false }));
+                        setErrorById((prev) => ({ ...prev, [rowErrorKey]: null, [`b5:${resolvedInstanceId}`]: null }));
+                        await refreshCta();
+                      } catch (error) {
+                        const message = error instanceof Error ? error.message : String(error);
+                        setB5SavedByRowId((prev) => ({ ...prev, [row.id]: false }));
+                        setErrorById((prev) => ({ ...prev, [rowErrorKey]: message }));
+                        console.error('B5 save row failed', {
+                          error,
+                          rowId: row.id,
+                          updates,
+                        });
+                      }
+                    };
+
+                    const toggleB5Omitted = async (row: B5SiteRow, nextOmitted: boolean) => {
+                      setB5Rows((prev) => prev.map((r) => (r.id === row.id ? { ...r, isOmitted: nextOmitted } : r)));
+                      await saveB5Row(row, { isOmitted: nextOmitted });
+                    };
+
+                    const createNewB5Row = () => {
+                      setB5Rows((prev) => {
+                        const hasEmptyDraft = prev.some((r) => {
+                          const rowId = String(r.id ?? '').trim();
+                          const areaValue = String(r.area ?? '').trim();
+                          return (
+                            !isUuid(rowId) &&
+                            !String(r.linkedSiteInstanceId ?? '').trim() &&
+                            !String(r.relationChoice ?? '').trim() &&
+                            areaValue.length === 0 &&
+                            r.isOmitted !== true
+                          );
+                        });
+                        if (hasEmptyDraft) return prev;
+                        return [
+                          ...prev,
+                          {
+                            id: `b5-row-${crypto.randomUUID()}`,
+                            linkedSiteInstanceId: null,
+                            linkedSiteLabel: null,
+                            relationChoice: null,
+                            area: null,
+                            isOmitted: false,
+                          },
+                        ];
+                      });
+                    };
+
+                    const deleteB5Row = async (rowId: string) => {
+                      const row = b5Rows.find((r) => r.id === rowId);
+                      if (!row) return;
+                      if (!isUuid(String(row.id ?? '').trim())) {
+                        setB5Rows((prev) => prev.filter((r) => r.id !== rowId));
+                        return;
+                      }
+                      if (reportId) {
+                        const supabase = createSupabaseBrowserClient();
+                        const deletePayload = {
+                          p_report_id: reportId,
+                          p_b5_repeatable_instance_id: row.id,
+                        };
+                        try {
+                          const { error: deleteError } = await supabase.rpc('delete_b5_site_instance', deletePayload);
+                          if (deleteError) {
+                            const message = deleteError.message ?? JSON.stringify(deleteError);
+                            console.error('B5 delete_b5_site_instance failed', { error: deleteError, payload: deletePayload, rowId });
+                            throw new Error(message);
+                          }
+                          setB5Rows((prev) => prev.filter((r) => r.id !== rowId));
+                          setErrorById((prev) => ({ ...prev, [`b5:${row.id}`]: null }));
+                          await refreshCta();
+                        } catch (error) {
+                          const message = error instanceof Error ? error.message : String(error);
+                          setErrorById((prev) => ({ ...prev, [`b5:${row.id}`]: message }));
+                          console.error('B5 delete row failed', { error, rowId: row.id });
+                        }
+                      }
+                    };
+
+                    const b5TableBlock = b5Loading ? (
+                      <div className="mx-auto max-w-[640px] p-4 text-center text-sm text-gray-500">Loading B5 data...</div>
+                    ) : (
+                      <div className="mx-auto max-w-[640px] mt-4 mb-6 rounded-lg shadow border border-gray-200 border-l-[3px] border-l-blue-400 bg-white p-4">
+                        <div className="mb-3">
+                          <h3 className="text-sm font-semibold text-gray-900">Biodiversity-Sensitive Sites</h3>
+                        </div>
+                        <div className="px-1 flex items-start justify-between gap-4">
+                          <p className="max-w-xl text-xs text-gray-500">
+                            Report sites located in or near biodiversity-sensitive areas. Select a site from the sites reported in B1, then enter the area and relation.
+                          </p>
+                          <label
+                            className={[
+                              'inline-flex flex-shrink-0 items-center gap-2 whitespace-nowrap select-none',
+                              b5HasOmittedRow ? 'cursor-not-allowed opacity-60' : 'cursor-pointer',
+                            ].join(' ')}
+                          >
+                            <span className="text-xs font-normal text-gray-500">Not applicable</span>
+                            <div className="relative">
+                              <input
+                                type="checkbox"
+                                checked={b5TableNaActive}
+                                onChange={(e) => {
+                                  if (b5HasOmittedRow) return;
+                                  void toggleB5TableNa(e.target.checked);
+                                }}
+                                className="sr-only peer"
+                                disabled={b5HasOmittedRow}
+                                title={b5HasOmittedRow ? 'Clear omitted state before marking this disclosure as N/A' : undefined}
+                              />
+                              <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
+                              <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
+                            </div>
+                          </label>
+                        </div>
+
+                        {!b5TableNaActive ? (
+                          <>
+                            <div className="overflow-x-auto md:overflow-visible">
+                              <table className="w-full table-fixed border-separate border-spacing-0 text-left text-xs text-gray-900">
+                                <colgroup>
+                                  <col className="w-[180px]" />
+                                  <col className="w-[130px]" />
+                                  <col className="w-[210px]" />
+                                  <col className="w-[100px]" />
+                                </colgroup>
+                                <thead>
+                                  <tr>
+                                    <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Site</th>
+                                    <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Area (ha)</th>
+                                    <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Relation</th>
+                                    <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Actions</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {b5Rows.map((row) => {
+                                    const selectedInOtherRows = new Set(
+                                      b5Rows
+                                        .filter((r) => r.id !== row.id)
+                                        .map((r) => String(r.linkedSiteInstanceId ?? '').trim())
+                                        .filter((id) => id.length > 0),
+                                    );
+                                    const rowSiteOptions = b5LinkedSiteOptions.filter((opt) => {
+                                      if (opt.id === row.linkedSiteInstanceId) return true;
+                                      return !selectedInOtherRows.has(opt.id);
+                                    });
+                                    const rowHasNoAvailableSites = rowSiteOptions.length === 0;
+
+                                    return (
+                                    <tr key={row.id} className={[
+                                      'align-middle transition-colors',
+                                      row.isOmitted ? 'bg-amber-50/40' : 'hover:bg-gray-50',
+                                    ].join(' ')}>
+                                      {row.isOmitted ? (
+                                        <td colSpan={3} className="px-2 py-2 border-b border-gray-200">
+                                          <div className="h-8 flex items-center rounded border border-amber-200 bg-amber-50 px-2.5 text-xs font-medium text-amber-700">
+                                            Omitted due to sensitive/confidential information
+                                          </div>
+                                        </td>
+                                      ) : (
+                                        <>
+                                          <td className="px-2 py-2 border-b border-gray-200">
+                                          <select
+                                            value={row.linkedSiteInstanceId ?? ''}
+                                            onChange={(e) => {
+                                              const nextId = String(e.target.value ?? '').trim() || null;
+                                              const nextLabel = nextId ? (linkedSiteLabelById.get(nextId) ?? row.linkedSiteLabel) : null;
+                                              setB5Rows((prev) => prev.map((r) => r.id === row.id ? { ...r, linkedSiteInstanceId: nextId, linkedSiteLabel: nextLabel ?? null } : r));
+                                              void saveB5Row(row, { linkedSiteInstanceId: nextId, linkedSiteLabel: nextLabel ?? null });
+                                            }}
+                                            disabled={row.isOmitted || b5LinkedSiteOptions.length === 0 || rowHasNoAvailableSites}
+                                            className="w-full px-2 py-1 border border-gray-300 rounded text-xs disabled:bg-gray-50 disabled:text-gray-500"
+                                          >
+                                            <option value="">{rowHasNoAvailableSites ? 'No available sites' : 'Select site'}</option>
+                                            {rowSiteOptions.map((opt) => (
+                                              <option key={opt.id} value={opt.id}>{opt.label}</option>
+                                            ))}
+                                          </select>
+                                          </td>
+                                          <td className="px-2 py-2 border-b border-gray-200">
+                                          <input
+                                            type="number"
+                                            step="0.01"
+                                            min="0"
+                                            placeholder="e.g., 25.5"
+                                            value={row.area ?? ''}
+                                            onChange={(e) => {
+                                              const newArea = e.target.value;
+                                              setB5Rows((prev) => prev.map((r) => r.id === row.id ? { ...r, area: newArea } : r));
+                                              void saveB5Row(row, { area: newArea });
+                                            }}
+                                            disabled={row.isOmitted}
+                                            className="w-full px-2 py-1 border border-gray-300 rounded text-xs disabled:bg-gray-50 disabled:text-gray-500"
+                                          />
+                                          </td>
+                                          <td className="px-2 py-2 border-b border-gray-200">
+                                          <select
+                                            value={row.relationChoice ?? ''}
+                                            onChange={(e) => {
+                                              const newChoice = e.target.value as 'in' | 'near' | null;
+                                              setB5Rows((prev) => prev.map((r) => r.id === row.id ? { ...r, relationChoice: newChoice || null } : r));
+                                              void saveB5Row(row, { relationChoice: newChoice || null });
+                                            }}
+                                            disabled={row.isOmitted}
+                                            className="w-full px-2 py-1 border border-gray-300 rounded text-xs disabled:bg-gray-50 disabled:text-gray-500"
+                                          >
+                                            <option value="">Select...</option>
+                                            <option value="in">In biodiversity-sensitive area</option>
+                                            <option value="near">Near biodiversity-sensitive area</option>
+                                          </select>
+                                          </td>
+                                        </>
+                                      )}
+                                      <td className="px-2 py-2 border-b border-gray-200">
+                                        <div className="relative flex items-center gap-1 justify-end" data-b5-row-options-root>
+                                          {b5Rows.length > 1 ? (
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                void deleteB5Row(row.id);
+                                              }}
+                                              className="rounded border border-red-200 px-1.5 py-1 text-[11px] font-medium text-red-600 hover:bg-red-50 whitespace-nowrap"
+                                            >
+                                              Delete
+                                            </button>
+                                          ) : null}
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setB5OpenRowMenuId((current) => (current === row.id ? null : row.id));
+                                            }}
+                                            className="group inline-flex h-6 w-6 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
+                                            aria-label="Row options"
+                                          >
+                                            <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
+                                              <span className="h-1 w-1 rounded-full bg-current" />
+                                              <span className="h-1 w-1 rounded-full bg-current" />
+                                              <span className="h-1 w-1 rounded-full bg-current" />
+                                            </span>
+                                          </button>
+                                          {b5OpenRowMenuId === row.id ? (
+                                            <div className="absolute right-0 top-8 z-50 min-w-[220px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg text-left">
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  void toggleB5Omitted(row, row.isOmitted !== true);
+                                                  setB5OpenRowMenuId(null);
+                                                }}
+                                                className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
+                                              >
+                                                {row.isOmitted ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
+                                              </button>
+                                            </div>
+                                          ) : null}
+                                        </div>
+                                        {errorById[`b5:${row.id}`] ? (
+                                          <div className="mt-1 text-[11px] text-red-600" title={errorById[`b5:${row.id}`] ?? undefined}>
+                                            {errorById[`b5:${row.id}`]}
+                                          </div>
+                                        ) : null}
+                                      </td>
+                                    </tr>
+                                  );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                            <div className="mt-3 px-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  createNewB5Row();
+                                }}
+                                disabled={b5DisableAddSite}
+                                className={[
+                                  'rounded border px-2 py-1 text-xs font-medium',
+                                  b5DisableAddSite
+                                    ? 'border-gray-200 text-gray-400 cursor-not-allowed bg-gray-50'
+                                    : 'border-gray-300 text-gray-700 hover:bg-gray-50',
+                                ].join(' ')}
+                              >
+                                Add site
+                              </button>
+                              <div className="mt-1 text-[11px] text-gray-500">{b5AddSiteHelperText}</div>
+                            </div>
+                          </>
+                        ) : (
+                          <div className="px-1 py-2 text-sm font-medium text-gray-700">Marked as Not applicable (answer preserved)</div>
+                        )}
+                      </div>
+                    );
+
+                    // Suppress only the 3 custom-table datapoints; everything else renders as a standalone card.
+                    const remainingB5Questions = allB5Questions.filter((q: any) =>
+                      !b5TableDatapointIds.has(normalizeDatapointId(q?.vsme_datapoint_id))
+                    );
+
+                    const enrichB5Question = (q: any) => {
+                      const datapointId = normalizeDatapointId(q?.vsme_datapoint_id);
+                      const guidance = b5LandUseGuidanceByDatapoint[datapointId];
+                      const cleanQuestionText = String(q?.question_text ?? '').replace(/\s*\(aggregate\)\s*$/i, '').trim();
+                      const cleanTitle = String(q?.title ?? '').replace(/\s*\(aggregate\)\s*$/i, '').trim();
+                      return {
+                        ...q,
+                        ...(guidance ? { guidance_text: guidance } : {}),
+                        question_text: cleanQuestionText || q?.question_text,
+                        title: cleanTitle || q?.title,
+                      };
+                    };
+
+                    const remainingB5Block = remainingB5Questions.length > 0 ? (
+                      <div className="mx-auto mt-6 max-w-[640px]">
+                        <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
+                          <div className="border-b border-gray-100 px-1 pb-2 text-base font-semibold text-gray-900">Land use</div>
+                          <ul className="m-0 list-none space-y-2 p-0">
+                            {remainingB5Questions.map((q: any, idx: number) => renderQuestionCard(
+                              enrichB5Question(q),
+                              idx + 1,
+                              Math.max(sectionCompleteness.total, remainingB5Questions.length + 1),
+                              'full',
+                              { noLeftAccent: true, hideProgressCounter: true, showProgressPlaceholder: true },
+                            ))}
+                          </ul>
+                        </div>
+                      </div>
+                    ) : null;
+
+                    return (
+                      <>
+                        {b5TableBlock}
+                        {remainingB5Block}
                       </>
                     );
                   }
@@ -7483,16 +8101,20 @@ export default function VsmeSectionClient() {
                     );
                   }
 
-                  const renderedGroups = visibleGroups.map((group) => {
+                  const groupsForGenericRender = normalizedSectionCode === 'B5' ? filteredVisibleGroups : visibleGroups;
+
+                  const renderedGroups = groupsForGenericRender.map((group) => {
                     const startIndex = runningIndex;
                     runningIndex += group.visibleQuestions.length;
                     return renderGroup(group, startIndex, total);
                   });
 
                   const standaloneStartIndex = runningIndex;
-                  const renderedStandalone = standaloneQuestions.length > 0 ? (
+                  const standaloneForGenericRender = normalizedSectionCode === 'B5' ? filteredStandaloneQuestions : standaloneQuestions;
+
+                  const renderedStandalone = standaloneForGenericRender.length > 0 ? (
                     <ul className="space-y-2">
-                      {standaloneQuestions.map((q: any, idx: number) =>
+                      {standaloneForGenericRender.map((q: any, idx: number) =>
                         renderQuestionCard(
                           q,
                           standaloneStartIndex + idx,
@@ -8491,30 +9113,80 @@ export default function VsmeSectionClient() {
                     // ── B5 BIODIVERSITY-SENSITIVE AREAS TABLE ───────────────────────────────
 
                     if (normalizedSectionCode === 'B5') {
+                      const isUuid = (value: string) =>
+                        /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
                       const saveB5Row = async (row: B5SiteRow, updates: Partial<B5SiteRow>) => {
                         if (!reportId || !row.id) return;
+                        const rowErrorKey = `b5:${row.id}`;
                         setB5SavedByRowId((prev) => ({ ...prev, [row.id]: true }));
+                        setErrorById((prev) => ({ ...prev, [rowErrorKey]: null }));
                         const supabase = createSupabaseBrowserClient();
-                        const updatedArea = updates.area !== undefined ? updates.area : row.area;
-                        const areaNumeric = updatedArea && updatedArea !== '' ? parseFloat(updatedArea) : null;
-                        const params: Record<string, any> = {
-                          p_report_id: reportId,
-                          p_b5_repeatable_instance_id: row.id,
-                          p_linked_site_repeatable_instance_id: updates.linkedSiteInstanceId ?? row.linkedSiteInstanceId,
-                          p_area_numeric: areaNumeric,
-                          p_relation_choice: updates.relationChoice ?? row.relationChoice,
-                          p_set_omitted: updates.isOmitted === true,
-                          p_clear_row: false,
-                        };
                         try {
-                          await supabase.rpc('upsert_b5_repeatable_row', params);
-                          setB5SavedByRowId((prev) => ({ ...prev, [row.id]: false }));
+                          let resolvedInstanceId = row.id;
+                          if (row.id.startsWith('b5-row-')) {
+                            const createPayload = {
+                              p_report_id: reportId,
+                              p_linked_site_repeatable_instance_id: updates.linkedSiteInstanceId ?? row.linkedSiteInstanceId,
+                            };
+                            const { data: createdId, error: createError } = await supabase.rpc('create_b5_site_instance', createPayload);
+                            if (createError) {
+                              const message = createError.message ?? JSON.stringify(createError);
+                              console.error('B5 create_b5_site_instance failed', { error: createError, payload: createPayload, rowId: row.id });
+                              throw new Error(message);
+                            }
+                            resolvedInstanceId = String(createdId ?? '').trim();
+                            if (!resolvedInstanceId) {
+                              throw new Error('Failed to create B5 instance id');
+                            }
+                            setB5Rows((prev) => prev.map((r) => (
+                              r.id === row.id ? { ...r, id: resolvedInstanceId } : r
+                            )));
+                          }
+                          const updatedLinkedSiteId = updates.linkedSiteInstanceId !== undefined
+                            ? updates.linkedSiteInstanceId
+                            : row.linkedSiteInstanceId;
+                          const updatedRelationChoice = updates.relationChoice !== undefined
+                            ? updates.relationChoice
+                            : row.relationChoice;
+                          const updatedArea = updates.area !== undefined ? updates.area : row.area;
+                          const areaText = String(updatedArea ?? '').trim();
+                          const areaNumeric = areaText.length > 0 ? parseFloat(areaText) : null;
+                          const shouldClearRow =
+                            updates.isOmitted !== true
+                            && !String(updatedLinkedSiteId ?? '').trim()
+                            && !String(updatedRelationChoice ?? '').trim()
+                            && areaText.length === 0;
+                          const params: Record<string, any> = {
+                            p_report_id: reportId,
+                            p_b5_repeatable_instance_id: resolvedInstanceId,
+                            p_linked_site_repeatable_instance_id: shouldClearRow ? null : updatedLinkedSiteId,
+                            p_area_numeric: shouldClearRow ? null : areaNumeric,
+                            p_relation_choice: shouldClearRow
+                              ? 'clear'
+                              : (updates.relationChoice !== undefined && updates.relationChoice === null
+                                ? 'clear'
+                                : updatedRelationChoice),
+                            p_set_omitted: updates.isOmitted === true,
+                            p_clear_row: shouldClearRow,
+                          };
+                          const { error: upsertError } = await supabase.rpc('upsert_b5_repeatable_row', params);
+                          if (upsertError) {
+                            const message = upsertError.message ?? JSON.stringify(upsertError);
+                            console.error('B5 upsert_b5_repeatable_row failed', { error: upsertError, payload: params, rowId: row.id, resolvedInstanceId });
+                            throw new Error(message);
+                          }
+                          setB5SavedByRowId((prev) => ({ ...prev, [row.id]: false, [resolvedInstanceId]: false }));
+                          setErrorById((prev) => ({ ...prev, [rowErrorKey]: null, [`b5:${resolvedInstanceId}`]: null }));
                           await refreshCta();
                         } catch (error) {
-                          if (process.env.NODE_ENV !== 'production') {
-                            console.error('[B5] Failed to save row:', error);
-                          }
+                          const message = error instanceof Error ? error.message : String(error);
                           setB5SavedByRowId((prev) => ({ ...prev, [row.id]: false }));
+                          setErrorById((prev) => ({ ...prev, [rowErrorKey]: message }));
+                          console.error('B5 save row failed', {
+                            error,
+                            rowId: row.id,
+                            updates,
+                          });
                         }
                       };
 
@@ -8523,48 +9195,68 @@ export default function VsmeSectionClient() {
                       };
 
                       const createNewB5Row = () => {
-                        setB5Rows((prev) => [
-                          ...prev,
-                          {
-                            id: `b5-row-${crypto.randomUUID()}`,
-                            linkedSiteInstanceId: null,
-                            linkedSiteLabel: null,
-                            relationChoice: null,
-                            area: null,
-                            isOmitted: false,
-                          },
-                        ]);
+                        setB5Rows((prev) => {
+                          const hasEmptyDraft = prev.some((r) => {
+                            const rowId = String(r.id ?? '').trim();
+                            const areaValue = String(r.area ?? '').trim();
+                            return (
+                              !isUuid(rowId) &&
+                              !String(r.linkedSiteInstanceId ?? '').trim() &&
+                              !String(r.relationChoice ?? '').trim() &&
+                              areaValue.length === 0 &&
+                              r.isOmitted !== true
+                            );
+                          });
+                          if (hasEmptyDraft) return prev;
+                          return [
+                            ...prev,
+                            {
+                              id: `b5-row-${crypto.randomUUID()}`,
+                              linkedSiteInstanceId: null,
+                              linkedSiteLabel: null,
+                              relationChoice: null,
+                              area: null,
+                              isOmitted: false,
+                            },
+                          ];
+                        });
                       };
 
                       const deleteB5Row = async (rowId: string) => {
                         const row = b5Rows.find((r) => r.id === rowId);
-                        if (!row || !row.id.startsWith('b5-row-') || row.id.includes('b5-row-') && row.id.length > 30) {
-                          // Persisted row - call delete RPC
-                          if (reportId && row) {
-                            const supabase = createSupabaseBrowserClient();
-                            try {
-                              await supabase.rpc('delete_b5_site_instance', {
-                                p_report_id: reportId,
-                                p_b5_repeatable_instance_id: row.id,
-                              });
-                              setB5Rows((prev) => prev.filter((r) => r.id !== rowId));
-                              await refreshCta();
-                            } catch (error) {
-                              if (process.env.NODE_ENV !== 'production') {
-                                console.error('[B5] Failed to delete row:', error);
-                              }
-                            }
-                          }
-                        } else {
-                          // Unsaved local row - just remove from state
+                        if (!row) return;
+                        if (!isUuid(String(row.id ?? '').trim())) {
                           setB5Rows((prev) => prev.filter((r) => r.id !== rowId));
+                          return;
+                        }
+                        if (reportId) {
+                          const supabase = createSupabaseBrowserClient();
+                          const deletePayload = {
+                            p_report_id: reportId,
+                            p_b5_repeatable_instance_id: row.id,
+                          };
+                          try {
+                            const { error: deleteError } = await supabase.rpc('delete_b5_site_instance', deletePayload);
+                            if (deleteError) {
+                              const message = deleteError.message ?? JSON.stringify(deleteError);
+                              console.error('B5 delete_b5_site_instance failed', { error: deleteError, payload: deletePayload, rowId });
+                              throw new Error(message);
+                            }
+                            setB5Rows((prev) => prev.filter((r) => r.id !== rowId));
+                            setErrorById((prev) => ({ ...prev, [`b5:${row.id}`]: null }));
+                            await refreshCta();
+                          } catch (error) {
+                            const message = error instanceof Error ? error.message : String(error);
+                            setErrorById((prev) => ({ ...prev, [`b5:${row.id}`]: message }));
+                            console.error('B5 delete row failed', { error, rowId: row.id });
+                          }
                         }
                       };
 
                       const b5TableBlock = b5Loading ? (
                         <div className="mx-auto max-w-[640px] p-4 text-center text-sm text-gray-500">Loading B5 data...</div>
                       ) : (
-                        <div className="mx-auto max-w-[640px] mt-4 mb-6 bg-white rounded-xl border border-gray-200 shadow p-4">
+                        <div className="mx-auto max-w-[640px] mt-4 mb-6 rounded-lg shadow border border-gray-200 border-l-[3px] border-l-blue-400 bg-white p-4">
                           <div className="mb-4">
                             <h3 className="text-sm font-semibold text-gray-900">Biodiversity-Sensitive Sites</h3>
                           </div>
@@ -8580,7 +9272,7 @@ export default function VsmeSectionClient() {
                                 <tr>
                                   <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Area (ha)</th>
                                   <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Relation</th>
-                                  <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Site Link</th>
+                                  <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Site</th>
                                   <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Actions</th>
                                 </tr>
                               </thead>
@@ -8633,7 +9325,7 @@ export default function VsmeSectionClient() {
                                       )}
                                     </td>
                                     <td className="px-2 py-2 border-b border-gray-200">
-                                      <span className="text-xs text-gray-500">{row.linkedSiteLabel || '(none)'}</span>
+                                      <span className="text-xs text-gray-500">{row.linkedSiteLabel || 'Select site'}</span>
                                     </td>
                                     <td className="px-2 py-2 border-b border-gray-200">
                                       <div className="flex items-center gap-1 justify-end">
@@ -8677,6 +9369,11 @@ export default function VsmeSectionClient() {
                                           </div>
                                         ) : null}
                                       </div>
+                                      {errorById[`b5:${row.id}`] ? (
+                                        <div className="mt-1 text-[11px] text-red-600" title={errorById[`b5:${row.id}`] ?? undefined}>
+                                          {errorById[`b5:${row.id}`]}
+                                        </div>
+                                      ) : null}
                                     </td>
                                   </tr>
                                 ))}
@@ -8697,24 +9394,51 @@ export default function VsmeSectionClient() {
                         </div>
                       );
 
-                      // Filter out B5 composite datapoints from generic rendering
-                      const remainingB5Questions = visibleQuestions.filter((q: any) => {
+                      // Suppress only the 3 custom-table datapoints; everything else renders as a standalone card.
+                      const fallbackB5TableDatapointIds = new Set([
+                        'AREAOFSITEINBIODIVERSITYSENSITIVEAREA',
+                        'SITELOCATEDINABIODIVERSITYSENSITIVEAREA',
+                        'SITELOCATEDNEARABIODIVERSITYSENSITIVEAREA',
+                      ]);
+                      const fallbackB5GuidanceByDatapoint: Record<string, string> = {
+                        TOTALUSEOFLAND: 'Enter the total land area used by your company during the reporting year.',
+                        TOTALSEALEDAREA: 'Enter the total sealed or impervious area, such as buildings, paved areas, roads or parking areas.',
+                        TOTALNATUREORIENTEDAREAONSITE: 'Enter the nature-oriented area located on your own sites, such as green areas, planted zones or natural habitats.',
+                        TOTALNATUREORIENTEDAREAONASITE: 'Enter the nature-oriented area located on your own sites, such as green areas, planted zones or natural habitats.',
+                        TOTALNATUREORIENTEDAREAOFFSITE: 'Enter the nature-oriented area managed outside your own sites, such as restoration or compensation areas.',
+                      };
+                      const remainingB5Questions = visibleQuestions.filter((q: any) =>
+                        !fallbackB5TableDatapointIds.has(normalizeDatapointId(q?.vsme_datapoint_id))
+                      );
+
+                      const enrichB5Question = (q: any) => {
                         const datapointId = normalizeDatapointId(q?.vsme_datapoint_id);
-                        // Suppress composite boolean datapoints in B5 section (rendered in table)
-                        if (datapointId === 'SITELOCATEDINABIODIVERSITYSENSITIVEAREA') return false;
-                        if (datapointId === 'SITELOCATEDNEARABIODIVERSITYSENSITIVEAREA') return false;
-                        return true;
-                      });
+                        const guidance = fallbackB5GuidanceByDatapoint[datapointId];
+                        const cleanQuestionText = String(q?.question_text ?? '').replace(/\s*\(aggregate\)\s*$/i, '').trim();
+                        const cleanTitle = String(q?.title ?? '').replace(/\s*\(aggregate\)\s*$/i, '').trim();
+                        return {
+                          ...q,
+                          ...(guidance ? { guidance_text: guidance } : {}),
+                          question_text: cleanQuestionText || q?.question_text,
+                          title: cleanTitle || q?.title,
+                        };
+                      };
 
                       const remainingB5Block = remainingB5Questions.length > 0 ? (
-                        <>
-                          {remainingB5Questions.map((q: any, idx: number) => renderQuestionCard(
-                            q,
-                            idx,
-                            Math.max(remainingB5Questions.length, 1),
-                            'full',
-                          ))}
-                        </>
+                        <div className="mx-auto mt-6 max-w-[640px]">
+                          <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
+                            <div className="border-b border-gray-100 px-1 pb-2 text-base font-semibold text-gray-900">Land use</div>
+                            <ul className="m-0 list-none space-y-2 p-0">
+                              {remainingB5Questions.map((q: any, idx: number) => renderQuestionCard(
+                                enrichB5Question(q),
+                                idx + 1,
+                                Math.max(sectionCompleteness.total, remainingB5Questions.length + 1),
+                                'full',
+                                { noLeftAccent: true, hideProgressCounter: true, showProgressPlaceholder: true },
+                              ))}
+                            </ul>
+                          </div>
+                        </div>
                       ) : null;
 
                       return (
