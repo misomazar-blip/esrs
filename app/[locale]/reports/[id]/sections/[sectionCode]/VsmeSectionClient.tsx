@@ -234,6 +234,7 @@ type B5SiteRow = {
   linkedSiteLabel: string | null;
   relationChoice: 'in' | 'near' | null;
   area: string | null;
+  isNa?: boolean;
   isOmitted?: boolean;
 };
 
@@ -1074,6 +1075,7 @@ export default function VsmeSectionClient() {
             linkedSiteLabel: String(inst?.label ?? '').trim() || null,
             relationChoice,
             area: areaAns.value_numeric != null ? String(areaAns.value_numeric) : '',
+            isNa: !!(areaAns.value_jsonb?.na || inAns.value_jsonb?.na || nearAns.value_jsonb?.na),
             isOmitted,
           };
         });
@@ -1085,6 +1087,7 @@ export default function VsmeSectionClient() {
             linkedSiteLabel: null,
             relationChoice: null,
             area: '',
+            isNa: false,
             isOmitted: false,
           }]);
           setB5Loading(false);
@@ -1100,6 +1103,7 @@ export default function VsmeSectionClient() {
             linkedSiteLabel: null,
             relationChoice: null,
             area: '',
+            isNa: false,
             isOmitted: false,
           }]);
           setB5Loading(false);
@@ -3464,6 +3468,9 @@ export default function VsmeSectionClient() {
 
     if (nextNa) {
       const currentJson = (((currentQuestion as any)?.value_jsonb ?? {}) as any) || {};
+      const nextJson = { ...currentJson };
+      delete nextJson.omitted_sensitive;
+      nextJson.na = true;
       const nextState = resolveAnswerState(currentQuestion, {
         ...(answersById[questionId] ?? {}),
         na: true,
@@ -3474,10 +3481,7 @@ export default function VsmeSectionClient() {
         await persistFlatDisclosureAnswer({
           report_id: reportId,
           question_id: questionId,
-          value_jsonb: {
-            ...currentJson,
-            na: true,
-          },
+          value_jsonb: nextJson,
         });
       } catch (nextError) {
         error = nextError;
@@ -3487,18 +3491,18 @@ export default function VsmeSectionClient() {
       setCta((prev) => applyOptimisticCtaSectionTransition(prev, currentQuestion, previousState, nextState));
       setAnswersById((prev) => ({
         ...prev,
-        [questionId]: { ...(prev[questionId] ?? {}), na: true },
+        [questionId]: { ...(prev[questionId] ?? {}), na: true, omitted_sensitive: false },
       }));
       setAllQuestions((prev) =>
         prev.map((q: any) => {
           if (String(q?.question_id ?? '') !== questionId) return q;
           const currentJson = (q?.value_jsonb ?? {}) as any;
+          const nextJson = { ...currentJson };
+          delete nextJson.omitted_sensitive;
+          nextJson.na = true;
           return {
             ...q,
-            value_jsonb: {
-              ...currentJson,
-              na: true,
-            },
+            value_jsonb: nextJson,
           };
         }),
       );
@@ -3743,7 +3747,7 @@ export default function VsmeSectionClient() {
       if (nextSensitive) {
         nextValueJsonb.omitted_sensitive = true;
         if (clearNaOnMark) {
-          nextValueJsonb.na = false;
+          delete nextValueJsonb.na;
         }
       } else {
         delete nextValueJsonb.omitted_sensitive;
@@ -3784,7 +3788,7 @@ export default function VsmeSectionClient() {
           if (nextSensitive) {
             mergedJson.omitted_sensitive = true;
             if (clearNaOnMark) {
-              mergedJson.na = false;
+              delete mergedJson.na;
             }
           } else {
             delete mergedJson.omitted_sensitive;
@@ -3905,7 +3909,7 @@ export default function VsmeSectionClient() {
     const isInlineUiOnly = inlineRow && inlineStateKey.length > 0;
     const naInInputRow = options?.naInInputRow === true;
     const numericUnitClassName = options?.numericUnitClassName ?? 'ml-2 text-sm font-normal text-gray-600 shrink-0';
-    const isB1CompanySizeCard = (normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2') && noLeftAccent && !isCompact;
+    const isB1CompanySizeCard = (normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2' || normalizedSectionCode === 'B6') && noLeftAccent && !isCompact;
     const inputBlockSpacingClass = 'mt-1.5';
     const questionTextClass = isCompact ? 'text-sm font-semibold' : 'text-sm font-medium';
     const numberTextClass = isB1CompanySizeCard ? 'mr-2 min-w-[3rem] shrink-0 text-[11px] font-medium leading-none text-gray-500' : 'mr-2 min-w-[3rem] shrink-0 text-xs font-medium leading-none text-gray-500';
@@ -4289,7 +4293,7 @@ export default function VsmeSectionClient() {
         key={questionId}
         className={[
           'relative isolate',
-          isCompact ? (compactShellClassName ?? 'h-full flex flex-col p-2 transition-colors') : (noLeftAccent ? ((normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2') ? 'rounded-lg border border-gray-200 bg-white px-3 pt-3 pb-2' : 'rounded-lg border border-gray-200 p-4 transition-colors') : 'rounded-lg border border-gray-200 border-l-[3px] p-4 transition-colors'),
+          isCompact ? (compactShellClassName ?? 'h-full flex flex-col p-2 transition-colors') : (noLeftAccent ? ((normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2' || normalizedSectionCode === 'B6') ? 'rounded-lg border border-gray-200 bg-white px-3 pt-3 pb-2' : 'rounded-lg border border-gray-200 p-4 transition-colors') : 'rounded-lg border border-gray-200 border-l-[3px] p-4 transition-colors'),
           'shadow-[0_1px_2px_rgba(0,0,0,0.04)]',
           isCompact
             ? (isNa ? 'text-slate-500' : 'text-gray-900')
@@ -4563,10 +4567,11 @@ export default function VsmeSectionClient() {
               <div className="mt-1 text-xs text-gray-400">Prefilled from company profile</div>
             ) : null}
 
-            <div className="mt-1 text-xs">
+            <div className="mt-1 h-4 text-xs leading-4">
               {isSaving ? <span className="text-gray-500">Saving…</span> : null}
               {!isSaving && saveError ? <span className="text-red-600">Not saved</span> : null}
               {!isSaving && !saveError && recentlySaved ? <span className="text-emerald-600">Saved</span> : null}
+              {!isSaving && !saveError && !recentlySaved ? <span className="invisible">Saved</span> : null}
             </div>
                 </div>
               ) : null
@@ -4765,10 +4770,11 @@ export default function VsmeSectionClient() {
               <div className="mt-1 text-xs text-gray-400">Prefilled from company profile</div>
             ) : null}
 
-            <div className="mt-1 text-xs">
+            <div className="mt-1 h-4 text-xs leading-4">
               {isSaving ? <span className="text-gray-500">Saving…</span> : null}
               {!isSaving && saveError ? <span className="text-red-600">Not saved</span> : null}
               {!isSaving && !saveError && recentlySaved ? <span className="text-emerald-600">Saved</span> : null}
+              {!isSaving && !saveError && !recentlySaved ? <span className="invisible">Saved</span> : null}
             </div>
               </div>
             ) : null}
@@ -6735,13 +6741,12 @@ export default function VsmeSectionClient() {
                                       <div className="mt-1 text-xs text-gray-400">Prefilled from company profile</div>
                                     ) : null}
 
-                                    {(isSaving || saveError || recentlySaved) ? (
-                                    <div className="mt-0.5 text-xs">
+                                    <div className="mt-0.5 h-4 text-xs leading-4">
                                       {isSaving ? <span className="text-gray-500">Saving…</span> : null}
                                       {!isSaving && saveError ? <span className="text-red-600">Not saved</span> : null}
                                       {!isSaving && !saveError && recentlySaved ? <span className="text-emerald-600">Saved</span> : null}
+                                      {!isSaving && !saveError && !recentlySaved ? <span className="invisible">Saved</span> : null}
                                     </div>
-                                    ) : null}
                                   </div>
                               </div>
                             );
@@ -6887,13 +6892,18 @@ export default function VsmeSectionClient() {
                       }
                     }
 
-                    const b5NaQuestionIds = Object.values(b5QuestionIdByDatapoint).filter(Boolean);
-                    const b5TableNaActive = b5NaQuestionIds.some((questionId) => answersById[questionId]?.na === true);
+                    const b5TableNaActive = b5Rows.length > 0 && b5Rows.every((row) => row.isNa === true);
                     const b5HasOmittedRow = b5Rows.some((row) => row.isOmitted === true);
 
                     const toggleB5TableNa = async (nextNa: boolean) => {
-                      for (const questionId of b5NaQuestionIds) {
-                        await toggleNA(questionId, nextNa);
+                      const rowsSnapshot = [...b5Rows];
+                      setB5Rows((prev) => prev.map((r) => ({
+                        ...r,
+                        isNa: nextNa,
+                        ...(nextNa ? { isOmitted: false } : {}),
+                      })));
+                      for (const row of rowsSnapshot) {
+                        await saveB5Row(row, { isNa: nextNa, ...(nextNa ? { isOmitted: false } : {}) });
                       }
                     };
 
@@ -6915,6 +6925,158 @@ export default function VsmeSectionClient() {
                         : b5AllSitesSelected
                           ? 'All available B1 sites are already selected.'
                           : 'New sites can be added in B1 - Basis for preparation.';
+
+                    const persistB5OmittedState = async (
+                      supabase: any,
+                      resolvedInstanceId: string,
+                      nextOmitted: boolean,
+                      linkedSiteId: string | null | undefined,
+                    ) => {
+                      const areaQuestionId = b5QuestionIdByDatapoint.AREAOFSITEINBIODIVERSITYSENSITIVEAREA;
+                      const inQuestionId = b5QuestionIdByDatapoint.SITELOCATEDINABIODIVERSITYSENSITIVEAREA;
+                      const nearQuestionId = b5QuestionIdByDatapoint.SITELOCATEDNEARABIODIVERSITYSENSITIVEAREA;
+                      const targetQuestionIds = [areaQuestionId, inQuestionId, nearQuestionId].filter(Boolean);
+                      if (!reportId || targetQuestionIds.length === 0) return;
+
+                      const { data: existingRows, error: existingRowsError } = await supabase
+                        .from('disclosure_answer')
+                        .select('id, question_id, value_jsonb')
+                        .eq('report_id', reportId)
+                        .eq('repeatable_instance_id', resolvedInstanceId)
+                        .in('question_id', targetQuestionIds);
+                      if (existingRowsError) throw existingRowsError;
+
+                      const existingByQuestionId = new Map<string, any>();
+                      for (const row of (existingRows ?? []) as any[]) {
+                        const qid = String(row?.question_id ?? '').trim();
+                        if (!qid) continue;
+                        existingByQuestionId.set(qid, row);
+                      }
+
+                      for (const questionId of targetQuestionIds) {
+                        const existing = existingByQuestionId.get(questionId);
+                        const existingJson =
+                          existing && typeof existing.value_jsonb === 'object' && existing.value_jsonb !== null
+                            ? existing.value_jsonb
+                            : {};
+                        const nextJson: Record<string, any> = { ...existingJson };
+
+                        if (!nextJson.linked_site_id && linkedSiteId) {
+                          nextJson.linked_site_id = linkedSiteId;
+                        }
+
+                        if (nextOmitted) {
+                          nextJson.omitted_sensitive = true;
+                          delete nextJson.na;
+                        } else {
+                          delete nextJson.omitted_sensitive;
+                        }
+
+                        if (existing?.id) {
+                          const { error: updateError } = await supabase
+                            .from('disclosure_answer')
+                            .update({ value_jsonb: nextJson })
+                            .eq('id', existing.id);
+                          if (updateError) throw updateError;
+                          continue;
+                        }
+
+                        if (nextOmitted) {
+                          const insertPayload: Record<string, any> = {
+                            report_id: reportId,
+                            question_id: questionId,
+                            repeatable_instance_id: resolvedInstanceId,
+                            value_jsonb: nextJson,
+                          };
+                          if (questionId === areaQuestionId && !insertPayload.value_jsonb?.unit) {
+                            insertPayload.value_jsonb = {
+                              ...insertPayload.value_jsonb,
+                              unit: 'ha',
+                            };
+                          }
+                          const { error: insertError } = await supabase
+                            .from('disclosure_answer')
+                            .insert(insertPayload);
+                          if (insertError) throw insertError;
+                        }
+                      }
+                    };
+
+                    const persistB5NaState = async (
+                      supabase: any,
+                      resolvedInstanceId: string,
+                      nextNa: boolean,
+                      linkedSiteId: string | null | undefined,
+                    ) => {
+                      const areaQuestionId = b5QuestionIdByDatapoint.AREAOFSITEINBIODIVERSITYSENSITIVEAREA;
+                      const inQuestionId = b5QuestionIdByDatapoint.SITELOCATEDINABIODIVERSITYSENSITIVEAREA;
+                      const nearQuestionId = b5QuestionIdByDatapoint.SITELOCATEDNEARABIODIVERSITYSENSITIVEAREA;
+                      const targetQuestionIds = [areaQuestionId, inQuestionId, nearQuestionId].filter(Boolean);
+                      if (!reportId || targetQuestionIds.length === 0) return;
+
+                      const { data: existingRows, error: existingRowsError } = await supabase
+                        .from('disclosure_answer')
+                        .select('id, question_id, value_jsonb')
+                        .eq('report_id', reportId)
+                        .eq('repeatable_instance_id', resolvedInstanceId)
+                        .in('question_id', targetQuestionIds);
+                      if (existingRowsError) throw existingRowsError;
+
+                      const existingByQuestionId = new Map<string, any>();
+                      for (const row of (existingRows ?? []) as any[]) {
+                        const qid = String(row?.question_id ?? '').trim();
+                        if (!qid) continue;
+                        existingByQuestionId.set(qid, row);
+                      }
+
+                      for (const questionId of targetQuestionIds) {
+                        const existing = existingByQuestionId.get(questionId);
+                        const existingJson =
+                          existing && typeof existing.value_jsonb === 'object' && existing.value_jsonb !== null
+                            ? existing.value_jsonb
+                            : {};
+                        const nextJson: Record<string, any> = { ...existingJson };
+
+                        if (!nextJson.linked_site_id && linkedSiteId) {
+                          nextJson.linked_site_id = linkedSiteId;
+                        }
+
+                        if (nextNa) {
+                          nextJson.na = true;
+                          delete nextJson.omitted_sensitive;
+                        } else {
+                          delete nextJson.na;
+                        }
+
+                        if (existing?.id) {
+                          const { error: updateError } = await supabase
+                            .from('disclosure_answer')
+                            .update({ value_jsonb: nextJson })
+                            .eq('id', existing.id);
+                          if (updateError) throw updateError;
+                          continue;
+                        }
+
+                        if (nextNa) {
+                          const insertPayload: Record<string, any> = {
+                            report_id: reportId,
+                            question_id: questionId,
+                            repeatable_instance_id: resolvedInstanceId,
+                            value_jsonb: nextJson,
+                          };
+                          if (questionId === areaQuestionId && !insertPayload.value_jsonb?.unit) {
+                            insertPayload.value_jsonb = {
+                              ...insertPayload.value_jsonb,
+                              unit: 'ha',
+                            };
+                          }
+                          const { error: insertError } = await supabase
+                            .from('disclosure_answer')
+                            .insert(insertPayload);
+                          if (insertError) throw insertError;
+                        }
+                      }
+                    };
 
                     const saveB5Row = async (row: B5SiteRow, updates: Partial<B5SiteRow>) => {
                       if (!reportId || !row.id) return;
@@ -6954,6 +7116,8 @@ export default function VsmeSectionClient() {
                         const areaText = String(updatedArea ?? '').trim();
                         const areaNumeric = areaText.length > 0 ? parseFloat(areaText) : null;
                         const shouldClearRow =
+                          updates.isNa !== true
+                          &&
                           updates.isOmitted !== true
                           && !String(updatedLinkedSiteId ?? '').trim()
                           && !String(updatedRelationChoice ?? '').trim()
@@ -6962,12 +7126,16 @@ export default function VsmeSectionClient() {
                           p_report_id: reportId,
                           p_b5_repeatable_instance_id: resolvedInstanceId,
                           p_linked_site_repeatable_instance_id: shouldClearRow ? null : updatedLinkedSiteId,
-                          p_area_numeric: shouldClearRow ? null : areaNumeric,
-                          p_relation_choice: shouldClearRow
-                            ? 'clear'
-                            : (updates.relationChoice !== undefined && updates.relationChoice === null
+                          p_area_numeric: (updates.isOmitted !== undefined || updates.isNa !== undefined)
+                            ? null
+                            : (shouldClearRow ? null : areaNumeric),
+                          p_relation_choice: (updates.isOmitted !== undefined || updates.isNa !== undefined)
+                            ? null
+                            : (shouldClearRow
                               ? 'clear'
-                              : updatedRelationChoice),
+                              : (updates.relationChoice !== undefined && updates.relationChoice === null
+                                ? 'clear'
+                                : updatedRelationChoice)),
                           p_set_omitted: updates.isOmitted === true,
                           p_clear_row: shouldClearRow,
                         };
@@ -6976,6 +7144,12 @@ export default function VsmeSectionClient() {
                           const message = upsertError.message ?? JSON.stringify(upsertError);
                           console.error('B5 upsert_b5_repeatable_row failed', { error: upsertError, payload: params, rowId: row.id, resolvedInstanceId });
                           throw new Error(message);
+                        }
+                        if (updates.isOmitted !== undefined) {
+                          await persistB5OmittedState(supabase, resolvedInstanceId, updates.isOmitted === true, updatedLinkedSiteId);
+                        }
+                        if (updates.isNa !== undefined) {
+                          await persistB5NaState(supabase, resolvedInstanceId, updates.isNa === true, updatedLinkedSiteId);
                         }
                         setB5SavedByRowId((prev) => ({ ...prev, [row.id]: false, [resolvedInstanceId]: false }));
                         setErrorById((prev) => ({ ...prev, [rowErrorKey]: null, [`b5:${resolvedInstanceId}`]: null }));
@@ -6993,7 +7167,11 @@ export default function VsmeSectionClient() {
                     };
 
                     const toggleB5Omitted = async (row: B5SiteRow, nextOmitted: boolean) => {
-                      setB5Rows((prev) => prev.map((r) => (r.id === row.id ? { ...r, isOmitted: nextOmitted } : r)));
+                      setB5Rows((prev) => prev.map((r) => (
+                        r.id === row.id
+                          ? { ...r, isOmitted: nextOmitted, ...(nextOmitted ? { isNa: false } : {}) }
+                          : r
+                      )));
                       await saveB5Row(row, { isOmitted: nextOmitted });
                     };
 
@@ -7019,6 +7197,7 @@ export default function VsmeSectionClient() {
                             linkedSiteLabel: null,
                             relationChoice: null,
                             area: null,
+                            isNa: false,
                             isOmitted: false,
                           },
                         ];
@@ -7308,6 +7487,90 @@ export default function VsmeSectionClient() {
                         {b5TableBlock}
                         {remainingB5Block}
                       </>
+                    );
+                  }
+
+                  if (normalizedSectionCode === 'B6') {
+                    const allB6QuestionsRaw = [
+                      ...visibleGroups.flatMap((g) => g.visibleQuestions as any[]),
+                      ...(standaloneQuestions as any[]),
+                    ];
+
+                    const seenB6QuestionIds = new Set<string>();
+                    const allB6Questions = allB6QuestionsRaw.filter((q: any) => {
+                      const questionId = String((q as any)?.question_id ?? '').trim();
+                      if (!questionId || seenB6QuestionIds.has(questionId)) return false;
+                      seenB6QuestionIds.add(questionId);
+                      return true;
+                    });
+
+                    const classifyB6Question = (q: any): 'withdrawal' | 'processes' | 'other' => {
+                      const datapointId = normalizeDatapointId(q?.vsme_datapoint_id);
+                      const text = String(q?.question_text ?? q?.title ?? '').trim().toLowerCase();
+
+                      if (
+                        datapointId.includes('HIGHWATERSTRESS')
+                        || datapointId.includes('TOTALWATERWITHDRAWAL')
+                        || datapointId.includes('TOTALWATERWITHDRAWN')
+                        || datapointId.includes('TOTALAMOUNTOFWATERWITHDRAWN')
+                        || ((text.includes('withdrawal') || text.includes('withdrawn')) && text.includes('water'))
+                      ) {
+                        return 'withdrawal';
+                      }
+
+                      if (
+                        datapointId.includes('TOTALWATERCONSUMPTION')
+                        || datapointId.includes('WATERDISCHARGED')
+                        || (text.includes('consumption') && text.includes('water'))
+                        || (text.includes('discharged') && text.includes('water'))
+                      ) {
+                        return 'processes';
+                      }
+
+                      return 'other';
+                    };
+
+                    const b6WithdrawalQuestions = allB6Questions.filter((q: any) => classifyB6Question(q) === 'withdrawal');
+                    const b6ProcessQuestions = allB6Questions.filter((q: any) => classifyB6Question(q) === 'processes');
+                    const b6OtherQuestions = allB6Questions.filter((q: any) => classifyB6Question(q) === 'other');
+
+                    const b6QuestionIndexById: Record<string, number> = {};
+                    allB6Questions.forEach((q: any, idx: number) => {
+                      const questionId = String((q as any)?.question_id ?? '').trim();
+                      if (questionId) b6QuestionIndexById[questionId] = idx;
+                    });
+                    const b6Total = Math.max(sectionCompleteness.total, allB6Questions.length);
+
+                    const renderB6Block = (title: string, questions: any[]) => {
+                      if (questions.length === 0) return null;
+                      return (
+                        <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
+                          <div className="border-b border-gray-100 px-1 pb-2 text-base font-semibold text-gray-900">{title}</div>
+                          <ul className="space-y-2">
+                            {questions.map((q: any) => {
+                              const questionId = String((q as any)?.question_id ?? '').trim();
+                              const mappedIndex = questionId ? (b6QuestionIndexById[questionId] ?? 0) : 0;
+                              return renderQuestionCard(q, mappedIndex, b6Total, 'full', { noLeftAccent: true });
+                            })}
+                          </ul>
+                        </div>
+                      );
+                    };
+
+                    return (
+                      <div className="mx-auto max-w-[640px] space-y-4">
+                        {renderB6Block('Water withdrawal', b6WithdrawalQuestions)}
+                        {renderB6Block('Water consumption & discharge', b6ProcessQuestions)}
+                        {b6OtherQuestions.length > 0 ? (
+                          <ul className="space-y-2">
+                            {b6OtherQuestions.map((q: any) => {
+                              const questionId = String((q as any)?.question_id ?? '').trim();
+                              const mappedIndex = questionId ? (b6QuestionIndexById[questionId] ?? 0) : 0;
+                              return renderQuestionCard(q, mappedIndex, b6Total, 'full', { noLeftAccent: true });
+                            })}
+                          </ul>
+                        ) : null}
+                      </div>
                     );
                   }
 
@@ -9113,8 +9376,97 @@ export default function VsmeSectionClient() {
                     // ── B5 BIODIVERSITY-SENSITIVE AREAS TABLE ───────────────────────────────
 
                     if (normalizedSectionCode === 'B5') {
+                      const b5QuestionIdByDatapoint: Record<string, string> = {};
+                      for (const q of visibleQuestions) {
+                        const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id);
+                        const questionId = String((q as any)?.question_id ?? '').trim();
+                        if (!datapointId || !questionId) continue;
+                        if (
+                          datapointId === 'AREAOFSITEINBIODIVERSITYSENSITIVEAREA' ||
+                          datapointId === 'SITELOCATEDINABIODIVERSITYSENSITIVEAREA' ||
+                          datapointId === 'SITELOCATEDNEARABIODIVERSITYSENSITIVEAREA'
+                        ) {
+                          b5QuestionIdByDatapoint[datapointId] = questionId;
+                        }
+                      }
+
                       const isUuid = (value: string) =>
                         /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+                      const persistB5OmittedState = async (
+                        supabase: any,
+                        resolvedInstanceId: string,
+                        nextOmitted: boolean,
+                        linkedSiteId: string | null | undefined,
+                      ) => {
+                        const areaQuestionId = b5QuestionIdByDatapoint.AREAOFSITEINBIODIVERSITYSENSITIVEAREA;
+                        const inQuestionId = b5QuestionIdByDatapoint.SITELOCATEDINABIODIVERSITYSENSITIVEAREA;
+                        const nearQuestionId = b5QuestionIdByDatapoint.SITELOCATEDNEARABIODIVERSITYSENSITIVEAREA;
+                        const targetQuestionIds = [areaQuestionId, inQuestionId, nearQuestionId].filter(Boolean);
+                        if (!reportId || targetQuestionIds.length === 0) return;
+
+                        const { data: existingRows, error: existingRowsError } = await supabase
+                          .from('disclosure_answer')
+                          .select('id, question_id, value_jsonb')
+                          .eq('report_id', reportId)
+                          .eq('repeatable_instance_id', resolvedInstanceId)
+                          .in('question_id', targetQuestionIds);
+                        if (existingRowsError) throw existingRowsError;
+
+                        const existingByQuestionId = new Map<string, any>();
+                        for (const row of (existingRows ?? []) as any[]) {
+                          const qid = String(row?.question_id ?? '').trim();
+                          if (!qid) continue;
+                          existingByQuestionId.set(qid, row);
+                        }
+
+                        for (const questionId of targetQuestionIds) {
+                          const existing = existingByQuestionId.get(questionId);
+                          const existingJson =
+                            existing && typeof existing.value_jsonb === 'object' && existing.value_jsonb !== null
+                              ? existing.value_jsonb
+                              : {};
+                          const nextJson: Record<string, any> = { ...existingJson };
+
+                          if (!nextJson.linked_site_id && linkedSiteId) {
+                            nextJson.linked_site_id = linkedSiteId;
+                          }
+
+                          if (nextOmitted) {
+                            nextJson.omitted_sensitive = true;
+                            delete nextJson.na;
+                          } else {
+                            delete nextJson.omitted_sensitive;
+                          }
+
+                          if (existing?.id) {
+                            const { error: updateError } = await supabase
+                              .from('disclosure_answer')
+                              .update({ value_jsonb: nextJson })
+                              .eq('id', existing.id);
+                            if (updateError) throw updateError;
+                            continue;
+                          }
+
+                          if (nextOmitted) {
+                            const insertPayload: Record<string, any> = {
+                              report_id: reportId,
+                              question_id: questionId,
+                              repeatable_instance_id: resolvedInstanceId,
+                              value_jsonb: nextJson,
+                            };
+                            if (questionId === areaQuestionId && !insertPayload.value_jsonb?.unit) {
+                              insertPayload.value_jsonb = {
+                                ...insertPayload.value_jsonb,
+                                unit: 'ha',
+                              };
+                            }
+                            const { error: insertError } = await supabase
+                              .from('disclosure_answer')
+                              .insert(insertPayload);
+                            if (insertError) throw insertError;
+                          }
+                        }
+                      };
                       const saveB5Row = async (row: B5SiteRow, updates: Partial<B5SiteRow>) => {
                         if (!reportId || !row.id) return;
                         const rowErrorKey = `b5:${row.id}`;
@@ -9160,12 +9512,16 @@ export default function VsmeSectionClient() {
                             p_report_id: reportId,
                             p_b5_repeatable_instance_id: resolvedInstanceId,
                             p_linked_site_repeatable_instance_id: shouldClearRow ? null : updatedLinkedSiteId,
-                            p_area_numeric: shouldClearRow ? null : areaNumeric,
-                            p_relation_choice: shouldClearRow
-                              ? 'clear'
-                              : (updates.relationChoice !== undefined && updates.relationChoice === null
+                            p_area_numeric: updates.isOmitted !== undefined
+                              ? null
+                              : (shouldClearRow ? null : areaNumeric),
+                            p_relation_choice: updates.isOmitted !== undefined
+                              ? null
+                              : (shouldClearRow
                                 ? 'clear'
-                                : updatedRelationChoice),
+                                : (updates.relationChoice !== undefined && updates.relationChoice === null
+                                  ? 'clear'
+                                  : updatedRelationChoice)),
                             p_set_omitted: updates.isOmitted === true,
                             p_clear_row: shouldClearRow,
                           };
@@ -9174,6 +9530,9 @@ export default function VsmeSectionClient() {
                             const message = upsertError.message ?? JSON.stringify(upsertError);
                             console.error('B5 upsert_b5_repeatable_row failed', { error: upsertError, payload: params, rowId: row.id, resolvedInstanceId });
                             throw new Error(message);
+                          }
+                          if (updates.isOmitted !== undefined) {
+                            await persistB5OmittedState(supabase, resolvedInstanceId, updates.isOmitted === true, updatedLinkedSiteId);
                           }
                           setB5SavedByRowId((prev) => ({ ...prev, [row.id]: false, [resolvedInstanceId]: false }));
                           setErrorById((prev) => ({ ...prev, [rowErrorKey]: null, [`b5:${resolvedInstanceId}`]: null }));
@@ -9446,6 +9805,85 @@ export default function VsmeSectionClient() {
                           {b5TableBlock}
                           {remainingB5Block}
                         </>
+                      );
+                    }
+
+                    if (normalizedSectionCode === 'B6') {
+                      const seenB6QuestionIds = new Set<string>();
+                      const allB6Questions = visibleQuestions.filter((q: any) => {
+                        const questionId = String((q as any)?.question_id ?? '').trim();
+                        if (!questionId || seenB6QuestionIds.has(questionId)) return false;
+                        seenB6QuestionIds.add(questionId);
+                        return true;
+                      });
+
+                      const classifyB6Question = (q: any): 'withdrawal' | 'processes' | 'other' => {
+                        const datapointId = normalizeDatapointId(q?.vsme_datapoint_id);
+                        const text = String(q?.question_text ?? q?.title ?? '').trim().toLowerCase();
+
+                        if (
+                          datapointId.includes('HIGHWATERSTRESS')
+                          || datapointId.includes('TOTALWATERWITHDRAWAL')
+                          || datapointId.includes('TOTALWATERWITHDRAWN')
+                          || datapointId.includes('TOTALAMOUNTOFWATERWITHDRAWN')
+                          || ((text.includes('withdrawal') || text.includes('withdrawn')) && text.includes('water'))
+                        ) {
+                          return 'withdrawal';
+                        }
+
+                        if (
+                          datapointId.includes('TOTALWATERCONSUMPTION')
+                          || datapointId.includes('WATERDISCHARGED')
+                          || (text.includes('consumption') && text.includes('water'))
+                          || (text.includes('discharged') && text.includes('water'))
+                        ) {
+                          return 'processes';
+                        }
+
+                        return 'other';
+                      };
+
+                      const b6WithdrawalQuestions = allB6Questions.filter((q: any) => classifyB6Question(q) === 'withdrawal');
+                      const b6ProcessQuestions = allB6Questions.filter((q: any) => classifyB6Question(q) === 'processes');
+                      const b6OtherQuestions = allB6Questions.filter((q: any) => classifyB6Question(q) === 'other');
+
+                      const b6QuestionIndexById: Record<string, number> = {};
+                      allB6Questions.forEach((q: any, idx: number) => {
+                        const questionId = String((q as any)?.question_id ?? '').trim();
+                        if (questionId) b6QuestionIndexById[questionId] = idx;
+                      });
+                      const b6Total = Math.max(sectionCompleteness.total, allB6Questions.length);
+
+                      const renderB6Block = (title: string, questions: any[]) => {
+                        if (questions.length === 0) return null;
+                        return (
+                          <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
+                            <div className="border-b border-gray-100 px-1 pb-2 text-base font-semibold text-gray-900">{title}</div>
+                            <ul className="space-y-2">
+                              {questions.map((q: any) => {
+                                const questionId = String((q as any)?.question_id ?? '').trim();
+                                const mappedIndex = questionId ? (b6QuestionIndexById[questionId] ?? 0) : 0;
+                                return renderQuestionCard(q, mappedIndex, b6Total, 'full', { noLeftAccent: true });
+                              })}
+                            </ul>
+                          </div>
+                        );
+                      };
+
+                      return (
+                        <div className="mx-auto max-w-[640px] space-y-4">
+                          {renderB6Block('Water withdrawal', b6WithdrawalQuestions)}
+                          {renderB6Block('Water consumption & discharge', b6ProcessQuestions)}
+                          {b6OtherQuestions.length > 0 ? (
+                            <ul className="space-y-2">
+                              {b6OtherQuestions.map((q: any) => {
+                                const questionId = String((q as any)?.question_id ?? '').trim();
+                                const mappedIndex = questionId ? (b6QuestionIndexById[questionId] ?? 0) : 0;
+                                return renderQuestionCard(q, mappedIndex, b6Total, 'full', { noLeftAccent: true });
+                              })}
+                            </ul>
+                          ) : null}
+                        </div>
                       );
                     }
 
