@@ -401,6 +401,143 @@ For current B3 derived datapoints, this RPC is:
 
 recompute_b3_derived_values(p_report_id uuid)
 
+
+## Repeatable Table Semantics (B5 clarification)
+
+Some repeatable table-style sections project multiple datapoints into one logical UI row.
+
+Example:
+
+B5 Biodiversity-sensitive sites.
+
+Important:
+
+This is a UI projection pattern only.
+
+Repeatable table rows do NOT create a second answer-state model.
+
+Persistence authority remains:
+
+disclosure_answer
++
+repeatable_instance_id
+
+All canonical answer-state rules still apply:
+
+- Missing
+- Answered
+- N/A
+- Omitted
+
+---
+
+### B5 Repeatable Row Model
+
+A B5 biodiversity row currently represents:
+
+- linked B1 site
+- biodiversity relation
+- optional area value
+
+The row is persisted as multiple disclosure_answer rows sharing the same:
+
+repeatable_instance_id
+
+Important clarification:
+
+The logical UI row is not itself a persisted answer object.
+
+Persistence authority remains per underlying datapoint row.
+
+---
+
+### B5 Relation Exclusivity
+
+B5 biodiversity relation semantics are mutually exclusive.
+
+Supported relations:
+
+- In biodiversity-sensitive area
+- Near biodiversity-sensitive area
+
+A persisted completed row must not represent both relations simultaneously.
+
+This constraint belongs to product/UI semantics.
+Underlying persistence still remains datapoint-based.
+
+---
+
+### Repeatable Omitted Semantics
+
+Omitted behavior inside repeatable rows follows the same canonical answer-state rules as flat answers.
+
+When a repeatable row is marked Omitted:
+
+- value_jsonb.omitted_sensitive = true
+- typed values may remain physically stored
+- typed values are ignored for answer-state interpretation
+- completion treats the datapoint as Omitted
+- removing Omitted restores preserved typed values
+
+Important clarification:
+
+Omitted preservation semantics apply independently per underlying datapoint row.
+
+The logical table row is only a UI projection.
+
+---
+
+### Repeatable N/A Semantics
+
+N/A behavior inside repeatable rows follows the same canonical answer-state rules as flat answers.
+
+When a repeatable datapoint is marked N/A:
+
+- value_jsonb.na = true
+- typed values are not authoritative for answer-state interpretation
+- completion treats the datapoint as N/A
+
+Important clarification:
+
+N/A and Omitted remain mutually exclusive inside repeatable flows.
+
+---
+
+### Repeatable Delete vs Clear Semantics
+
+Delete and clear are not equivalent operations.
+
+Clear:
+
+- preserves the repeatable instance
+- clears typed value according to datatype rules
+- may preserve user ownership semantics
+
+Delete:
+
+- removes the repeatable instance
+- removes associated disclosure_answer rows
+- removes the logical row from runtime projection
+
+Current B5 behavior:
+
+Draft/local rows that were never persisted may be deleted client-side only.
+
+Persisted repeatable rows must be deleted through authoritative RPC flow.
+
+---
+
+### Repeatable Completion Clarification
+
+Repeatable UI grouping does not redefine completion authority.
+
+Completion semantics remain:
+
+- datapoint-based
+- RPC-authoritative
+- CTA-driven
+
+The UI must not invent synthetic logical completion rows unless explicitly defined by DB/RPC contracts.
 ---
 
 # 6. Conditional Child Behavior (current B1 pattern)
@@ -1584,6 +1721,124 @@ based on the latest persisted source datapoints.
 This includes cross-section source datapoints such as:
 
 Turnover (B1).
+
+## B7 Relevant Materials Derived Totals
+
+B7 Annual mass-flow of relevant materials contains two persisted derived datapoints:
+
+- TotalMassOfMaterialUsed
+- TotalVolumeOfMaterialUsed
+
+These datapoints are written by authoritative server-side recompute logic.
+
+Current authority:
+
+recalculate_b7_relevant_material_totals(p_report_id uuid)
+
+Derived totals are persisted in disclosure_answer and follow the same canonical answer-state contract as all other datapoints.
+
+---
+
+### Unit Normalization
+
+Mass totals are persisted in tonnes (t).
+
+Normalization rules:
+
+- kg inputs are converted to t before aggregation
+- t inputs are aggregated directly
+
+Volume totals are persisted in cubic metres (m3).
+
+Normalization rules:
+
+- m3 inputs are aggregated directly
+
+---
+
+### Omitted Propagation
+
+B7 Relevant Materials intentionally uses branch-level omitted propagation.
+
+Mass branch:
+
+If any WeightOfMaterialUsed source datapoint is marked:
+
+value_jsonb.omitted_sensitive = true
+
+then:
+
+TotalMassOfMaterialUsed receives:
+
+value_jsonb.omitted_sensitive = true
+
+Volume branch:
+
+If any VolumeOfMaterialUsed source datapoint is marked:
+
+value_jsonb.omitted_sensitive = true
+
+then:
+
+TotalVolumeOfMaterialUsed receives:
+
+value_jsonb.omitted_sensitive = true
+
+Important clarification:
+
+This propagation is a product-specific contract.
+
+It does not redefine the general answer-state model.
+
+---
+
+### Partial Aggregation Behavior
+
+B7 Relevant Materials intentionally differs from the strict B3 additive-total model.
+
+When omitted inputs exist:
+
+- omitted rows are excluded from aggregation
+- remaining non-omitted rows continue to be aggregated
+- the derived total receives omitted_sensitive = true
+
+Example:
+
+Mass rows:
+
+- 100 t (omitted)
+- 50 kg
+
+Result:
+
+TotalMassOfMaterialUsed
+
+value_numeric = 0.05
+value_jsonb.omitted_sensitive = true
+
+Important clarification:
+
+The omitted_sensitive flag is authoritative for disclosure semantics.
+
+UI and export must treat the derived total as omitted regardless of the stored numeric value.
+
+The numeric value may remain persisted as a technical recalculation result.
+
+---
+
+### N/A Propagation
+
+If the Relevant Materials table is marked Not applicable:
+
+derived totals receive:
+
+value_jsonb.na = true
+
+Stored values may remain preserved.
+
+Answer-state interpretation follows normal priority rules:
+
+Omitted > N/A > Answered > Missing
 
 ---
 

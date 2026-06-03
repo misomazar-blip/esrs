@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
+import { createPortal } from 'react-dom';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import type { VsmeQuestion } from '@/types/vsme';
 import { VSME_SECTION_META } from '@/config/vsmeSections';
@@ -185,6 +186,37 @@ const REPEATABLE_SITES_TECHNICAL_DATAPOINT_IDS = new Set([
   'IDENTIFIEROFSITETYPEDAXIS',
   'LISTOFSITESTABLE',
 ]);
+const B7_WASTE_GROUP_CODE = 'B7_WASTE_GENERATED_TABLE';
+const B7_MATERIALS_GROUP_CODE = 'B7_RELEVANT_MATERIALS_TABLE';
+const B7_DIVERTED_MASS_DATAPOINT_ID = 'WASTEDIVERTEDTORECYCLEORREUSEMASS';
+const B7_DIVERTED_VOLUME_DATAPOINT_ID = 'WASTEDIVERTEDTORECYCLEORREUSEVOLUME';
+const B7_DISPOSAL_MASS_DATAPOINT_ID = 'WASTEDIRECTEDTODISPOSALMASS';
+const B7_DISPOSAL_VOLUME_DATAPOINT_ID = 'WASTEDIRECTEDTODISPOSALVOLUME';
+const B7_MATERIAL_NAME_DATAPOINT_ID = 'NAMEOFMATERIALUSED';
+const B7_MATERIAL_WEIGHT_DATAPOINT_ID = 'WEIGHTOFMATERIALUSED';
+const B7_MATERIAL_VOLUME_DATAPOINT_ID = 'VOLUMEOFMATERIALUSED';
+const B7_MATERIAL_IDENTIFIER_AXIS_DATAPOINT_ID = 'IDENTIFIEROFMATERIALTYPEDAXIS';
+const B7_MATERIAL_BREAKDOWN_HYPERCUBE_DATAPOINT_ID = 'BREAKDOWNOFANNUALMASSFLOWOFRELEVANTMATERIALSUSEDBYTHEUNDERTAKINGHYPERCUBE';
+const B7_MATERIAL_TOTAL_MASS_DATAPOINT_ID = 'TOTALMASSOFMATERIALUSED';
+const B7_MATERIAL_TOTAL_VOLUME_DATAPOINT_ID = 'TOTALVOLUMEOFMATERIALUSED';
+const B7_MATERIAL_DERIVED_TOTAL_DATAPOINT_IDS = [
+  B7_MATERIAL_TOTAL_MASS_DATAPOINT_ID,
+  B7_MATERIAL_TOTAL_VOLUME_DATAPOINT_ID,
+] as const;
+const B7_TOTAL_HAZARDOUS_MASS_DATAPOINT_ID = 'TOTALHAZARDOUSWASTEGENERATEDMASS';
+const B7_TOTAL_NONHAZARDOUS_MASS_DATAPOINT_ID = 'TOTALNONHAZARDOUSWASTEGENERATEDMASS';
+const B7_TOTAL_MASS_DATAPOINT_ID = 'TOTALWASTEGENERATEDMASS';
+const B7_TOTAL_HAZARDOUS_VOLUME_DATAPOINT_ID = 'TOTALHAZARDOUSWASTEGENERATEDVOLUME';
+const B7_TOTAL_NONHAZARDOUS_VOLUME_DATAPOINT_ID = 'TOTALNONHAZARDOUSWASTEGENERATEDVOLUME';
+const B7_TOTAL_VOLUME_DATAPOINT_ID = 'TOTALWASTEGENERATEDVOLUME';
+const B7_DERIVED_TOTAL_DATAPOINT_IDS = [
+  B7_TOTAL_HAZARDOUS_MASS_DATAPOINT_ID,
+  B7_TOTAL_NONHAZARDOUS_MASS_DATAPOINT_ID,
+  B7_TOTAL_MASS_DATAPOINT_ID,
+  B7_TOTAL_HAZARDOUS_VOLUME_DATAPOINT_ID,
+  B7_TOTAL_NONHAZARDOUS_VOLUME_DATAPOINT_ID,
+  B7_TOTAL_VOLUME_DATAPOINT_ID,
+] as const;
 const B3_DERIVED_RECOMPUTE_TRIGGER_DATAPOINT_IDS = new Set([
   'TURNOVER',
   'GROSSSCOPE1GREENHOUSEGASEMISSIONS',
@@ -241,6 +273,27 @@ type B5SiteRow = {
 type B5LinkedSiteOption = {
   id: string;
   label: string;
+};
+
+type B7WasteDraftRow = {
+  rowId: string;
+  instanceId: string | null;
+  wasteType: string;
+  unit: string;
+  diverted: string;
+  disposal: string;
+  isNa?: boolean;
+  isOmitted?: boolean;
+};
+
+type B7MaterialDraftRow = {
+  rowId: string;
+  instanceId: string | null;
+  materialName: string;
+  unit: string;
+  amount: string;
+  isNa?: boolean;
+  isOmitted?: boolean;
 };
 
 type B1QuestionGroup = {
@@ -311,6 +364,9 @@ type VsmeCtaV2 = {
 type SectionGroup = 'General Information' | 'Environment' | 'Social' | 'Governance';
 const GROUP_ORDER = ['General Information', 'Environment', 'Social', 'Governance'] as const;
 const CURRENCY_UNITS = ['EUR', 'USD', 'GBP', 'CZK', 'PLN', 'HUF', 'CHF'] as const;
+const B7_DROPDOWN_SAFE_HEADER_OFFSET_PX = 72;
+const B7_DROPDOWN_HEADER_MARGIN_PX = 8;
+const B7_DROPDOWN_DEFAULT_MAX_HEIGHT_PX = 300;
 const SECTION_GROUP_OVERRIDE: Record<string, SectionGroup> = {
   B1: 'General Information',
   B2: 'General Information',
@@ -374,6 +430,18 @@ export default function VsmeSectionClient() {
   const [loadingHeader, setLoadingHeader] = useState(false);
   const [errorHeader, setErrorHeader] = useState<string | null>(null);
   const [cta, setCta] = useState<VsmeCtaV2 | null>(null);
+  const [b7WasteDraftRows, setB7WasteDraftRows] = useState<B7WasteDraftRow[]>([
+    { rowId: '1', instanceId: null, wasteType: '', unit: '', diverted: '', disposal: '' },
+  ]);
+  const [b7OpenWasteTypeRowId, setB7OpenWasteTypeRowId] = useState<string | null>(null);
+  const [b7TypedWasteTypeRowId, setB7TypedWasteTypeRowId] = useState<string | null>(null);
+  const [b7OpenRowMenuId, setB7OpenRowMenuId] = useState<string | null>(null);
+  const b7WasteTypeInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const [b7WasteTypeDropdownPos, setB7WasteTypeDropdownPos] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
+  const [b7MaterialDraftRows, setB7MaterialDraftRows] = useState<B7MaterialDraftRow[]>([
+    { rowId: '1', instanceId: null, materialName: '', unit: '', amount: '' },
+  ]);
+  const [b7OpenMaterialRowMenuId, setB7OpenMaterialRowMenuId] = useState<string | null>(null);
 
   const refreshCta = useCallback(async () => {
     if (!reportId) return;
@@ -541,6 +609,12 @@ export default function VsmeSectionClient() {
   const b3HydrationDoneRef = useRef(false);
   const b3SafetySyncDoneRef = useRef(false);
   const b4RowsHydratedRef = useRef(false);
+  const b7RowsHydratedRef = useRef(false);
+  const b7DerivedTotalsReconcilingRef = useRef(false);
+  const b7CreateRowPromiseByRowIdRef = useRef<Record<string, Promise<string | null> | null>>({});
+  const b7MaterialRowsHydratedRef = useRef(false);
+  const b7MaterialDerivedTotalsReconcilingRef = useRef(false);
+  const b7CreateMaterialRowPromiseByRowIdRef = useRef<Record<string, Promise<string | null> | null>>({});
   const sitePrefillDoneRef = useRef(false);
   const [reportCurrency, setReportCurrency] = useState<string | null>(null);
   const [scrolledPastThreshold, setScrolledPastThreshold] = useState(false);
@@ -578,6 +652,962 @@ export default function VsmeSectionClient() {
   }, [normalizedSectionCode, reportId]);
 
   useEffect(() => {
+    b7RowsHydratedRef.current = false;
+    b7CreateRowPromiseByRowIdRef.current = {};
+    setB7WasteDraftRows([{ rowId: '1', instanceId: null, wasteType: '', unit: '', diverted: '', disposal: '', isNa: false }]);
+    setB7OpenWasteTypeRowId(null);
+    setB7TypedWasteTypeRowId(null);
+    setB7WasteTypeDropdownPos(null);
+    b7MaterialRowsHydratedRef.current = false;
+    b7CreateMaterialRowPromiseByRowIdRef.current = {};
+    setB7MaterialDraftRows([{ rowId: '1', instanceId: null, materialName: '', unit: '', amount: '', isNa: false }]);
+    setB7OpenMaterialRowMenuId(null);
+  }, [normalizedSectionCode, reportId]);
+
+  useEffect(() => {
+    if (!b7OpenWasteTypeRowId) {
+      setB7WasteTypeDropdownPos(null);
+      return;
+    }
+
+    const updatePosition = () => {
+      const el = b7WasteTypeInputRefs.current[b7OpenWasteTypeRowId];
+      if (!el) {
+        setB7WasteTypeDropdownPos(null);
+        return;
+      }
+
+      const rect = el.getBoundingClientRect();
+      const top = rect.bottom + window.scrollY + 4;
+      const viewportTop = rect.bottom + 4;
+      const stickyBoundaryViewportY = B7_DROPDOWN_SAFE_HEADER_OFFSET_PX + B7_DROPDOWN_HEADER_MARGIN_PX;
+      const isInputVisibleNearHeader = rect.bottom > 0 && rect.top < stickyBoundaryViewportY;
+      const effectiveViewportTop = isInputVisibleNearHeader
+        ? Math.max(viewportTop, stickyBoundaryViewportY)
+        : viewportTop;
+      const availableHeight = Math.max(0, window.innerHeight - effectiveViewportTop - B7_DROPDOWN_HEADER_MARGIN_PX);
+      setB7WasteTypeDropdownPos({
+        top,
+        left: rect.left + window.scrollX,
+        width: rect.width,
+        maxHeight: Math.min(B7_DROPDOWN_DEFAULT_MAX_HEIGHT_PX, availableHeight),
+      });
+    };
+
+    updatePosition();
+    window.addEventListener('scroll', updatePosition, true);
+    window.addEventListener('resize', updatePosition);
+
+    return () => {
+      window.removeEventListener('scroll', updatePosition, true);
+      window.removeEventListener('resize', updatePosition);
+    };
+  }, [b7OpenWasteTypeRowId]);
+
+  const isUuidValue = useCallback((value: string) => (
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
+  ), []);
+
+  const createB7WasteRow = useCallback(async (params?: {
+    sortOrder?: number | null;
+    axisIdentifier?: string | null;
+    label?: string | null;
+  }) => {
+    if (!reportId) return null;
+
+    const supabase = createSupabaseBrowserClient();
+    const payload = {
+      p_report_id: reportId,
+      p_sort_order: params?.sortOrder ?? null,
+      p_axis_identifier: params?.axisIdentifier ?? null,
+      p_label: params?.label ?? null,
+    };
+
+    const { data, error: rpcError } = await supabase.rpc('create_b7_waste_row', payload);
+    if (rpcError) {
+      console.error('B7 create_b7_waste_row failed', { error: rpcError, payload });
+      return null;
+    }
+
+    const instanceId = String(data ?? '').trim();
+    if (!instanceId) return null;
+    return instanceId;
+  }, [reportId]);
+
+  const updateB7WasteRowContext = useCallback(async (params: {
+    repeatableInstanceId: string;
+    axisIdentifier: string;
+    label: string;
+    sortOrder?: number | null;
+  }) => {
+    if (!reportId) return false;
+
+    const supabase = createSupabaseBrowserClient();
+    const payload = {
+      p_report_id: reportId,
+      p_repeatable_instance_id: params.repeatableInstanceId,
+      p_axis_identifier: params.axisIdentifier,
+      p_label: params.label,
+      p_sort_order: params.sortOrder ?? null,
+    };
+
+    const { error: rpcError } = await supabase.rpc('update_b7_waste_row_context', payload);
+    if (rpcError) {
+      console.error('B7 update_b7_waste_row_context failed', { error: rpcError, payload });
+      return false;
+    }
+
+    return true;
+  }, [reportId]);
+
+  const deleteB7WasteRow = useCallback(async (instanceId: string) => {
+    if (!reportId || !instanceId) return false;
+
+    const supabase = createSupabaseBrowserClient();
+    const payload = {
+      p_report_id: reportId,
+      p_repeatable_instance_id: instanceId,
+    };
+
+    const { error: rpcError } = await supabase.rpc('delete_b7_waste_row', payload);
+    if (rpcError) {
+      console.error('B7 delete_b7_waste_row failed', { error: rpcError, payload });
+      return false;
+    }
+
+    return true;
+  }, [reportId]);
+
+  const saveB7WasteDivertedAnswer = useCallback(async (params: {
+    repeatableInstanceId: string;
+    valueNumeric?: number | null;
+    unit?: string | null;
+    clear?: boolean;
+  }) => {
+    if (!reportId) return false;
+
+    const supabase = createSupabaseBrowserClient();
+    const payload = {
+      p_report_id: reportId,
+      p_repeatable_instance_id: params.repeatableInstanceId,
+      p_value_numeric: params.valueNumeric ?? null,
+      p_unit: params.unit ?? null,
+      p_clear: params.clear === true,
+    };
+
+    const { error: rpcError } = await supabase.rpc('save_b7_waste_diverted_answer', payload);
+    if (rpcError) {
+      console.error('B7 save_b7_waste_diverted_answer failed', {
+        payload,
+        message: rpcError.message,
+        code: (rpcError as any).code ?? null,
+        details: (rpcError as any).details ?? null,
+        hint: (rpcError as any).hint ?? null,
+      });
+      return false;
+    }
+
+    return true;
+  }, [reportId]);
+
+  const saveB7WasteDisposalAnswer = useCallback(async (params: {
+    repeatableInstanceId: string;
+    valueNumeric?: number | null;
+    unit?: string | null;
+    clear?: boolean;
+  }) => {
+    if (!reportId) return false;
+
+    const supabase = createSupabaseBrowserClient();
+    const payload = {
+      p_report_id: reportId,
+      p_repeatable_instance_id: params.repeatableInstanceId,
+      p_value_numeric: params.valueNumeric ?? null,
+      p_unit: params.unit ?? null,
+      p_clear: params.clear === true,
+    };
+
+    const { error: rpcError } = await supabase.rpc('save_b7_waste_disposal_answer', payload);
+    if (rpcError) {
+      console.error('B7 save_b7_waste_disposal_answer failed', {
+        payload,
+        message: rpcError.message,
+        code: (rpcError as any).code ?? null,
+        details: (rpcError as any).details ?? null,
+        hint: (rpcError as any).hint ?? null,
+      });
+      return false;
+    }
+
+    return true;
+  }, [reportId]);
+
+  const recalculateB7WasteTotals = useCallback(async () => {
+    if (!reportId) return false;
+
+    const supabase = createSupabaseBrowserClient();
+    const payload = { p_report_id: reportId };
+    const { error: rpcError } = await supabase.rpc('recalculate_b7_waste_totals', payload);
+    if (rpcError) {
+      console.error('B7 recalculate_b7_waste_totals failed', {
+        payload,
+        message: rpcError.message,
+        code: (rpcError as any).code ?? null,
+        details: (rpcError as any).details ?? null,
+        hint: (rpcError as any).hint ?? null,
+      });
+      return false;
+    }
+
+    return true;
+  }, [reportId]);
+
+  const createB7RelevantMaterialRow = useCallback(async (params?: {
+    sortOrder?: number | null;
+    axisIdentifier?: string | null;
+    label?: string | null;
+  }) => {
+    if (!reportId) return null;
+
+    const supabase = createSupabaseBrowserClient();
+    const payload = {
+      p_report_id: reportId,
+      p_sort_order: params?.sortOrder ?? null,
+      p_axis_identifier: params?.axisIdentifier ?? null,
+      p_label: params?.label ?? null,
+    };
+
+    const { data, error: rpcError } = await supabase.rpc('create_b7_relevant_material_row', payload);
+    if (rpcError) {
+      console.error('B7 create_b7_relevant_material_row failed', { error: rpcError, payload });
+      return null;
+    }
+
+    const instanceId = String(data ?? '').trim();
+    if (!instanceId) return null;
+    return instanceId;
+  }, [reportId]);
+
+  const updateB7RelevantMaterialRowContext = useCallback(async (params: {
+    repeatableInstanceId: string;
+    axisIdentifier: string;
+    label: string;
+    sortOrder?: number | null;
+  }) => {
+    if (!reportId) return false;
+
+    const supabase = createSupabaseBrowserClient();
+    const payload = {
+      p_report_id: reportId,
+      p_repeatable_instance_id: params.repeatableInstanceId,
+      p_axis_identifier: params.axisIdentifier,
+      p_label: params.label,
+      p_sort_order: params.sortOrder ?? null,
+    };
+
+    const { error: rpcError } = await supabase.rpc('update_b7_relevant_material_row_context', payload);
+    if (rpcError) {
+      console.error('B7 update_b7_relevant_material_row_context failed', { error: rpcError, payload });
+      return false;
+    }
+
+    return true;
+  }, [reportId]);
+
+  const deleteB7RelevantMaterialRow = useCallback(async (instanceId: string) => {
+    if (!reportId || !instanceId) return false;
+
+    const supabase = createSupabaseBrowserClient();
+    const payload = {
+      p_report_id: reportId,
+      p_repeatable_instance_id: instanceId,
+    };
+
+    const { error: rpcError } = await supabase.rpc('delete_b7_relevant_material_row', payload);
+    if (rpcError) {
+      console.error('B7 delete_b7_relevant_material_row failed', { error: rpcError, payload });
+      return false;
+    }
+
+    return true;
+  }, [reportId]);
+
+  const saveB7RelevantMaterialAnswer = useCallback(async (params: {
+    repeatableInstanceId: string;
+    materialName?: string | null;
+    valueNumeric?: number | null;
+    unit?: string | null;
+    clearNumeric?: boolean;
+  }) => {
+    if (!reportId) return false;
+
+    const supabase = createSupabaseBrowserClient();
+    const payload = {
+      p_report_id: reportId,
+      p_repeatable_instance_id: params.repeatableInstanceId,
+      p_name_text: params.materialName ?? null,
+      p_value_numeric: params.valueNumeric ?? null,
+      p_unit: params.unit ?? null,
+      p_clear_numeric: params.clearNumeric === true,
+    };
+
+    const { error: rpcError } = await supabase.rpc('save_b7_relevant_material_answer', payload);
+    if (rpcError) {
+      console.error('B7 save_b7_relevant_material_answer failed', {
+        payload,
+        message: rpcError.message,
+        code: (rpcError as any).code ?? null,
+        details: (rpcError as any).details ?? null,
+        hint: (rpcError as any).hint ?? null,
+      });
+      return false;
+    }
+
+    return true;
+  }, [reportId]);
+
+  const recalculateB7RelevantMaterialTotals = useCallback(async () => {
+    if (!reportId) return false;
+
+    const supabase = createSupabaseBrowserClient();
+    const payload = { p_report_id: reportId };
+    const { error: rpcError } = await supabase.rpc('recalculate_b7_relevant_material_totals', payload);
+    if (rpcError) {
+      console.error('B7 recalculate_b7_relevant_material_totals failed', {
+        payload,
+        message: rpcError.message,
+        code: (rpcError as any).code ?? null,
+        details: (rpcError as any).details ?? null,
+        hint: (rpcError as any).hint ?? null,
+      });
+      return false;
+    }
+
+    return true;
+  }, [reportId]);
+
+  const syncB7MaterialDerivedTotalsOmittedState = useCallback(async () => {
+    if (!reportId || normalizedSectionCode !== 'B7') return false;
+
+    const supabase = createSupabaseBrowserClient();
+    const normalizeB7Unit = (unit: string | null | undefined) => String(unit ?? '').trim().toLowerCase();
+    const isMassRow = (unit: string | null | undefined) => {
+      const normalized = normalizeB7Unit(unit);
+      return normalized === 'kg' || normalized === 't';
+    };
+    const isVolumeRow = (unit: string | null | undefined) => normalizeB7Unit(unit) === 'm3';
+
+    const derivedQuestionIdByDatapoint = new Map<string, string>();
+    for (const q of sectionQuestions as any[]) {
+      const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
+      const questionId = String((q as any)?.question_id ?? '').trim();
+      if (!questionId) continue;
+      if (B7_MATERIAL_DERIVED_TOTAL_DATAPOINT_IDS.includes(datapointId as any)) {
+        derivedQuestionIdByDatapoint.set(datapointId, questionId);
+      }
+    }
+
+    const massDerivedQuestionId = derivedQuestionIdByDatapoint.get(B7_MATERIAL_TOTAL_MASS_DATAPOINT_ID) ?? '';
+    const volumeDerivedQuestionId = derivedQuestionIdByDatapoint.get(B7_MATERIAL_TOTAL_VOLUME_DATAPOINT_ID) ?? '';
+    const derivedQuestionIds = [massDerivedQuestionId, volumeDerivedQuestionId].filter(Boolean);
+    if (derivedQuestionIds.length === 0) return false;
+
+    const shouldOmitMass = b7MaterialDraftRows.some((row) => (
+      row.isOmitted === true && isMassRow(row.unit)
+    ));
+    const shouldOmitVolume = b7MaterialDraftRows.some((row) => (
+      row.isOmitted === true && isVolumeRow(row.unit)
+    ));
+
+    const { data: derivedRows, error: derivedRowsError } = await supabase
+      .from('disclosure_answer')
+      .select('id, question_id, value_jsonb')
+      .eq('report_id', reportId)
+      .is('repeatable_instance_id', null)
+      .in('question_id', derivedQuestionIds);
+
+    if (derivedRowsError) {
+      console.error('B7 material derived omitted sync failed to load derived rows', derivedRowsError);
+      return false;
+    }
+
+    for (const row of (derivedRows as any[]) ?? []) {
+      const id = String(row?.id ?? '').trim();
+      const questionId = String(row?.question_id ?? '').trim();
+      if (!id || !questionId) continue;
+
+      const shouldOmit = questionId === massDerivedQuestionId ? shouldOmitMass : shouldOmitVolume;
+      const existingJson =
+        row?.value_jsonb && typeof row.value_jsonb === 'object' && !Array.isArray(row.value_jsonb)
+          ? row.value_jsonb
+          : {};
+      const nextJson: Record<string, any> = { ...existingJson };
+
+      if (shouldOmit) {
+        nextJson.omitted_sensitive = true;
+        delete nextJson.na;
+      } else {
+        delete nextJson.omitted_sensitive;
+      }
+
+      const isSame = JSON.stringify(existingJson) === JSON.stringify(nextJson);
+      if (isSame) continue;
+
+      const { error: updateError } = await supabase
+        .from('disclosure_answer')
+        .update({ value_jsonb: nextJson })
+        .eq('id', id);
+      if (updateError) {
+        console.error('B7 material derived omitted sync failed to update derived row', {
+          updateError,
+          rowId: id,
+          questionId,
+          shouldOmit,
+        });
+        return false;
+      }
+    }
+
+    return true;
+  }, [b7MaterialDraftRows, normalizedSectionCode, reportId, sectionQuestions]);
+
+  const saveB7RelevantMaterialsTableNa = useCallback(async (nextNa: boolean) => {
+    if (!reportId) return false;
+
+    const supabase = createSupabaseBrowserClient();
+    const repeatableQuestionIds: string[] = [];
+    const derivedTotalQuestionIds: string[] = [];
+
+    for (const q of sectionQuestions as any[]) {
+      const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
+      const questionId = String((q as any)?.question_id ?? '').trim();
+      if (!questionId) continue;
+
+      if (
+        datapointId === B7_MATERIAL_NAME_DATAPOINT_ID
+        || datapointId === B7_MATERIAL_WEIGHT_DATAPOINT_ID
+        || datapointId === B7_MATERIAL_VOLUME_DATAPOINT_ID
+      ) {
+        repeatableQuestionIds.push(questionId);
+      }
+
+      if (B7_MATERIAL_DERIVED_TOTAL_DATAPOINT_IDS.includes(datapointId as any)) {
+        derivedTotalQuestionIds.push(questionId);
+      }
+    }
+
+    const applyNaMetadata = (valueJsonb: any) => {
+      const nextJson: Record<string, any> =
+        valueJsonb && typeof valueJsonb === 'object' && !Array.isArray(valueJsonb)
+          ? { ...valueJsonb }
+          : {};
+
+      if (nextNa) {
+        nextJson.na = true;
+        delete nextJson.omitted_sensitive;
+      } else {
+        delete nextJson.na;
+      }
+
+      return nextJson;
+    };
+
+    try {
+      if (repeatableQuestionIds.length > 0) {
+        const { data: existingRepeatableRows, error: existingRepeatableRowsError } = await supabase
+          .from('disclosure_answer')
+          .select('id, value_jsonb')
+          .eq('report_id', reportId)
+          .in('question_id', repeatableQuestionIds)
+          .not('repeatable_instance_id', 'is', null);
+
+        if (existingRepeatableRowsError) throw existingRepeatableRowsError;
+
+        for (const row of (existingRepeatableRows as any[]) ?? []) {
+          const id = String(row?.id ?? '').trim();
+          if (!id) continue;
+          const nextJson = applyNaMetadata(row?.value_jsonb);
+          const { error: updateError } = await supabase
+            .from('disclosure_answer')
+            .update({ value_jsonb: nextJson })
+            .eq('id', id);
+          if (updateError) throw updateError;
+        }
+      }
+
+      if (derivedTotalQuestionIds.length > 0) {
+        const { data: existingDerivedRows, error: existingDerivedRowsError } = await supabase
+          .from('disclosure_answer')
+          .select('id, question_id, value_jsonb')
+          .eq('report_id', reportId)
+          .in('question_id', derivedTotalQuestionIds)
+          .is('repeatable_instance_id', null);
+
+        if (existingDerivedRowsError) throw existingDerivedRowsError;
+
+        const existingByQuestionId = new Map<string, any>();
+        for (const row of (existingDerivedRows as any[]) ?? []) {
+          const questionId = String(row?.question_id ?? '').trim();
+          if (!questionId) continue;
+          existingByQuestionId.set(questionId, row);
+        }
+
+        for (const questionId of derivedTotalQuestionIds) {
+          const existing = existingByQuestionId.get(questionId);
+          if (existing) {
+            const id = String(existing?.id ?? '').trim();
+            if (!id) continue;
+            const nextJson = applyNaMetadata(existing?.value_jsonb);
+            const { error: updateError } = await supabase
+              .from('disclosure_answer')
+              .update({ value_jsonb: nextJson })
+              .eq('id', id);
+            if (updateError) throw updateError;
+            continue;
+          }
+
+          if (nextNa) {
+            const { error: insertError } = await supabase
+              .from('disclosure_answer')
+              .insert({
+                report_id: reportId,
+                question_id: questionId,
+                repeatable_instance_id: null,
+                value_jsonb: { na: true },
+              });
+            if (insertError) throw insertError;
+          }
+        }
+      }
+
+      return true;
+    } catch (err) {
+      console.error('B7 relevant materials save table-level N/A failed', {
+        reportId,
+        nextNa,
+        repeatableQuestionCount: repeatableQuestionIds.length,
+        derivedQuestionCount: derivedTotalQuestionIds.length,
+        message: (err as any)?.message,
+        code: (err as any)?.code,
+        details: (err as any)?.details,
+        hint: (err as any)?.hint,
+      });
+      return false;
+    }
+  }, [reportId, sectionQuestions]);
+
+  const refreshB7MaterialDerivedTotalsAnswers = useCallback(async () => {
+    if (!reportId || normalizedSectionCode !== 'B7') return;
+
+    const totalsByDatapoint = new Map<string, string>();
+    for (const q of sectionQuestions as any[]) {
+      const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
+      if (!B7_MATERIAL_DERIVED_TOTAL_DATAPOINT_IDS.includes(datapointId as any)) continue;
+      const questionId = String((q as any)?.question_id ?? '').trim();
+      if (!questionId) continue;
+      totalsByDatapoint.set(datapointId, questionId);
+    }
+
+    const questionIds = Array.from(totalsByDatapoint.values());
+    if (questionIds.length === 0) return;
+
+    const supabase = createSupabaseBrowserClient();
+    const { data, error: answersError } = await supabase
+      .from('disclosure_answer')
+      .select('question_id, value_text, value_numeric, value_date, value_boolean, value_jsonb')
+      .eq('report_id', reportId)
+      .is('repeatable_instance_id', null)
+      .in('question_id', questionIds);
+
+    if (answersError) {
+      console.error('B7 refresh material derived totals failed', answersError);
+      return;
+    }
+
+    const rowByQuestionId = new Map<string, any>();
+    for (const row of (data as any[]) ?? []) {
+      const questionId = String(row?.question_id ?? '').trim();
+      if (!questionId) continue;
+      rowByQuestionId.set(questionId, row);
+    }
+
+    setAnswersById((prev) => {
+      const next = { ...prev };
+      for (const questionId of questionIds) {
+        const row = rowByQuestionId.get(questionId);
+        next[questionId] = {
+          value_text: typeof row?.value_text === 'string' ? row.value_text : '',
+          value_numeric: row?.value_numeric != null ? String(row.value_numeric) : '',
+          value_date: typeof row?.value_date === 'string' ? row.value_date : '',
+          value_boolean: typeof row?.value_boolean === 'boolean' ? row.value_boolean : null,
+          na: row?.value_jsonb?.na === true,
+          omitted_sensitive: row?.value_jsonb?.omitted_sensitive === true,
+          source: row?.value_jsonb?.source === 'company_profile' ? 'company_profile' : 'user',
+        };
+      }
+      return next;
+    });
+  }, [normalizedSectionCode, reportId, sectionQuestions]);
+
+  const recalculateAndRefreshB7MaterialTotals = useCallback(async () => {
+    if (normalizedSectionCode !== 'B7') return;
+    const recalculated = await recalculateB7RelevantMaterialTotals();
+    if (!recalculated) return;
+    await syncB7MaterialDerivedTotalsOmittedState();
+    await refreshB7MaterialDerivedTotalsAnswers();
+    await refreshCta();
+  }, [normalizedSectionCode, recalculateB7RelevantMaterialTotals, syncB7MaterialDerivedTotalsOmittedState, refreshB7MaterialDerivedTotalsAnswers, refreshCta]);
+
+  const ensureB7MaterialRowInstanceId = useCallback(async (
+    rowId: string,
+    sortOrder: number,
+    axisIdentifier?: string | null,
+    label?: string | null,
+  ) => {
+    const existingRow = b7MaterialDraftRows.find((row) => row.rowId === rowId);
+    const existingInstanceId = String(existingRow?.instanceId ?? '').trim();
+    if (existingInstanceId && isUuidValue(existingInstanceId)) return existingInstanceId;
+
+    const inFlight = b7CreateMaterialRowPromiseByRowIdRef.current[rowId];
+    if (inFlight) return await inFlight;
+
+    const createPromise = (async () => {
+      const createdId = await createB7RelevantMaterialRow({
+        sortOrder,
+        axisIdentifier: axisIdentifier ?? null,
+        label: label ?? null,
+      });
+
+      if (createdId) {
+        setB7MaterialDraftRows((prev) => prev.map((row) => (
+          row.rowId === rowId ? { ...row, instanceId: createdId } : row
+        )));
+      }
+
+      return createdId;
+    })();
+
+    b7CreateMaterialRowPromiseByRowIdRef.current[rowId] = createPromise;
+    try {
+      return await createPromise;
+    } finally {
+      b7CreateMaterialRowPromiseByRowIdRef.current[rowId] = null;
+    }
+  }, [b7MaterialDraftRows, createB7RelevantMaterialRow, isUuidValue]);
+
+  const syncB7DerivedTotalsOmittedState = useCallback(async () => {
+    if (!reportId || normalizedSectionCode !== 'B7') return false;
+
+    const supabase = createSupabaseBrowserClient();
+
+    const normalizeB7Unit = (unit: string | null | undefined) => String(unit ?? '').trim().toLowerCase();
+    const resolveB7BranchFromUnit = (unit: string | null | undefined): 'mass' | 'volume' | null => {
+      const normalized = normalizeB7Unit(unit);
+      if (normalized === 'm3') return 'volume';
+      if (normalized === 'kg' || normalized === 't') return 'mass';
+      return null;
+    };
+
+    const derivedQuestionIdByDatapoint = new Map<string, string>();
+
+    for (const q of sectionQuestions as any[]) {
+      const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
+      const questionId = String((q as any)?.question_id ?? '').trim();
+      if (!questionId) continue;
+
+      if (B7_DERIVED_TOTAL_DATAPOINT_IDS.includes(datapointId as any)) {
+        derivedQuestionIdByDatapoint.set(datapointId, questionId);
+      }
+    }
+    const massDerivedQuestionIds = [
+      derivedQuestionIdByDatapoint.get(B7_TOTAL_HAZARDOUS_MASS_DATAPOINT_ID),
+      derivedQuestionIdByDatapoint.get(B7_TOTAL_NONHAZARDOUS_MASS_DATAPOINT_ID),
+      derivedQuestionIdByDatapoint.get(B7_TOTAL_MASS_DATAPOINT_ID),
+    ].filter(Boolean) as string[];
+    const volumeDerivedQuestionIds = [
+      derivedQuestionIdByDatapoint.get(B7_TOTAL_HAZARDOUS_VOLUME_DATAPOINT_ID),
+      derivedQuestionIdByDatapoint.get(B7_TOTAL_NONHAZARDOUS_VOLUME_DATAPOINT_ID),
+      derivedQuestionIdByDatapoint.get(B7_TOTAL_VOLUME_DATAPOINT_ID),
+    ].filter(Boolean) as string[];
+    const derivedQuestionIds = [...massDerivedQuestionIds, ...volumeDerivedQuestionIds];
+
+    if (derivedQuestionIds.length === 0) return false;
+
+    const hasMassInputOmitted = b7WasteDraftRows.some((row) => (
+      row.isOmitted === true && resolveB7BranchFromUnit(row.unit) === 'mass'
+    ));
+
+    const hasVolumeInputOmitted = b7WasteDraftRows.some((row) => (
+      row.isOmitted === true && resolveB7BranchFromUnit(row.unit) === 'volume'
+    ));
+
+    const { data: derivedRows, error: derivedRowsError } = await supabase
+      .from('disclosure_answer')
+      .select('id, question_id, value_jsonb')
+      .eq('report_id', reportId)
+      .is('repeatable_instance_id', null)
+      .in('question_id', derivedQuestionIds);
+
+    if (derivedRowsError) {
+      console.error('B7 derived omitted sync failed to load derived rows', derivedRowsError);
+      return false;
+    }
+
+    const branchByQuestionId = new Map<string, 'mass' | 'volume'>();
+    for (const questionId of massDerivedQuestionIds) {
+      branchByQuestionId.set(questionId, 'mass');
+    }
+    for (const questionId of volumeDerivedQuestionIds) {
+      branchByQuestionId.set(questionId, 'volume');
+    }
+
+    for (const row of (derivedRows as any[]) ?? []) {
+      const id = String(row?.id ?? '').trim();
+      const questionId = String(row?.question_id ?? '').trim();
+      if (!id || !questionId) continue;
+
+      const branch = branchByQuestionId.get(questionId);
+      if (!branch) continue;
+
+      const shouldOmit = branch === 'mass' ? hasMassInputOmitted : hasVolumeInputOmitted;
+      const existingJson =
+        row?.value_jsonb && typeof row.value_jsonb === 'object' && !Array.isArray(row.value_jsonb)
+          ? row.value_jsonb
+          : {};
+      const nextJson: Record<string, any> = { ...existingJson };
+
+      if (shouldOmit) {
+        nextJson.omitted_sensitive = true;
+        delete nextJson.na;
+      } else {
+        delete nextJson.omitted_sensitive;
+      }
+
+      const isSame = JSON.stringify(existingJson) === JSON.stringify(nextJson);
+      if (isSame) continue;
+
+      const { error: updateError } = await supabase
+        .from('disclosure_answer')
+        .update({ value_jsonb: nextJson })
+        .eq('id', id);
+      if (updateError) {
+        console.error('B7 derived omitted sync failed to update derived row', {
+          updateError,
+          rowId: id,
+          questionId,
+          branch,
+          shouldOmit,
+        });
+        return false;
+      }
+    }
+
+    return true;
+  }, [b7WasteDraftRows, normalizedSectionCode, reportId, sectionQuestions]);
+
+  const saveB7WasteGeneratedTableNa = useCallback(async (nextNa: boolean) => {
+    if (!reportId) return false;
+
+    const supabase = createSupabaseBrowserClient();
+    const repeatableQuestionIds: string[] = [];
+    const derivedTotalQuestionIds: string[] = [];
+
+    for (const q of sectionQuestions as any[]) {
+      const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
+      const questionId = String((q as any)?.question_id ?? '').trim();
+      if (!questionId) continue;
+
+      if (
+        datapointId === B7_DIVERTED_MASS_DATAPOINT_ID
+        || datapointId === B7_DISPOSAL_MASS_DATAPOINT_ID
+        || datapointId === B7_DIVERTED_VOLUME_DATAPOINT_ID
+        || datapointId === B7_DISPOSAL_VOLUME_DATAPOINT_ID
+      ) {
+        repeatableQuestionIds.push(questionId);
+      }
+
+      if (B7_DERIVED_TOTAL_DATAPOINT_IDS.includes(datapointId as any)) {
+        derivedTotalQuestionIds.push(questionId);
+      }
+    }
+
+    const applyNaMetadata = (valueJsonb: any) => {
+      const nextJson: Record<string, any> =
+        valueJsonb && typeof valueJsonb === 'object' && !Array.isArray(valueJsonb)
+          ? { ...valueJsonb }
+          : {};
+
+      if (nextNa) {
+        nextJson.na = true;
+        delete nextJson.omitted_sensitive;
+      } else {
+        delete nextJson.na;
+      }
+
+      return nextJson;
+    };
+
+    try {
+      if (repeatableQuestionIds.length > 0) {
+        const { data: existingRepeatableRows, error: existingRepeatableRowsError } = await supabase
+          .from('disclosure_answer')
+          .select('id, value_jsonb')
+          .eq('report_id', reportId)
+          .in('question_id', repeatableQuestionIds)
+          .not('repeatable_instance_id', 'is', null);
+
+        if (existingRepeatableRowsError) throw existingRepeatableRowsError;
+
+        for (const row of (existingRepeatableRows as any[]) ?? []) {
+          const id = String(row?.id ?? '').trim();
+          if (!id) continue;
+          const nextJson = applyNaMetadata(row?.value_jsonb);
+          const { error: updateError } = await supabase
+            .from('disclosure_answer')
+            .update({ value_jsonb: nextJson })
+            .eq('id', id);
+          if (updateError) throw updateError;
+        }
+      }
+
+      if (derivedTotalQuestionIds.length > 0) {
+        const { data: existingDerivedRows, error: existingDerivedRowsError } = await supabase
+          .from('disclosure_answer')
+          .select('id, value_jsonb')
+          .eq('report_id', reportId)
+          .in('question_id', derivedTotalQuestionIds)
+          .is('repeatable_instance_id', null);
+
+        if (existingDerivedRowsError) throw existingDerivedRowsError;
+
+        for (const row of (existingDerivedRows as any[]) ?? []) {
+          const id = String(row?.id ?? '').trim();
+          if (!id) continue;
+          const nextJson = applyNaMetadata(row?.value_jsonb);
+          const { error: updateError } = await supabase
+            .from('disclosure_answer')
+            .update({ value_jsonb: nextJson })
+            .eq('id', id);
+          if (updateError) throw updateError;
+        }
+      }
+
+      return true;
+    } catch (err) {
+      console.error('B7 save table-level N/A failed', {
+        reportId,
+        nextNa,
+        repeatableQuestionCount: repeatableQuestionIds.length,
+        derivedQuestionCount: derivedTotalQuestionIds.length,
+        message: (err as any)?.message,
+        code: (err as any)?.code,
+        details: (err as any)?.details,
+        hint: (err as any)?.hint,
+      });
+      return false;
+    }
+  }, [reportId, sectionQuestions]);
+
+  const refreshB7DerivedTotalsAnswers = useCallback(async () => {
+    if (!reportId || normalizedSectionCode !== 'B7') return;
+
+    const totalsByDatapoint = new Map<string, string>();
+    for (const q of sectionQuestions as any[]) {
+      const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
+      if (!B7_DERIVED_TOTAL_DATAPOINT_IDS.includes(datapointId as any)) continue;
+      const questionId = String((q as any)?.question_id ?? '').trim();
+      if (!questionId) continue;
+      totalsByDatapoint.set(datapointId, questionId);
+    }
+
+    const questionIds = Array.from(totalsByDatapoint.values());
+    if (questionIds.length === 0) return;
+
+    const supabase = createSupabaseBrowserClient();
+    const { data, error: answersError } = await supabase
+      .from('disclosure_answer')
+      .select('question_id, value_text, value_numeric, value_date, value_boolean, value_jsonb')
+      .eq('report_id', reportId)
+      .is('repeatable_instance_id', null)
+      .in('question_id', questionIds);
+
+    if (answersError) {
+      console.error('B7 refresh derived totals failed', answersError);
+      return;
+    }
+
+    const rowByQuestionId = new Map<string, any>();
+    for (const row of (data as any[]) ?? []) {
+      const questionId = String(row?.question_id ?? '').trim();
+      if (!questionId) continue;
+      rowByQuestionId.set(questionId, row);
+    }
+
+    setAnswersById((prev) => {
+      const next = { ...prev };
+      for (const questionId of questionIds) {
+        const row = rowByQuestionId.get(questionId);
+        next[questionId] = {
+          value_text: typeof row?.value_text === 'string' ? row.value_text : '',
+          value_numeric: row?.value_numeric != null ? String(row.value_numeric) : '',
+          value_date: typeof row?.value_date === 'string' ? row.value_date : '',
+          value_boolean: typeof row?.value_boolean === 'boolean' ? row.value_boolean : null,
+          na: row?.value_jsonb?.na === true,
+          omitted_sensitive: row?.value_jsonb?.omitted_sensitive === true,
+          source: row?.value_jsonb?.source === 'company_profile' ? 'company_profile' : 'user',
+        };
+      }
+      return next;
+    });
+  }, [normalizedSectionCode, reportId, sectionQuestions]);
+
+  const recalculateAndRefreshB7Totals = useCallback(async () => {
+    if (normalizedSectionCode !== 'B7') return;
+    const recalculated = await recalculateB7WasteTotals();
+    if (!recalculated) return;
+    await syncB7DerivedTotalsOmittedState();
+    await refreshB7DerivedTotalsAnswers();
+    await refreshCta();
+  }, [normalizedSectionCode, recalculateB7WasteTotals, syncB7DerivedTotalsOmittedState, refreshB7DerivedTotalsAnswers, refreshCta]);
+
+  const ensureB7RowInstanceId = useCallback(async (
+    rowId: string,
+    sortOrder: number,
+    axisIdentifier?: string | null,
+    label?: string | null,
+  ) => {
+    const existingRow = b7WasteDraftRows.find((row) => row.rowId === rowId);
+    const existingInstanceId = String(existingRow?.instanceId ?? '').trim();
+    if (existingInstanceId && isUuidValue(existingInstanceId)) return existingInstanceId;
+
+    const inFlight = b7CreateRowPromiseByRowIdRef.current[rowId];
+    if (inFlight) return await inFlight;
+
+    const createPromise = (async () => {
+      const createdId = await createB7WasteRow({
+        sortOrder,
+        axisIdentifier: axisIdentifier ?? null,
+        label: label ?? null,
+      });
+
+      if (createdId) {
+        setB7WasteDraftRows((prev) => prev.map((row) => (
+          row.rowId === rowId ? { ...row, instanceId: createdId } : row
+        )));
+      }
+
+      return createdId;
+    })();
+
+    b7CreateRowPromiseByRowIdRef.current[rowId] = createPromise;
+    try {
+      return await createPromise;
+    } finally {
+      b7CreateRowPromiseByRowIdRef.current[rowId] = null;
+    }
+  }, [b7WasteDraftRows, createB7WasteRow, isUuidValue]);
+
+  useEffect(() => {
     if (!b4OpenRowOptionsId) return;
 
     const onDocumentPointerDown = (event: MouseEvent) => {
@@ -606,6 +1636,36 @@ export default function VsmeSectionClient() {
       document.removeEventListener('mousedown', onDocumentPointerDown);
     };
   }, [b5OpenRowMenuId]);
+
+  useEffect(() => {
+    if (!b7OpenRowMenuId && !b7OpenMaterialRowMenuId) return;
+
+    const onDocumentPointerDown = (event: MouseEvent) => {
+      const target = event.target as Element | null;
+      if (
+        target?.closest('[data-b7-row-options-root]')
+        || target?.closest('[data-b7-material-row-options-root]')
+      ) {
+        return;
+      }
+
+      setB7OpenRowMenuId(null);
+      setB7OpenMaterialRowMenuId(null);
+    };
+
+    const onDocumentKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      setB7OpenRowMenuId(null);
+      setB7OpenMaterialRowMenuId(null);
+    };
+
+    document.addEventListener('mousedown', onDocumentPointerDown);
+    document.addEventListener('keydown', onDocumentKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocumentPointerDown);
+      document.removeEventListener('keydown', onDocumentKeyDown);
+    };
+  }, [b7OpenMaterialRowMenuId, b7OpenRowMenuId]);
 
   const markB4RowSaved = useCallback((rowId: string) => {
     setB4SavedByRowId((prev) => ({ ...prev, [rowId]: true }));
@@ -1111,6 +2171,531 @@ export default function VsmeSectionClient() {
       }
     })();
   }, [normalizedSectionCode, reportId, sectionQuestions]);
+
+  useEffect(() => {
+    if (normalizedSectionCode !== 'B7' || !reportId) return;
+    if (b7RowsHydratedRef.current) return;
+
+    let cancelled = false;
+
+    const hydrateB7Rows = async () => {
+      try {
+        const supabase = createSupabaseBrowserClient();
+        const { data, error: rowsError } = await supabase
+          .from('report_repeatable_instance')
+          .select('id, axis_identifier, label, sort_order')
+          .eq('report_id', reportId)
+          .eq('section_code', 'B7')
+          .eq('group_code', B7_WASTE_GROUP_CODE)
+          .order('sort_order', { ascending: true })
+          .order('id', { ascending: true });
+
+        if (rowsError) throw rowsError;
+
+        if (cancelled) return;
+
+        const instanceIds = ((data as any[]) ?? [])
+          .map((row: any) => String(row?.id ?? '').trim())
+          .filter(Boolean);
+
+        const qidToDatapointId = new Map<string, string>();
+        const answersByInstanceId = new Map<string, Array<{
+          datapointId: string;
+          valueNumeric: number | null;
+          unit: string | null;
+          isNa: boolean;
+          isOmitted: boolean;
+          updatedAt: string | null;
+        }>>();
+
+        if (instanceIds.length > 0) {
+          const { data: divertedQuestions, error: divertedQuestionsError } = await supabase
+            .from('disclosure_question')
+            .select('id, vsme_datapoint_id')
+            .eq('section_code', 'B7')
+            .in('vsme_datapoint_id', [
+              'WasteDivertedToRecycleOrReuseMass',
+              'WasteDivertedToRecycleOrReuseVolume',
+              'WasteDirectedToDisposalMass',
+              'WasteDirectedToDisposalVolume',
+            ]);
+
+          if (divertedQuestionsError) throw divertedQuestionsError;
+
+          const divertedQuestionIds = ((divertedQuestions as any[]) ?? [])
+            .map((row: any) => {
+              const qid = String(row?.id ?? '').trim();
+              const datapointId = normalizeDatapointId(row?.vsme_datapoint_id);
+              if (qid && datapointId) qidToDatapointId.set(qid, datapointId);
+              return qid;
+            })
+            .filter(Boolean);
+
+          if (divertedQuestionIds.length > 0) {
+            const { data: divertedAnswers, error: divertedAnswersError } = await supabase
+                      .from('disclosure_answer')
+                      .select('repeatable_instance_id, question_id, value_numeric, unit, value_jsonb, updated_at')
+              .eq('report_id', reportId)
+              .in('repeatable_instance_id', instanceIds)
+              .in('question_id', divertedQuestionIds)
+              .not('repeatable_instance_id', 'is', null);
+
+            if (divertedAnswersError) throw divertedAnswersError;
+
+            for (const answer of ((divertedAnswers as any[]) ?? [])) {
+              const instanceId = String(answer?.repeatable_instance_id ?? '').trim();
+              const questionId = String(answer?.question_id ?? '').trim();
+              const datapointId = qidToDatapointId.get(questionId) ?? '';
+              if (!instanceId || !datapointId) continue;
+
+              const existing = answersByInstanceId.get(instanceId) ?? [];
+              existing.push({
+                datapointId,
+                valueNumeric: answer?.value_numeric == null ? null : Number(answer.value_numeric),
+                unit: answer?.unit == null ? null : String(answer.unit),
+                isNa: answer?.value_jsonb?.na === true,
+                isOmitted: answer?.value_jsonb?.omitted_sensitive === true,
+                updatedAt: answer?.updated_at == null ? null : String(answer.updated_at),
+              });
+              answersByInstanceId.set(instanceId, existing);
+            }
+          }
+        }
+
+        const rows = ((data as any[]) ?? []).map((row: any) => {
+          const id = String(row?.id ?? '').trim();
+          const axisIdentifier = String(row?.axis_identifier ?? '').trim();
+          const label = String(row?.label ?? '').trim();
+          const isInternalWasteIdentifier = (value: string) => /^waste_/i.test(String(value ?? '').trim());
+          const displayWasteType = !isInternalWasteIdentifier(label)
+            ? label
+            : (!isInternalWasteIdentifier(axisIdentifier) ? axisIdentifier : '');
+
+          const allCandidates = answersByInstanceId.get(id) ?? [];
+          const divertedCandidates = allCandidates.filter((candidate) => (
+            candidate.datapointId === B7_DIVERTED_MASS_DATAPOINT_ID
+            || candidate.datapointId === B7_DIVERTED_VOLUME_DATAPOINT_ID
+          ));
+          const disposalCandidates = allCandidates.filter((candidate) => (
+            candidate.datapointId === B7_DISPOSAL_MASS_DATAPOINT_ID
+            || candidate.datapointId === B7_DISPOSAL_VOLUME_DATAPOINT_ID
+          ));
+
+          const pickMostRecentByFamily = (
+            candidates: Array<{ datapointId: string; valueNumeric: number | null; unit: string | null; isNa: boolean; isOmitted: boolean; updatedAt: string | null }>,
+            massDatapointId: string,
+          ) => {
+            if (candidates.length === 0) return null;
+            return [...candidates].sort((a, b) => {
+              const aTs = Date.parse(String(a.updatedAt ?? ''));
+              const bTs = Date.parse(String(b.updatedAt ?? ''));
+              const aValid = Number.isFinite(aTs);
+              const bValid = Number.isFinite(bTs);
+              if (aValid && bValid && aTs !== bTs) return bTs - aTs;
+              if (aValid && !bValid) return -1;
+              if (!aValid && bValid) return 1;
+              if (a.datapointId === b.datapointId) return 0;
+              return a.datapointId === massDatapointId ? -1 : 1;
+            })[0] ?? null;
+          };
+
+          let selectedDiverted:
+            | { datapointId: string; valueNumeric: number | null; unit: string | null; isNa: boolean; isOmitted: boolean; updatedAt: string | null }
+            | null = null;
+          let selectedDisposal:
+            | { datapointId: string; valueNumeric: number | null; unit: string | null; isNa: boolean; isOmitted: boolean; updatedAt: string | null }
+            | null = null;
+
+          if (divertedCandidates.length > 0) {
+            selectedDiverted = pickMostRecentByFamily(divertedCandidates, B7_DIVERTED_MASS_DATAPOINT_ID);
+
+            if (process.env.NODE_ENV !== 'production' && divertedCandidates.length > 1) {
+              console.warn('[B7] Both diverted mass and volume answers exist for one row; using most recent answer.', {
+                instanceId: id,
+                datapoints: divertedCandidates.map((candidate) => candidate.datapointId),
+                chosen: selectedDiverted?.datapointId ?? null,
+              });
+            }
+          }
+
+          if (disposalCandidates.length > 0) {
+            selectedDisposal = pickMostRecentByFamily(disposalCandidates, B7_DISPOSAL_MASS_DATAPOINT_ID);
+
+            if (process.env.NODE_ENV !== 'production' && disposalCandidates.length > 1) {
+              console.warn('[B7] Both disposal mass and volume answers exist for one row; using most recent answer.', {
+                instanceId: id,
+                datapoints: disposalCandidates.map((candidate) => candidate.datapointId),
+                chosen: selectedDisposal?.datapointId ?? null,
+              });
+            }
+          }
+
+          const divertedUnitFallback = selectedDiverted
+            ? (selectedDiverted.datapointId === B7_DIVERTED_VOLUME_DATAPOINT_ID ? 'm3' : 'kg')
+            : '';
+          const disposalUnitFallback = selectedDisposal
+            ? (selectedDisposal.datapointId === B7_DISPOSAL_VOLUME_DATAPOINT_ID ? 'm3' : 'kg')
+            : '';
+          const selectedDivertedUnit = selectedDiverted ? (String(selectedDiverted.unit ?? '').trim() || divertedUnitFallback) : '';
+          const selectedDisposalUnit = selectedDisposal ? (String(selectedDisposal.unit ?? '').trim() || disposalUnitFallback) : '';
+
+          const unitSourceCandidates: Array<{ unit: string; updatedAt: string | null }> = [];
+          if (selectedDiverted && selectedDivertedUnit) {
+            unitSourceCandidates.push({ unit: selectedDivertedUnit, updatedAt: selectedDiverted.updatedAt });
+          }
+          if (selectedDisposal && selectedDisposalUnit) {
+            unitSourceCandidates.push({ unit: selectedDisposalUnit, updatedAt: selectedDisposal.updatedAt });
+          }
+
+          const selectedUnit = unitSourceCandidates.sort((a, b) => {
+            const aTs = Date.parse(String(a.updatedAt ?? ''));
+            const bTs = Date.parse(String(b.updatedAt ?? ''));
+            const aValid = Number.isFinite(aTs);
+            const bValid = Number.isFinite(bTs);
+            if (aValid && bValid && aTs !== bTs) return bTs - aTs;
+            if (aValid && !bValid) return -1;
+            if (!aValid && bValid) return 1;
+            return 0;
+          })[0]?.unit ?? '';
+
+          const selectedDivertedValue = selectedDiverted && selectedDiverted.valueNumeric != null
+            ? String(selectedDiverted.valueNumeric)
+            : '';
+          const selectedDisposalValue = selectedDisposal && selectedDisposal.valueNumeric != null
+            ? String(selectedDisposal.valueNumeric)
+            : '';
+
+          const selectedUnitNormalized = String(selectedUnit ?? '').trim().toLowerCase();
+          const selectedBranch = selectedUnitNormalized === 'm3'
+            ? 'volume'
+            : ((selectedUnitNormalized === 'kg' || selectedUnitNormalized === 't') ? 'mass' : null);
+          const rowBranchCandidates = selectedBranch === 'volume'
+            ? allCandidates.filter((candidate) => (
+                candidate.datapointId === B7_DIVERTED_VOLUME_DATAPOINT_ID
+                || candidate.datapointId === B7_DISPOSAL_VOLUME_DATAPOINT_ID
+              ))
+            : selectedBranch === 'mass'
+              ? allCandidates.filter((candidate) => (
+                  candidate.datapointId === B7_DIVERTED_MASS_DATAPOINT_ID
+                  || candidate.datapointId === B7_DISPOSAL_MASS_DATAPOINT_ID
+                ))
+              : allCandidates;
+
+          return {
+            rowId: id,
+            instanceId: id || null,
+            wasteType: displayWasteType,
+            unit: selectedUnit,
+            diverted: selectedDivertedValue,
+            disposal: selectedDisposalValue,
+            isNa: allCandidates.length > 0 && allCandidates.every((candidate) => candidate.isNa === true),
+            isOmitted: rowBranchCandidates.some((candidate) => candidate.isOmitted === true),
+          } as B7WasteDraftRow;
+        }).filter((row: B7WasteDraftRow) => !!row.rowId);
+
+        if (rows.length > 0) {
+          setB7WasteDraftRows(rows);
+        } else {
+          setB7WasteDraftRows([{ rowId: '1', instanceId: null, wasteType: '', unit: '', diverted: '', disposal: '', isNa: false }]);
+        }
+
+        b7RowsHydratedRef.current = true;
+      } catch (error) {
+        if (process.env.NODE_ENV !== 'production') {
+          console.error('[B7] Failed to hydrate repeatable rows:', error);
+        }
+        if (!cancelled) {
+          setB7WasteDraftRows([{ rowId: '1', instanceId: null, wasteType: '', unit: '', diverted: '', disposal: '', isNa: false }]);
+          b7RowsHydratedRef.current = true;
+        }
+      }
+    };
+
+    void hydrateB7Rows();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [normalizedSectionCode, reportId]);
+
+  useEffect(() => {
+    if (normalizedSectionCode !== 'B7' || !reportId) return;
+    if (!b7RowsHydratedRef.current || b7DerivedTotalsReconcilingRef.current) return;
+
+    const resolveB7BranchFromUnit = (unit: string | null | undefined): 'mass' | 'volume' | null => {
+      const normalized = String(unit ?? '').trim().toLowerCase();
+      if (normalized === 'm3') return 'volume';
+      if (normalized === 'kg' || normalized === 't') return 'mass';
+      return null;
+    };
+
+    const hasMassInputOmitted = b7WasteDraftRows.some((row) => (
+      row.isOmitted === true && resolveB7BranchFromUnit(row.unit) === 'mass'
+    ));
+    const hasVolumeInputOmitted = b7WasteDraftRows.some((row) => (
+      row.isOmitted === true && resolveB7BranchFromUnit(row.unit) === 'volume'
+    ));
+
+    const derivedQuestionIdByDatapoint = new Map<string, string>();
+    for (const q of sectionQuestions as any[]) {
+      const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
+      if (!B7_DERIVED_TOTAL_DATAPOINT_IDS.includes(datapointId as any)) continue;
+      const questionId = String((q as any)?.question_id ?? '').trim();
+      if (!questionId) continue;
+      derivedQuestionIdByDatapoint.set(datapointId, questionId);
+    }
+
+    const derivedMassOmitted = [
+      B7_TOTAL_HAZARDOUS_MASS_DATAPOINT_ID,
+      B7_TOTAL_NONHAZARDOUS_MASS_DATAPOINT_ID,
+      B7_TOTAL_MASS_DATAPOINT_ID,
+    ].some((datapointId) => {
+      const questionId = derivedQuestionIdByDatapoint.get(datapointId);
+      if (!questionId) return false;
+      return answersById[questionId]?.omitted_sensitive === true;
+    });
+
+    const derivedVolumeOmitted = [
+      B7_TOTAL_HAZARDOUS_VOLUME_DATAPOINT_ID,
+      B7_TOTAL_NONHAZARDOUS_VOLUME_DATAPOINT_ID,
+      B7_TOTAL_VOLUME_DATAPOINT_ID,
+    ].some((datapointId) => {
+      const questionId = derivedQuestionIdByDatapoint.get(datapointId);
+      if (!questionId) return false;
+      return answersById[questionId]?.omitted_sensitive === true;
+    });
+
+    if (derivedMassOmitted === hasMassInputOmitted && derivedVolumeOmitted === hasVolumeInputOmitted) return;
+
+    b7DerivedTotalsReconcilingRef.current = true;
+    void (async () => {
+      try {
+        const synced = await syncB7DerivedTotalsOmittedState();
+        if (synced) {
+          await refreshB7DerivedTotalsAnswers();
+        }
+      } finally {
+        b7DerivedTotalsReconcilingRef.current = false;
+      }
+    })();
+  }, [answersById, b7WasteDraftRows, normalizedSectionCode, refreshB7DerivedTotalsAnswers, reportId, sectionQuestions, syncB7DerivedTotalsOmittedState]);
+
+  useEffect(() => {
+    if (normalizedSectionCode !== 'B7' || !reportId) return;
+    if (b7MaterialRowsHydratedRef.current) return;
+
+    let cancelled = false;
+
+    const hydrateB7MaterialRows = async () => {
+      try {
+        const supabase = createSupabaseBrowserClient();
+        const { data, error: rowsError } = await supabase
+          .from('report_repeatable_instance')
+          .select('id, axis_identifier, label, sort_order')
+          .eq('report_id', reportId)
+          .eq('section_code', 'B7')
+          .eq('group_code', B7_MATERIALS_GROUP_CODE)
+          .order('sort_order', { ascending: true })
+          .order('id', { ascending: true });
+
+        if (rowsError) throw rowsError;
+        if (cancelled) return;
+
+        const instanceIds = ((data as any[]) ?? [])
+          .map((row: any) => String(row?.id ?? '').trim())
+          .filter(Boolean);
+
+        const qidToDatapointId = new Map<string, string>();
+        const answersByInstanceId = new Map<string, Array<{
+          datapointId: string;
+          valueText: string | null;
+          valueNumeric: number | null;
+          unit: string | null;
+          isNa: boolean;
+          isOmitted: boolean;
+          updatedAt: string | null;
+        }>>();
+
+        if (instanceIds.length > 0) {
+          const { data: materialQuestions, error: materialQuestionsError } = await supabase
+            .from('disclosure_question')
+            .select('id, vsme_datapoint_id')
+            .eq('section_code', 'B7')
+            .in('vsme_datapoint_id', [
+              'NameOfMaterialUsed',
+              'WeightOfMaterialUsed',
+              'VolumeOfMaterialUsed',
+            ]);
+
+          if (materialQuestionsError) throw materialQuestionsError;
+
+          const materialQuestionIds = ((materialQuestions as any[]) ?? [])
+            .map((row: any) => {
+              const qid = String(row?.id ?? '').trim();
+              const datapointId = normalizeDatapointId(row?.vsme_datapoint_id);
+              if (qid && datapointId) qidToDatapointId.set(qid, datapointId);
+              return qid;
+            })
+            .filter(Boolean);
+
+          if (materialQuestionIds.length > 0) {
+            const { data: materialAnswers, error: materialAnswersError } = await supabase
+              .from('disclosure_answer')
+              .select('repeatable_instance_id, question_id, value_text, value_numeric, unit, value_jsonb, updated_at')
+              .eq('report_id', reportId)
+              .in('repeatable_instance_id', instanceIds)
+              .in('question_id', materialQuestionIds)
+              .not('repeatable_instance_id', 'is', null);
+
+            if (materialAnswersError) throw materialAnswersError;
+
+            for (const answer of ((materialAnswers as any[]) ?? [])) {
+              const instanceId = String(answer?.repeatable_instance_id ?? '').trim();
+              const questionId = String(answer?.question_id ?? '').trim();
+              const datapointId = qidToDatapointId.get(questionId) ?? '';
+              if (!instanceId || !datapointId) continue;
+
+              const existing = answersByInstanceId.get(instanceId) ?? [];
+              existing.push({
+                datapointId,
+                valueText: answer?.value_text == null ? null : String(answer.value_text),
+                valueNumeric: answer?.value_numeric == null ? null : Number(answer.value_numeric),
+                unit: answer?.unit == null ? null : String(answer.unit),
+                isNa: answer?.value_jsonb?.na === true,
+                isOmitted: answer?.value_jsonb?.omitted_sensitive === true,
+                updatedAt: answer?.updated_at == null ? null : String(answer.updated_at),
+              });
+              answersByInstanceId.set(instanceId, existing);
+            }
+          }
+        }
+
+        const rows = ((data as any[]) ?? []).map((row: any) => {
+          const id = String(row?.id ?? '').trim();
+          const axisIdentifier = String(row?.axis_identifier ?? '').trim();
+          const label = String(row?.label ?? '').trim();
+          const allCandidates = answersByInstanceId.get(id) ?? [];
+
+          const nameAnswer = allCandidates
+            .find((candidate) => candidate.datapointId === B7_MATERIAL_NAME_DATAPOINT_ID);
+
+          const massAnswer = allCandidates
+            .filter((candidate) => candidate.datapointId === B7_MATERIAL_WEIGHT_DATAPOINT_ID)
+            .sort((a, b) => Date.parse(String(b.updatedAt ?? '')) - Date.parse(String(a.updatedAt ?? '')))[0] ?? null;
+
+          const volumeAnswer = allCandidates
+            .filter((candidate) => candidate.datapointId === B7_MATERIAL_VOLUME_DATAPOINT_ID)
+            .sort((a, b) => Date.parse(String(b.updatedAt ?? '')) - Date.parse(String(a.updatedAt ?? '')))[0] ?? null;
+
+          const selectedNumericAnswer = [massAnswer, volumeAnswer]
+            .filter(Boolean)
+            .sort((a, b) => {
+              const aTs = Date.parse(String(a?.updatedAt ?? ''));
+              const bTs = Date.parse(String(b?.updatedAt ?? ''));
+              const aValid = Number.isFinite(aTs);
+              const bValid = Number.isFinite(bTs);
+              if (aValid && bValid && aTs !== bTs) return bTs - aTs;
+              if (aValid && !bValid) return -1;
+              if (!aValid && bValid) return 1;
+              if ((a as any)?.datapointId === (b as any)?.datapointId) return 0;
+              return (a as any)?.datapointId === B7_MATERIAL_WEIGHT_DATAPOINT_ID ? -1 : 1;
+            })[0] as any;
+
+          const unitFallback = selectedNumericAnswer
+            ? (selectedNumericAnswer.datapointId === B7_MATERIAL_VOLUME_DATAPOINT_ID ? 'm3' : 'kg')
+            : '';
+          const selectedUnit = selectedNumericAnswer
+            ? (String(selectedNumericAnswer.unit ?? '').trim() || unitFallback)
+            : '';
+          const selectedAmount = selectedNumericAnswer && selectedNumericAnswer.valueNumeric != null
+            ? String(selectedNumericAnswer.valueNumeric)
+            : '';
+          const selectedBranch = String(selectedUnit ?? '').trim().toLowerCase() === 'm3' ? 'volume' : 'mass';
+          const rowBranchCandidates = selectedBranch === 'volume'
+            ? allCandidates.filter((candidate) => candidate.datapointId === B7_MATERIAL_VOLUME_DATAPOINT_ID)
+            : allCandidates.filter((candidate) => candidate.datapointId === B7_MATERIAL_WEIGHT_DATAPOINT_ID);
+
+          return {
+            rowId: id,
+            instanceId: id || null,
+            materialName: String(nameAnswer?.valueText ?? (label || axisIdentifier || '')).trim(),
+            unit: selectedUnit,
+            amount: selectedAmount,
+            isNa: allCandidates.length > 0 && allCandidates.every((candidate) => candidate.isNa === true),
+            isOmitted: rowBranchCandidates.some((candidate) => candidate.isOmitted === true),
+          } as B7MaterialDraftRow;
+        }).filter((row: B7MaterialDraftRow) => !!row.rowId);
+
+        if (rows.length > 0) {
+          setB7MaterialDraftRows(rows);
+        } else {
+          setB7MaterialDraftRows([{ rowId: '1', instanceId: null, materialName: '', unit: '', amount: '', isNa: false }]);
+        }
+
+        b7MaterialRowsHydratedRef.current = true;
+      } catch (error) {
+        if (process.env.NODE_ENV !== 'production') {
+          console.error('[B7] Failed to hydrate relevant material rows:', error);
+        }
+        if (!cancelled) {
+          setB7MaterialDraftRows([{ rowId: '1', instanceId: null, materialName: '', unit: '', amount: '', isNa: false }]);
+          b7MaterialRowsHydratedRef.current = true;
+        }
+      }
+    };
+
+    void hydrateB7MaterialRows();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [normalizedSectionCode, reportId]);
+
+  useEffect(() => {
+    if (normalizedSectionCode !== 'B7' || !reportId) return;
+    if (!b7MaterialRowsHydratedRef.current || b7MaterialDerivedTotalsReconcilingRef.current) return;
+
+    const isMassRow = (unit: string | null | undefined) => {
+      const normalized = String(unit ?? '').trim().toLowerCase();
+      return normalized === 'kg' || normalized === 't';
+    };
+    const isVolumeRow = (unit: string | null | undefined) => String(unit ?? '').trim().toLowerCase() === 'm3';
+
+    const shouldOmitMass = b7MaterialDraftRows.some((row) => (
+      row.isOmitted === true && isMassRow(row.unit)
+    ));
+    const shouldOmitVolume = b7MaterialDraftRows.some((row) => (
+      row.isOmitted === true && isVolumeRow(row.unit)
+    ));
+
+    const derivedQuestionIdByDatapoint = new Map<string, string>();
+    for (const q of sectionQuestions as any[]) {
+      const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
+      if (!B7_MATERIAL_DERIVED_TOTAL_DATAPOINT_IDS.includes(datapointId as any)) continue;
+      const questionId = String((q as any)?.question_id ?? '').trim();
+      if (!questionId) continue;
+      derivedQuestionIdByDatapoint.set(datapointId, questionId);
+    }
+
+    const massQuestionId = derivedQuestionIdByDatapoint.get(B7_MATERIAL_TOTAL_MASS_DATAPOINT_ID) ?? '';
+    const volumeQuestionId = derivedQuestionIdByDatapoint.get(B7_MATERIAL_TOTAL_VOLUME_DATAPOINT_ID) ?? '';
+    const derivedMassOmitted = massQuestionId ? answersById[massQuestionId]?.omitted_sensitive === true : false;
+    const derivedVolumeOmitted = volumeQuestionId ? answersById[volumeQuestionId]?.omitted_sensitive === true : false;
+
+    if (derivedMassOmitted === shouldOmitMass && derivedVolumeOmitted === shouldOmitVolume) return;
+
+    b7MaterialDerivedTotalsReconcilingRef.current = true;
+    void (async () => {
+      try {
+        const synced = await syncB7MaterialDerivedTotalsOmittedState();
+        if (synced) {
+          await refreshB7MaterialDerivedTotalsAnswers();
+        }
+      } finally {
+        b7MaterialDerivedTotalsReconcilingRef.current = false;
+      }
+    })();
+  }, [answersById, b7MaterialDraftRows, normalizedSectionCode, refreshB7MaterialDerivedTotalsAnswers, reportId, sectionQuestions, syncB7MaterialDerivedTotalsOmittedState]);
 
   useEffect(() => {
     b3EnergyBreakdownValuesRef.current = b3EnergyBreakdownValues;
@@ -1894,11 +3479,15 @@ export default function VsmeSectionClient() {
 
     return {
       grouped: groupedWithVisibleQuestions,
+      groups: groupedWithVisibleQuestions,
       consumedIds,
+      fullQuestions: standaloneQuestions,
       standaloneQuestions,
       totalVisible,
     };
   }, [isBSection, b1GroupedRenderModel, sectionQuestions, b1QuestionGroupItems]);
+
+  const orderedQuestions = sectionQuestions;
 
   const isRepeatableSitesGroup = useCallback((group: any) => {
     if (!group) return false;
@@ -3857,6 +5446,1585 @@ export default function VsmeSectionClient() {
     </div>
   );
 
+  const renderB7CustomBlock = (allB7QuestionsInput: any[], allSectionQuestionsInput?: any[]) => {
+    const seenB7QuestionIds = new Set<string>();
+    const dedupedB7Questions = allB7QuestionsInput.filter((q: any) => {
+      const questionId = String((q as any)?.question_id ?? '').trim();
+      if (!questionId || seenB7QuestionIds.has(questionId)) return false;
+      seenB7QuestionIds.add(questionId);
+      return true;
+    });
+
+    const circularParentQuestion = dedupedB7Questions.find(
+      (q: any) => normalizeDatapointId(q?.vsme_datapoint_id) === 'UNDERTAKINGAPPLIESCIRCULARECONOMYPRINCIPLES',
+    ) ?? null;
+    const circularChildQuestion = dedupedB7Questions.find(
+      (q: any) => normalizeDatapointId(q?.vsme_datapoint_id) === 'DESCRIPTIONOFHOWCIRCULARECONOMYPRINCIPLESAREAPPLIED',
+    ) ?? null;
+
+    const hiddenQuestionIds = new Set<string>([
+      String(circularParentQuestion?.question_id ?? '').trim(),
+      String(circularChildQuestion?.question_id ?? '').trim(),
+    ].filter(Boolean));
+
+    const parentQuestionId = String(circularParentQuestion?.question_id ?? '').trim();
+    const parentAnswer = parentQuestionId ? (answersById[parentQuestionId] ?? {}) : {};
+    const parentAnswerText = String(parentAnswer.value_text ?? '').trim().toLowerCase();
+    const parentAnsweredYes = parentAnswer.value_boolean === true || parentAnswerText === 'yes' || parentAnswerText === 'true';
+    const childVisible = parentAnsweredYes && parentAnswer.na !== true && parentAnswer.omitted_sensitive !== true;
+
+    const b7WasteStandaloneDatapointIds = new Set<string>([
+      B7_DIVERTED_MASS_DATAPOINT_ID,
+      B7_DIVERTED_VOLUME_DATAPOINT_ID,
+      B7_DISPOSAL_MASS_DATAPOINT_ID,
+      B7_DISPOSAL_VOLUME_DATAPOINT_ID,
+    ]);
+
+    const b7WasteTableDatapointOrCodeIds = new Set<string>([
+      ...b7WasteStandaloneDatapointIds,
+      'TOTALWASTERECYCLEDREUSEDANDDIRECTEDTODISPOSALMASS',
+      'TOTALWASTERECYCLEDREUSEDANDDIRECTEDTODISPOSALMASS_UNIT',
+      'TOTALWASTERECYCLEDREUSEDANDDIRECTEDTODISPOSALVOLUME',
+      'TOTALWASTERECYCLEDREUSEDANDDIRECTEDTODISPOSALVOLUME_UNIT',
+      ...B7_DERIVED_TOTAL_DATAPOINT_IDS,
+    ]);
+
+    const isB7WasteGeneratedTableQuestion = (q: any) => {
+      const datapointId = normalizeDatapointId(q?.vsme_datapoint_id);
+      const questionCode = normalizeDatapointId(q?.code);
+      const questionGroupCode = normalizeDatapointId(
+        (q as any)?.group_code
+        ?? (q as any)?.question_group_code
+        ?? (q as any)?.config_jsonb?.group_code,
+      );
+      return (
+        questionGroupCode === B7_WASTE_GROUP_CODE
+        || b7WasteTableDatapointOrCodeIds.has(datapointId)
+        || b7WasteTableDatapointOrCodeIds.has(questionCode)
+      );
+    };
+
+    const b7WasteTableQuestionIds = new Set<string>(
+      dedupedB7Questions
+        .filter((q: any) => isB7WasteGeneratedTableQuestion(q))
+        .map((q: any) => String(q?.question_id ?? '').trim())
+        .filter(Boolean),
+    );
+
+    const b7MaterialTableDatapointOrCodeIds = new Set<string>([
+      B7_MATERIAL_NAME_DATAPOINT_ID,
+      B7_MATERIAL_WEIGHT_DATAPOINT_ID,
+      B7_MATERIAL_VOLUME_DATAPOINT_ID,
+      B7_MATERIAL_IDENTIFIER_AXIS_DATAPOINT_ID,
+      B7_MATERIAL_BREAKDOWN_HYPERCUBE_DATAPOINT_ID,
+      ...B7_MATERIAL_DERIVED_TOTAL_DATAPOINT_IDS,
+    ]);
+
+    const isB7RelevantMaterialsTableQuestion = (q: any) => {
+      const datapointId = normalizeDatapointId(q?.vsme_datapoint_id);
+      const questionCode = normalizeDatapointId(q?.code);
+      const questionGroupCode = normalizeDatapointId(
+        (q as any)?.group_code
+        ?? (q as any)?.question_group_code
+        ?? (q as any)?.config_jsonb?.group_code,
+      );
+      return (
+        questionGroupCode === B7_MATERIALS_GROUP_CODE
+        || b7MaterialTableDatapointOrCodeIds.has(datapointId)
+        || b7MaterialTableDatapointOrCodeIds.has(questionCode)
+      );
+    };
+
+    const b7MaterialTableQuestionIds = new Set<string>(
+      dedupedB7Questions
+        .filter((q: any) => isB7RelevantMaterialsTableQuestion(q))
+        .map((q: any) => String(q?.question_id ?? '').trim())
+        .filter(Boolean),
+    );
+
+    const remainingB7Questions = dedupedB7Questions.filter((q: any) => {
+      const questionId = String(q?.question_id ?? '').trim();
+      if (!questionId || hiddenQuestionIds.has(questionId)) return false;
+
+      if (b7WasteTableQuestionIds.has(questionId)) return false;
+      if (b7MaterialTableQuestionIds.has(questionId)) return false;
+
+      return true;
+    });
+
+    const extractWasteTypeOptions = (config: unknown): string[] => {
+      let parsed: any = config;
+      if (typeof parsed === 'string') {
+        try { parsed = JSON.parse(parsed); } catch { return []; }
+      }
+      const raw = Array.isArray(parsed?.waste_type_options)
+        ? parsed.waste_type_options
+        : Array.isArray(parsed?.wasteTypeOptions)
+          ? parsed.wasteTypeOptions
+          : [];
+      return raw.map((v: unknown) => String(v ?? '').trim()).filter((v: string) => v.length > 0);
+    };
+
+    const parseWasteCodePrefix = (label: string): string => {
+      const m = String(label ?? '').match(/^(\d{2}\s\d{2}\s\d{2})\b/);
+      return m ? m[1] : '';
+    };
+
+    const b7OptionsSourceQuestions = (
+      Array.isArray(allSectionQuestionsInput) && allSectionQuestionsInput.length > 0
+        ? allSectionQuestionsInput
+        : allB7QuestionsInput
+    );
+
+    const getB7QuestionConfig = (q: any) => (
+      q?.config_jsonb
+      ?? q?.configJsonb
+      ?? q?.config
+      ?? q?.question_config
+      ?? q?.raw_config
+      ?? null
+    );
+
+    const preferredWasteOptionsQuestion = b7OptionsSourceQuestions.find((q: any) => (
+      normalizeDatapointId(q?.vsme_datapoint_id) === 'WASTEGENERATEDTABLE'
+      || normalizeDatapointId(q?.code) === 'WASTEGENERATEDTABLE'
+    )) ?? null;
+
+    const wasteTypeOptions: string[] = (() => {
+      if (preferredWasteOptionsQuestion) {
+        const preferred = extractWasteTypeOptions(getB7QuestionConfig(preferredWasteOptionsQuestion));
+        if (preferred.length > 0) return preferred;
+      }
+
+      for (const q of b7OptionsSourceQuestions) {
+        const opts = extractWasteTypeOptions(getB7QuestionConfig(q));
+        if (opts.length > 0) return opts;
+      }
+      return [];
+    })();
+
+    const updateB7WasteDraftRow = (rowId: string, patch: Partial<B7WasteDraftRow>) => {
+      setB7WasteDraftRows((prev) => prev.map((row) => (row.rowId === rowId ? { ...row, ...patch } : row)));
+    };
+
+    const persistB7WasteTypeSelection = async (rowId: string, nextWasteType: string, rowIndex: number) => {
+      const trimmed = String(nextWasteType ?? '').trim();
+      if (!trimmed) return;
+
+      const instanceId = await ensureB7RowInstanceId(rowId, rowIndex + 1, trimmed, trimmed);
+      if (!instanceId) return;
+
+      const parsedCode = parseWasteCodePrefix(trimmed);
+      const updated = await updateB7WasteRowContext({
+        repeatableInstanceId: instanceId,
+        axisIdentifier: parsedCode || trimmed,
+        label: trimmed,
+        sortOrder: rowIndex + 1,
+      });
+      if (updated) {
+        await recalculateAndRefreshB7Totals();
+      }
+    };
+
+    const addB7WasteDraftRow = async () => {
+      const createdId = await createB7WasteRow({ sortOrder: b7WasteDraftRows.length + 1 });
+      if (!createdId) return;
+
+      setB7WasteDraftRows((prev) => ([
+        ...prev,
+        {
+          rowId: createdId,
+          instanceId: createdId,
+          wasteType: '',
+          unit: '',
+          diverted: '',
+          disposal: '',
+          isNa: false,
+        },
+      ]));
+    };
+
+    const persistB7DivertedValue = async (rowId: string, nextDiverted: string, nextUnit: string, rowIndex: number) => {
+      const unit = String(nextUnit ?? '').trim();
+      const divertedRaw = String(nextDiverted ?? '').trim();
+      const row = b7WasteDraftRows.find((candidate) => candidate.rowId === rowId);
+      const existingInstanceId = String(row?.instanceId ?? '').trim();
+
+      if (!divertedRaw) {
+        if (!existingInstanceId || !isUuidValue(existingInstanceId)) return;
+        const cleared = await saveB7WasteDivertedAnswer({
+          repeatableInstanceId: existingInstanceId,
+          clear: true,
+        });
+        if (cleared !== false) {
+          await recalculateAndRefreshB7Totals();
+        }
+        return;
+      }
+
+      if (!unit) return;
+
+      const parsed = Number(divertedRaw);
+      if (!Number.isFinite(parsed) || parsed < 0) return;
+
+      const instanceId = await ensureB7RowInstanceId(
+        rowId,
+        rowIndex + 1,
+        row?.wasteType ? String(row.wasteType).trim() : null,
+        row?.wasteType ? String(row.wasteType).trim() : null,
+      );
+      if (!instanceId) return;
+
+      const saved = await saveB7WasteDivertedAnswer({
+        repeatableInstanceId: instanceId,
+        valueNumeric: parsed,
+        unit,
+        clear: false,
+      });
+      if (saved !== false) {
+        await recalculateAndRefreshB7Totals();
+      }
+    };
+
+    const persistB7DisposalValue = async (rowId: string, nextDisposal: string, nextUnit: string, rowIndex: number) => {
+      const unit = String(nextUnit ?? '').trim();
+      const disposalRaw = String(nextDisposal ?? '').trim();
+      const row = b7WasteDraftRows.find((candidate) => candidate.rowId === rowId);
+      const existingInstanceId = String(row?.instanceId ?? '').trim();
+
+      if (!disposalRaw) {
+        if (!existingInstanceId || !isUuidValue(existingInstanceId)) return;
+        const cleared = await saveB7WasteDisposalAnswer({
+          repeatableInstanceId: existingInstanceId,
+          clear: true,
+        });
+        if (cleared !== false) {
+          await recalculateAndRefreshB7Totals();
+        }
+        return;
+      }
+
+      if (!unit) return;
+
+      const parsed = Number(disposalRaw);
+      if (!Number.isFinite(parsed) || parsed < 0) return;
+
+      const instanceId = await ensureB7RowInstanceId(
+        rowId,
+        rowIndex + 1,
+        row?.wasteType ? String(row.wasteType).trim() : null,
+        row?.wasteType ? String(row.wasteType).trim() : null,
+      );
+      if (!instanceId) return;
+
+      const saved = await saveB7WasteDisposalAnswer({
+        repeatableInstanceId: instanceId,
+        valueNumeric: parsed,
+        unit,
+        clear: false,
+      });
+      if (saved !== false) {
+        await recalculateAndRefreshB7Totals();
+      }
+    };
+
+    const removeB7WasteDraftRow = async (rowId: string) => {
+      const row = b7WasteDraftRows.find((candidate) => candidate.rowId === rowId);
+      const instanceId = String(row?.instanceId ?? '').trim();
+      if (instanceId && isUuidValue(instanceId)) {
+        const deleted = await deleteB7WasteRow(instanceId);
+        if (!deleted) return;
+        await recalculateAndRefreshB7Totals();
+      }
+
+      setB7WasteDraftRows((prev) => {
+        const remaining = prev.filter((row) => row.rowId !== rowId);
+        if (remaining.length > 0) return remaining;
+        return [{ rowId: '1', instanceId: null, wasteType: '', unit: '', diverted: '', disposal: '' }];
+      });
+    };
+
+    const getB7DraftTotal = (row: B7WasteDraftRow) => {
+      if (row.isNa === true) return '—';
+
+      const divertedRaw = String(row.diverted ?? '').trim();
+      const disposalRaw = String(row.disposal ?? '').trim();
+
+      const parseLocalAmount = (raw: string) => {
+        if (!raw) return { empty: true, valid: true, value: 0 };
+        const parsed = Number(raw);
+        if (!Number.isFinite(parsed) || parsed < 0) {
+          return { empty: false, valid: false, value: 0 };
+        }
+        return { empty: false, valid: true, value: parsed };
+      };
+
+      const diverted = parseLocalAmount(divertedRaw);
+      const disposal = parseLocalAmount(disposalRaw);
+
+      if (diverted.empty && disposal.empty) return '—';
+      if (!diverted.valid || !disposal.valid) return '—';
+
+      return String(diverted.value + disposal.value);
+    };
+
+    const b7DerivedTotalQuestionIdByDatapoint = new Map<string, string>();
+    for (const q of dedupedB7Questions as any[]) {
+      const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
+      if (!B7_DERIVED_TOTAL_DATAPOINT_IDS.includes(datapointId as any)) continue;
+      const questionId = String((q as any)?.question_id ?? '').trim();
+      if (!questionId) continue;
+      b7DerivedTotalQuestionIdByDatapoint.set(datapointId, questionId);
+    }
+
+    const getB7DerivedDisplayValue = (datapointId: string) => {
+      const questionId = b7DerivedTotalQuestionIdByDatapoint.get(datapointId);
+      if (!questionId) return '—';
+      const local = answersById[questionId] ?? {};
+      const branchHasCurrentOmitted = (
+        datapointId === B7_TOTAL_HAZARDOUS_VOLUME_DATAPOINT_ID
+        || datapointId === B7_TOTAL_NONHAZARDOUS_VOLUME_DATAPOINT_ID
+        || datapointId === B7_TOTAL_VOLUME_DATAPOINT_ID
+      )
+        ? b7WasteDraftRows.some((row) => row.isOmitted === true && String(row.unit ?? '').trim().toLowerCase() === 'm3')
+        : b7WasteDraftRows.some((row) => {
+            const normalizedUnit = String(row.unit ?? '').trim().toLowerCase();
+            return row.isOmitted === true && (normalizedUnit === 'kg' || normalizedUnit === 't');
+          });
+      if (local.na === true) return '—';
+      if (local.omitted_sensitive === true && branchHasCurrentOmitted) return '—';
+      const raw = String(local.value_numeric ?? '').trim();
+      if (!raw) return '—';
+      const parsed = Number(raw);
+      if (!Number.isFinite(parsed)) return raw;
+      return parsed.toLocaleString();
+    };
+
+    const b7TableNaActive = b7WasteDraftRows.length > 0 && b7WasteDraftRows.every((row) => row.isNa === true);
+    const b7MassDerivedOmitted = b7WasteDraftRows.some((row) => {
+      const normalizedUnit = String(row.unit ?? '').trim().toLowerCase();
+      return row.isOmitted === true && (normalizedUnit === 'kg' || normalizedUnit === 't');
+    });
+
+    const b7VolumeDerivedOmitted = b7WasteDraftRows.some((row) => (
+      row.isOmitted === true && String(row.unit ?? '').trim().toLowerCase() === 'm3'
+    ));
+
+    const toggleB7TableNa = async (nextNa: boolean) => {
+      const saved = await saveB7WasteGeneratedTableNa(nextNa);
+      if (!saved) return;
+
+      setB7WasteDraftRows((prev) => prev.map((row) => ({
+        ...row,
+        isNa: nextNa,
+      })));
+
+      if (nextNa) {
+        await refreshB7DerivedTotalsAnswers();
+        await refreshCta();
+      } else {
+        await recalculateAndRefreshB7Totals();
+      }
+    };
+
+    const b7HasOmittedRow = b7WasteDraftRows.some((row) => row.isOmitted === true);
+
+    const persistB7RowOmitted = async (
+      supabase: any,
+      instanceId: string,
+      nextOmitted: boolean,
+      unit: string,
+      previousUnit?: string,
+    ) => {
+      const normalizeB7Unit = (value: string | null | undefined) => String(value ?? '').trim().toLowerCase();
+      const resolveB7BranchFromUnit = (value: string | null | undefined): 'mass' | 'volume' | null => {
+        const normalized = normalizeB7Unit(value);
+        if (normalized === 'm3') return 'volume';
+        if (normalized === 'kg' || normalized === 't') return 'mass';
+        return null;
+      };
+
+      const massQuestionIds: string[] = [];
+      const volumeQuestionIds: string[] = [];
+
+      for (const q of sectionQuestions as any[]) {
+        const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
+        const questionId = String((q as any)?.question_id ?? '').trim();
+        if (!questionId) continue;
+
+        if (datapointId === B7_DIVERTED_MASS_DATAPOINT_ID || datapointId === B7_DISPOSAL_MASS_DATAPOINT_ID) {
+          massQuestionIds.push(questionId);
+          continue;
+        }
+
+        if (datapointId === B7_DIVERTED_VOLUME_DATAPOINT_ID || datapointId === B7_DISPOSAL_VOLUME_DATAPOINT_ID) {
+          volumeQuestionIds.push(questionId);
+        }
+      }
+
+      const targetBranch = resolveB7BranchFromUnit(unit);
+      const previousBranch = resolveB7BranchFromUnit(previousUnit);
+      const branchQuestionIds = targetBranch === 'mass' ? massQuestionIds : targetBranch === 'volume' ? volumeQuestionIds : [];
+      const previousBranchQuestionIds = previousBranch === 'mass' ? massQuestionIds : previousBranch === 'volume' ? volumeQuestionIds : [];
+      const shouldClearPreviousBranch = nextOmitted && previousBranch && targetBranch && previousBranch !== targetBranch;
+
+      const scopeQuestionIds = [
+        ...branchQuestionIds,
+        ...(shouldClearPreviousBranch ? previousBranchQuestionIds : []),
+      ];
+
+      if (!reportId || scopeQuestionIds.length === 0) return;
+
+      const { data: existingRows, error: existingRowsError } = await supabase
+        .from('disclosure_answer')
+        .select('id, question_id, value_jsonb')
+        .eq('report_id', reportId)
+        .eq('repeatable_instance_id', instanceId)
+        .in('question_id', scopeQuestionIds);
+      if (existingRowsError) throw existingRowsError;
+
+      const existingByQuestionId = new Map<string, any>();
+      for (const existing of (existingRows ?? []) as any[]) {
+        const existingQuestionId = String(existing?.question_id ?? '').trim();
+        if (!existingQuestionId) continue;
+        existingByQuestionId.set(existingQuestionId, existing);
+      }
+
+      const applyOnQuestionIds = branchQuestionIds;
+      for (const questionId of applyOnQuestionIds) {
+        const existing = existingByQuestionId.get(questionId);
+        const existingId = String(existing?.id ?? '').trim();
+        const existingJson =
+          existing && typeof existing.value_jsonb === 'object' && existing.value_jsonb !== null
+            ? existing.value_jsonb
+            : {};
+        const nextJson: Record<string, any> = { ...existingJson };
+
+        if (nextOmitted) {
+          nextJson.omitted_sensitive = true;
+          delete nextJson.na;
+        } else {
+          delete nextJson.omitted_sensitive;
+        }
+
+        if (existingId) {
+          const { error: updateError } = await supabase
+            .from('disclosure_answer')
+            .update({ value_jsonb: nextJson })
+            .eq('id', existingId);
+          if (updateError) throw updateError;
+          continue;
+        }
+
+        if (nextOmitted) {
+          const insertPayload: Record<string, any> = {
+            report_id: reportId,
+            question_id: questionId,
+            repeatable_instance_id: instanceId,
+            value_jsonb: nextJson,
+          };
+          const { error: insertError } = await supabase
+            .from('disclosure_answer')
+            .insert(insertPayload);
+          if (insertError) throw insertError;
+        }
+      }
+
+      if (!shouldClearPreviousBranch) return;
+
+      for (const questionId of previousBranchQuestionIds) {
+        const existing = existingByQuestionId.get(questionId);
+        const existingId = String(existing?.id ?? '').trim();
+        if (!existingId) continue;
+
+        const existingJson =
+          existing && typeof existing.value_jsonb === 'object' && existing.value_jsonb !== null
+            ? existing.value_jsonb
+            : {};
+        const nextJson: Record<string, any> = { ...existingJson };
+        delete nextJson.omitted_sensitive;
+
+        const { error: updateError } = await supabase
+          .from('disclosure_answer')
+          .update({ value_jsonb: nextJson })
+          .eq('id', existingId);
+        if (updateError) throw updateError;
+      }
+    };
+
+    const toggleB7RowOmitted = async (row: B7WasteDraftRow, nextOmitted: boolean) => {
+      if (!reportId || !row.instanceId) return;
+
+      const supabase = createSupabaseBrowserClient();
+      try {
+        setB7WasteDraftRows((prev) =>
+          prev.map((r) =>
+            r.rowId === row.rowId
+              ? { ...r, isOmitted: nextOmitted, ...(nextOmitted ? { isNa: false } : {}) }
+              : r
+          )
+        );
+
+        if (b7TableNaActive && nextOmitted) {
+          const confirmed = await new Promise<boolean>((resolve) => {
+            const modalRoot = document.getElementById('confirmation-modal-root') || document.body;
+            const handleConfirm = () => {
+              cleanup();
+              resolve(true);
+            };
+            const handleCancel = () => {
+              cleanup();
+              resolve(false);
+            };
+            const cleanup = () => {
+              document.removeEventListener('b7-omit-confirm', handleConfirm as any);
+              document.removeEventListener('b7-omit-cancel', handleCancel as any);
+            };
+            if (confirm('Turning on Omitted will remove Not applicable from this table. Continue?')) {
+              resolve(true);
+            } else {
+              resolve(false);
+            }
+          });
+
+          if (!confirmed) {
+            setB7WasteDraftRows((prev) =>
+              prev.map((r) =>
+                r.rowId === row.rowId ? { ...r, isOmitted: false } : r
+              )
+            );
+            return;
+          }
+
+          const naSaved = await saveB7WasteGeneratedTableNa(false);
+          if (!naSaved) {
+            setB7WasteDraftRows((prev) =>
+              prev.map((r) =>
+                r.rowId === row.rowId ? { ...r, isOmitted: false } : r
+              )
+            );
+            return;
+          }
+
+          setB7WasteDraftRows((prev) =>
+            prev.map((r) => ({
+              ...r,
+              isNa: false,
+            }))
+          );
+        }
+
+        await persistB7RowOmitted(supabase, row.instanceId, nextOmitted, row.unit);
+        setB7OpenRowMenuId(null);
+        await recalculateAndRefreshB7Totals();
+      } catch (error) {
+        console.error('B7 toggle row omitted failed', { error, rowId: row.rowId, instanceId: row.instanceId });
+        setB7WasteDraftRows((prev) =>
+          prev.map((r) =>
+            r.rowId === row.rowId ? { ...r, isOmitted: !nextOmitted } : r
+          )
+        );
+      }
+    };
+
+    const updateB7MaterialDraftRow = (rowId: string, patch: Partial<B7MaterialDraftRow>) => {
+      setB7MaterialDraftRows((prev) => prev.map((row) => (row.rowId === rowId ? { ...row, ...patch } : row)));
+    };
+
+    const toMaterialAxisIdentifier = (value: string) => {
+      const normalized = String(value ?? '').trim().toLowerCase();
+      if (!normalized) return '';
+      const compact = normalized.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+      return compact || '';
+    };
+
+    const addB7MaterialDraftRow = async () => {
+      const createdId = await createB7RelevantMaterialRow({ sortOrder: b7MaterialDraftRows.length + 1 });
+      if (!createdId) return;
+
+      setB7MaterialDraftRows((prev) => ([
+        ...prev,
+        {
+          rowId: createdId,
+          instanceId: createdId,
+          materialName: '',
+          unit: '',
+          amount: '',
+          isNa: false,
+        },
+      ]));
+    };
+
+    const persistB7MaterialName = async (rowId: string, nextName: string, rowIndex: number) => {
+      const trimmed = String(nextName ?? '').trim();
+      const instanceId = await ensureB7MaterialRowInstanceId(rowId, rowIndex + 1, toMaterialAxisIdentifier(trimmed) || null, trimmed || null);
+      if (!instanceId) return;
+
+      const updated = await updateB7RelevantMaterialRowContext({
+        repeatableInstanceId: instanceId,
+        axisIdentifier: toMaterialAxisIdentifier(trimmed) || `material_${rowIndex + 1}`,
+        label: trimmed || `Material ${rowIndex + 1}`,
+        sortOrder: rowIndex + 1,
+      });
+      if (!updated) return;
+
+      await saveB7RelevantMaterialAnswer({
+        repeatableInstanceId: instanceId,
+        materialName: trimmed,
+        clearNumeric: false,
+      });
+    };
+
+    const persistB7MaterialAmount = async (rowId: string, nextAmount: string, nextUnit: string, rowIndex: number) => {
+      const amountRaw = String(nextAmount ?? '').trim();
+      const unit = String(nextUnit ?? '').trim();
+      const row = b7MaterialDraftRows.find((candidate) => candidate.rowId === rowId);
+      const materialName = String(row?.materialName ?? '').trim();
+      const existingInstanceId = String(row?.instanceId ?? '').trim();
+
+      if (!amountRaw) {
+        if (!existingInstanceId || !isUuidValue(existingInstanceId)) return;
+        const cleared = await saveB7RelevantMaterialAnswer({
+          repeatableInstanceId: existingInstanceId,
+          materialName,
+          clearNumeric: true,
+        });
+        if (cleared !== false) {
+          await recalculateAndRefreshB7MaterialTotals();
+        }
+        return;
+      }
+
+      if (!unit) return;
+
+      const parsed = Number(amountRaw);
+      if (!Number.isFinite(parsed) || parsed < 0) return;
+
+      const instanceId = await ensureB7MaterialRowInstanceId(
+        rowId,
+        rowIndex + 1,
+        toMaterialAxisIdentifier(materialName) || null,
+        materialName || null,
+      );
+      if (!instanceId) return;
+
+      const saved = await saveB7RelevantMaterialAnswer({
+        repeatableInstanceId: instanceId,
+        materialName,
+        valueNumeric: parsed,
+        unit,
+        clearNumeric: false,
+      });
+      if (saved !== false) {
+        await recalculateAndRefreshB7MaterialTotals();
+      }
+    };
+
+    const removeB7MaterialDraftRow = async (rowId: string) => {
+      const row = b7MaterialDraftRows.find((candidate) => candidate.rowId === rowId);
+      const instanceId = String(row?.instanceId ?? '').trim();
+      if (instanceId && isUuidValue(instanceId)) {
+        const deleted = await deleteB7RelevantMaterialRow(instanceId);
+        if (!deleted) return;
+        await recalculateAndRefreshB7MaterialTotals();
+      }
+
+      setB7MaterialDraftRows((prev) => {
+        const remaining = prev.filter((r) => r.rowId !== rowId);
+        if (remaining.length > 0) return remaining;
+        return [{ rowId: '1', instanceId: null, materialName: '', unit: '', amount: '' }];
+      });
+    };
+
+    const b7MaterialDerivedQuestionIdByDatapoint = new Map<string, string>();
+    for (const q of dedupedB7Questions as any[]) {
+      const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
+      if (!B7_MATERIAL_DERIVED_TOTAL_DATAPOINT_IDS.includes(datapointId as any)) continue;
+      const questionId = String((q as any)?.question_id ?? '').trim();
+      if (!questionId) continue;
+      b7MaterialDerivedQuestionIdByDatapoint.set(datapointId, questionId);
+    }
+
+    const b7MaterialMassDerivedOmitted = b7MaterialDraftRows.some((row) => {
+      const unit = String(row.unit ?? '').trim().toLowerCase();
+      return row.isOmitted === true && (unit === 'kg' || unit === 't');
+    });
+    const b7MaterialVolumeDerivedOmitted = b7MaterialDraftRows.some((row) => (
+      row.isOmitted === true && String(row.unit ?? '').trim().toLowerCase() === 'm3'
+    ));
+
+    const getB7MaterialDerivedDisplayValue = (datapointId: string) => {
+      const questionId = b7MaterialDerivedQuestionIdByDatapoint.get(datapointId);
+      if (!questionId) return '—';
+      const local = answersById[questionId] ?? {};
+      const branchOmitted = datapointId === B7_MATERIAL_TOTAL_MASS_DATAPOINT_ID
+        ? b7MaterialMassDerivedOmitted
+        : b7MaterialVolumeDerivedOmitted;
+      if (local.na === true) return '—';
+      if (local.omitted_sensitive === true && branchOmitted) return '—';
+      const raw = String(local.value_numeric ?? '').trim();
+      if (!raw) return '—';
+      const parsed = Number(raw);
+      if (!Number.isFinite(parsed)) return raw;
+      return parsed.toLocaleString();
+    };
+
+    const b7MaterialsTableNaActive = b7MaterialDraftRows.length > 0 && b7MaterialDraftRows.every((row) => row.isNa === true);
+    const b7MaterialHasOmittedRow = b7MaterialDraftRows.some((row) => row.isOmitted === true);
+
+    const toggleB7MaterialsTableNa = async (nextNa: boolean) => {
+      const saved = await saveB7RelevantMaterialsTableNa(nextNa);
+      if (!saved) return;
+
+      setB7MaterialDraftRows((prev) => prev.map((row) => ({
+        ...row,
+        isNa: nextNa,
+      })));
+
+      if (nextNa) {
+        await refreshB7MaterialDerivedTotalsAnswers();
+        await refreshCta();
+      } else {
+        await recalculateAndRefreshB7MaterialTotals();
+      }
+    };
+
+    const persistB7MaterialRowOmitted = async (
+      supabase: any,
+      instanceId: string,
+      nextOmitted: boolean,
+      unit: string,
+      previousUnit?: string,
+    ) => {
+      const normalizeUnit = (value: string | null | undefined) => String(value ?? '').trim().toLowerCase();
+      const resolveBranch = (value: string | null | undefined): 'mass' | 'volume' | null => {
+        const normalized = normalizeUnit(value);
+        if (normalized === 'm3') return 'volume';
+        if (normalized === 'kg' || normalized === 't') return 'mass';
+        return null;
+      };
+
+      const massQuestionIds: string[] = [];
+      const volumeQuestionIds: string[] = [];
+      for (const q of sectionQuestions as any[]) {
+        const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
+        const questionId = String((q as any)?.question_id ?? '').trim();
+        if (!questionId) continue;
+
+        if (datapointId === B7_MATERIAL_WEIGHT_DATAPOINT_ID) {
+          massQuestionIds.push(questionId);
+          continue;
+        }
+        if (datapointId === B7_MATERIAL_VOLUME_DATAPOINT_ID) {
+          volumeQuestionIds.push(questionId);
+        }
+      }
+
+      const targetBranch = resolveBranch(unit);
+      const previousBranch = resolveBranch(previousUnit);
+      const branchQuestionIds = targetBranch === 'mass' ? massQuestionIds : targetBranch === 'volume' ? volumeQuestionIds : [];
+      const previousBranchQuestionIds = previousBranch === 'mass' ? massQuestionIds : previousBranch === 'volume' ? volumeQuestionIds : [];
+      const shouldClearPreviousBranch = nextOmitted && previousBranch && targetBranch && previousBranch !== targetBranch;
+      const scopeQuestionIds = [...branchQuestionIds, ...(shouldClearPreviousBranch ? previousBranchQuestionIds : [])];
+
+      if (!reportId || scopeQuestionIds.length === 0) return;
+
+      const { data: existingRows, error: existingRowsError } = await supabase
+        .from('disclosure_answer')
+        .select('id, question_id, value_jsonb')
+        .eq('report_id', reportId)
+        .eq('repeatable_instance_id', instanceId)
+        .in('question_id', scopeQuestionIds);
+      if (existingRowsError) throw existingRowsError;
+
+      const existingByQuestionId = new Map<string, any>();
+      for (const existing of (existingRows ?? []) as any[]) {
+        const existingQuestionId = String(existing?.question_id ?? '').trim();
+        if (!existingQuestionId) continue;
+        existingByQuestionId.set(existingQuestionId, existing);
+      }
+
+      for (const questionId of branchQuestionIds) {
+        const existing = existingByQuestionId.get(questionId);
+        const existingId = String(existing?.id ?? '').trim();
+        const existingJson =
+          existing && typeof existing.value_jsonb === 'object' && existing.value_jsonb !== null
+            ? existing.value_jsonb
+            : {};
+        const nextJson: Record<string, any> = { ...existingJson };
+
+        if (nextOmitted) {
+          nextJson.omitted_sensitive = true;
+          delete nextJson.na;
+        } else {
+          delete nextJson.omitted_sensitive;
+        }
+
+        if (existingId) {
+          const { error: updateError } = await supabase
+            .from('disclosure_answer')
+            .update({ value_jsonb: nextJson })
+            .eq('id', existingId);
+          if (updateError) throw updateError;
+          continue;
+        }
+
+        if (nextOmitted) {
+          const { error: insertError } = await supabase
+            .from('disclosure_answer')
+            .insert({
+              report_id: reportId,
+              question_id: questionId,
+              repeatable_instance_id: instanceId,
+              value_jsonb: nextJson,
+            });
+          if (insertError) throw insertError;
+        }
+      }
+
+      if (!shouldClearPreviousBranch) return;
+
+      for (const questionId of previousBranchQuestionIds) {
+        const existing = existingByQuestionId.get(questionId);
+        const existingId = String(existing?.id ?? '').trim();
+        if (!existingId) continue;
+        const existingJson =
+          existing && typeof existing.value_jsonb === 'object' && existing.value_jsonb !== null
+            ? existing.value_jsonb
+            : {};
+        const nextJson: Record<string, any> = { ...existingJson };
+        delete nextJson.omitted_sensitive;
+        const { error: updateError } = await supabase
+          .from('disclosure_answer')
+          .update({ value_jsonb: nextJson })
+          .eq('id', existingId);
+        if (updateError) throw updateError;
+      }
+    };
+
+    const toggleB7MaterialRowOmitted = async (row: B7MaterialDraftRow, nextOmitted: boolean) => {
+      if (!reportId || !row.instanceId) return;
+
+      const supabase = createSupabaseBrowserClient();
+      try {
+        setB7MaterialDraftRows((prev) => prev.map((r) => (
+          r.rowId === row.rowId ? { ...r, isOmitted: nextOmitted, ...(nextOmitted ? { isNa: false } : {}) } : r
+        )));
+
+        if (b7MaterialsTableNaActive && nextOmitted) {
+          const confirmed = confirm('Turning on Omitted will remove Not applicable from this table. Continue?');
+          if (!confirmed) {
+            setB7MaterialDraftRows((prev) => prev.map((r) => (r.rowId === row.rowId ? { ...r, isOmitted: false } : r)));
+            return;
+          }
+
+          const naSaved = await saveB7RelevantMaterialsTableNa(false);
+          if (!naSaved) {
+            setB7MaterialDraftRows((prev) => prev.map((r) => (r.rowId === row.rowId ? { ...r, isOmitted: false } : r)));
+            return;
+          }
+
+          setB7MaterialDraftRows((prev) => prev.map((r) => ({ ...r, isNa: false })));
+        }
+
+        await persistB7MaterialRowOmitted(supabase, row.instanceId, nextOmitted, row.unit);
+        setB7OpenMaterialRowMenuId(null);
+        await recalculateAndRefreshB7MaterialTotals();
+      } catch (error) {
+        console.error('B7 toggle material row omitted failed', { error, rowId: row.rowId, instanceId: row.instanceId });
+        setB7MaterialDraftRows((prev) => prev.map((r) => (
+          r.rowId === row.rowId ? { ...r, isOmitted: !nextOmitted } : r
+        )));
+      }
+    };
+
+    return (
+      <div className="space-y-4">
+        {circularParentQuestion ? (
+          <div className="mx-auto max-w-[640px]">
+            <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2 overflow-visible">
+              <div className="border-b border-gray-100 px-1 pb-2 text-base font-semibold text-gray-900">Circular economy principles</div>
+              <div className="px-1">
+                <ul className="m-0 list-none space-y-2 p-0">
+                  {renderQuestionCard(circularParentQuestion, 1, Math.max(sectionCompleteness.total, 1), 'full', {
+                    noLeftAccent: true,
+                    hideProgressCounter: true,
+                    showProgressPlaceholder: true,
+                  })}
+                  {circularChildQuestion && childVisible && renderQuestionCard(circularChildQuestion, 2, Math.max(sectionCompleteness.total, 2), 'full', {
+                    noLeftAccent: true,
+                    hideProgressCounter: true,
+                    showProgressPlaceholder: true,
+                  })}
+                </ul>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        <div className="relative left-1/2 w-screen max-w-[1100px] -translate-x-1/2 px-3 sm:px-4">
+          <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2 overflow-visible">
+            <div className="px-1 pb-2 border-b border-gray-100">
+              <div className="text-base font-semibold text-gray-900">Waste generated</div>
+            </div>
+            <div className="px-1 flex items-start justify-between gap-4">
+              <p className="flex-1 min-w-0 text-[11px] leading-5 text-gray-500">Enter the waste generated by your business during the year. For each type of waste, provide the quantity that was recycled or reused and the quantity that was sent for disposal. Totals are calculated automatically.</p>
+              <label
+                className={[
+                  'inline-flex flex-shrink-0 items-center gap-2 whitespace-nowrap select-none',
+                  b7HasOmittedRow ? 'cursor-not-allowed opacity-60' : 'cursor-pointer',
+                ].join(' ')}
+              >
+                <span className="text-xs font-normal text-gray-500">Not applicable</span>
+                <div className="relative">
+                  <input
+                    type="checkbox"
+                    checked={b7TableNaActive}
+                    disabled={b7HasOmittedRow}
+                    onChange={(e) => { void toggleB7TableNa(e.target.checked); }}
+                    className="sr-only peer"
+                  />
+                  <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 peer-disabled:bg-gray-200 rounded-full transition-colors" />
+                  <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4 peer-disabled:opacity-50" />
+                </div>
+              </label>
+            </div>
+            <div className="overflow-x-auto overflow-y-visible md:overflow-visible">
+              <table className="min-w-[1000px] w-full table-fixed border-separate border-spacing-0 text-left text-xs text-gray-900">
+              <colgroup>
+                <col className="w-[56px]" />
+                <col className="w-[280px]" />
+                <col className="w-[100px]" />
+                <col className="w-[150px]" />
+                <col className="w-[150px]" />
+                <col className="w-[150px]" />
+                <col className="w-[130px]" />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th className="whitespace-nowrap px-3 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Row ID</th>
+                  <th className="px-3 py-2 text-xs font-semibold leading-snug text-gray-700 border-b border-gray-200">Type of waste</th>
+                  <th className="px-3 py-2 text-xs font-semibold leading-snug text-gray-700 border-b border-gray-200">Unit</th>
+                  <th className="px-3 py-2 text-xs font-semibold leading-snug text-gray-700 border-b border-gray-200">Waste diverted to recycle or reuse</th>
+                  <th className="px-3 py-2 text-xs font-semibold leading-snug text-gray-700 border-b border-gray-200">Waste directed to disposal</th>
+                  <th className="whitespace-nowrap px-3 py-2 text-xs font-semibold leading-snug text-gray-700 border-b border-gray-200">Total</th>
+                  <th className="px-1 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200" aria-label="Row actions" />
+                </tr>
+              </thead>
+              {b7TableNaActive ? (
+                <tbody>
+                  <tr>
+                    <td colSpan={7} className="px-3 py-3 border-b border-gray-200">
+                      <div className="px-1 py-2">
+                        <div className="text-sm font-medium text-gray-700">Marked as Not applicable</div>
+                        <div className="mt-0.5 text-xs text-slate-600">Answer preserved.</div>
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              ) : (
+                <tbody>
+                  {b7WasteDraftRows.map((row, rowIndex) => (
+                  <tr key={row.rowId} className={[
+                    'align-middle transition-colors',
+                    row.isOmitted ? 'bg-amber-50/40' : 'hover:bg-gray-50',
+                  ].join(' ')}>
+                    <td className="px-3 py-2 border-b border-gray-200 text-xs font-medium text-gray-700">{rowIndex + 1}</td>
+                    {row.isOmitted ? (
+                      <td colSpan={5} className="px-3 py-2 border-b border-gray-200">
+                        <div className="h-8 flex items-center rounded border border-amber-200 bg-amber-50 px-2.5 text-xs font-medium text-amber-700">
+                          Omitted due to sensitive/confidential information
+                        </div>
+                      </td>
+                    ) : (
+                      <>
+                    {(() => {
+                      const isOpen = b7OpenWasteTypeRowId === row.rowId;
+                      const hasTypedSinceOpen = b7TypedWasteTypeRowId === row.rowId;
+                      return (
+                        <td className="relative px-3 py-2 border-b border-gray-200">
+                          {(() => {
+                            const query = String(row.wasteType ?? '').trim().toLowerCase();
+                            const filtered = !hasTypedSinceOpen
+                              ? wasteTypeOptions
+                              : wasteTypeOptions.filter((opt) =>
+                                  String(opt ?? '').toLowerCase().includes(query),
+                                );
+                            const dropdownId = `b7-wastetype-dropdown-${row.rowId}`;
+                            return (
+                              <>
+                                <input
+                                  id={`b7-wastetype-input-${row.rowId}`}
+                                  type="text"
+                                  ref={(el) => {
+                                    b7WasteTypeInputRefs.current[row.rowId] = el;
+                                  }}
+                                  value={row.wasteType}
+                                  onChange={(e) => {
+                                    const nextWasteType = e.target.value;
+                                    updateB7WasteDraftRow(row.rowId, { wasteType: nextWasteType });
+                                    setB7TypedWasteTypeRowId(row.rowId);
+                                    setB7OpenWasteTypeRowId(row.rowId);
+                                  }}
+                                  onFocus={(e) => {
+                                    setB7TypedWasteTypeRowId(null);
+                                    setB7OpenWasteTypeRowId(row.rowId);
+                                    e.currentTarget.select();
+                                  }}
+                                  onBlur={(e) => {
+                                    void persistB7WasteTypeSelection(row.rowId, e.target.value, rowIndex);
+                                    setB7TypedWasteTypeRowId((cur) => (cur === row.rowId ? null : cur));
+                                    window.setTimeout(() => {
+                                      setB7OpenWasteTypeRowId((cur) => (cur === row.rowId ? null : cur));
+                                    }, 80);
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Escape') {
+                                      setB7TypedWasteTypeRowId((cur) => (cur === row.rowId ? null : cur));
+                                      setB7OpenWasteTypeRowId((cur) => (cur === row.rowId ? null : cur));
+                                    }
+                                  }}
+                                  aria-expanded={isOpen}
+                                  aria-controls={dropdownId}
+                                  autoComplete="off"
+                                  className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 pr-7 py-1 text-xs text-gray-900"
+                                  placeholder="Search waste type or EWC code"
+                                />
+                                {wasteTypeOptions.length > 0 ? (
+                                  <button
+                                    type="button"
+                                    aria-label="Open waste type options"
+                                    onMouseDown={(e) => {
+                                      e.preventDefault();
+                                      setB7TypedWasteTypeRowId(null);
+                                      setB7OpenWasteTypeRowId(row.rowId);
+                                      const el = document.getElementById(`b7-wastetype-input-${row.rowId}`) as HTMLInputElement | null;
+                                      el?.focus();
+                                      el?.select();
+                                    }}
+                                    className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-500"
+                                  >
+                                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                                      <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                                    </svg>
+                                  </button>
+                                ) : null}
+                                {isOpen && wasteTypeOptions.length > 0 ? (
+                                  b7WasteTypeDropdownPos
+                                    ? createPortal(
+                                        <div
+                                          id={dropdownId}
+                                          role="listbox"
+                                          className="absolute z-40 overflow-y-auto rounded border border-gray-200 bg-white shadow-lg"
+                                          style={{
+                                            top: `${b7WasteTypeDropdownPos.top}px`,
+                                            left: `${b7WasteTypeDropdownPos.left}px`,
+                                            width: `${b7WasteTypeDropdownPos.width}px`,
+                                            maxHeight: `${b7WasteTypeDropdownPos.maxHeight}px`,
+                                          }}
+                                        >
+                                          {!hasTypedSinceOpen ? (
+                                            <div className="border-b border-gray-100 px-2.5 py-1 text-[11px] text-gray-500">
+                                              Start typing to search by waste name or EWC code.
+                                            </div>
+                                          ) : null}
+                                          {filtered.length > 0 ? filtered.map((opt) => (
+                                            <button
+                                              key={`${row.rowId}-${opt}`}
+                                              type="button"
+                                              role="option"
+                                              onMouseDown={(e) => {
+                                                e.preventDefault();
+                                                updateB7WasteDraftRow(row.rowId, { wasteType: opt });
+                                                setB7TypedWasteTypeRowId(null);
+                                                void persistB7WasteTypeSelection(row.rowId, opt, rowIndex);
+                                                setB7OpenWasteTypeRowId(null);
+                                              }}
+                                              className="block w-full px-2.5 py-1.5 text-left text-xs text-gray-900 hover:bg-blue-50"
+                                            >
+                                              {opt}
+                                            </button>
+                                          )) : (
+                                            <div className="px-2.5 py-1.5 text-xs text-gray-500">No matching waste types</div>
+                                          )}
+                                        </div>,
+                                        document.body,
+                                      )
+                                    : null
+                                ) : null}
+                              </>
+                            );
+                          })()}
+                        </td>
+                      );
+                    })()}
+                    <td className="px-3 py-2 border-b border-gray-200">
+                      <select
+                        value={row.unit}
+                        disabled={(row.isNa ?? false) || (row.isOmitted ?? false)}
+                        onChange={(e) => {
+                          const nextUnit = e.target.value;
+                          const previousUnit = row.unit;
+                          updateB7WasteDraftRow(row.rowId, { unit: nextUnit });
+
+                          if (row.isOmitted && row.instanceId && nextUnit !== previousUnit) {
+                            const supabase = createSupabaseBrowserClient();
+                            void (async () => {
+                              try {
+                                await persistB7RowOmitted(supabase, row.instanceId as string, true, nextUnit, previousUnit);
+                                await recalculateAndRefreshB7Totals();
+                              } catch (error) {
+                                console.error('B7 omitted branch move on unit change failed', {
+                                  error,
+                                  rowId: row.rowId,
+                                  instanceId: row.instanceId,
+                                  previousUnit,
+                                  nextUnit,
+                                });
+                              }
+                            })();
+                          }
+
+                          const currentDiverted = String(row.diverted ?? '');
+                          if (currentDiverted.trim()) {
+                            void persistB7DivertedValue(row.rowId, currentDiverted, nextUnit, rowIndex);
+                          }
+                          const currentDisposal = String(row.disposal ?? '');
+                          if (currentDisposal.trim()) {
+                            void persistB7DisposalValue(row.rowId, currentDisposal, nextUnit, rowIndex);
+                          }
+                        }}
+                        className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 disabled:bg-gray-50 disabled:text-gray-400"
+                      >
+                        <option value="">Select</option>
+                        <option value="kg">kg</option>
+                        <option value="t">t</option>
+                        <option value="m3">m3</option>
+                      </select>
+                    </td>
+                    <td className="px-3 py-2 border-b border-gray-200">
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        min={0}
+                        step="any"
+                        value={row.diverted}
+                        disabled={(row.isNa ?? false) || (row.isOmitted ?? false)}
+                        onChange={(e) => {
+                          const nextDiverted = e.target.value;
+                          updateB7WasteDraftRow(row.rowId, { diverted: nextDiverted });
+                        }}
+                        onBlur={(e) => {
+                          const blurredDiverted = e.target.value;
+                          void persistB7DivertedValue(row.rowId, blurredDiverted, row.unit, rowIndex);
+                        }}
+                        className="h-8 w-[120px] max-w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 disabled:bg-gray-50 disabled:text-gray-400"
+                        placeholder="0"
+                      />
+                    </td>
+                    <td className="px-3 py-2 border-b border-gray-200">
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        min={0}
+                        step="any"
+                        value={row.disposal}
+                        disabled={(row.isNa ?? false) || (row.isOmitted ?? false)}
+                        onChange={(e) => updateB7WasteDraftRow(row.rowId, { disposal: e.target.value })}
+                        onBlur={(e) => {
+                          const blurredDisposal = e.target.value;
+                          void persistB7DisposalValue(row.rowId, blurredDisposal, row.unit, rowIndex);
+                        }}
+                        className="h-8 w-[120px] max-w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 disabled:bg-gray-50 disabled:text-gray-400"
+                        placeholder="0"
+                      />
+                    </td>
+                    <td className="px-3 py-2 border-b border-gray-200">
+                      <div className="h-8 w-full rounded border border-gray-200 bg-gray-50 px-2.5 py-1 text-xs font-medium text-gray-500 flex items-center">
+                        {getB7DraftTotal(row)}
+                      </div>
+                    </td>
+                      </>
+                    )}
+                    <td className="px-2 py-2 border-b border-gray-200">
+                      <div className="relative flex items-center gap-1 justify-end" data-b7-row-options-root>
+                        {b7WasteDraftRows.length > 1 ? (
+                          <button
+                            type="button"
+                            onClick={() => { void removeB7WasteDraftRow(row.rowId); }}
+                            className="cursor-pointer whitespace-nowrap rounded border border-red-200 px-1.5 py-1 text-xs font-medium leading-none text-red-600 transition-colors duration-150 hover:bg-red-50"
+                          >
+                            Delete row
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setB7OpenMaterialRowMenuId(null);
+                            setB7OpenRowMenuId((current) => (current === row.rowId ? null : row.rowId));
+                          }}
+                          className="group inline-flex h-6 w-6 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
+                          aria-label="Row options"
+                        >
+                          <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
+                            <span className="h-1 w-1 rounded-full bg-current" />
+                            <span className="h-1 w-1 rounded-full bg-current" />
+                            <span className="h-1 w-1 rounded-full bg-current" />
+                          </span>
+                        </button>
+                        {b7OpenRowMenuId === row.rowId ? (
+                          <div className="absolute right-0 top-8 z-50 min-w-[220px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg text-left">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void toggleB7RowOmitted(row, row.isOmitted !== true);
+                              }}
+                              className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
+                            >
+                              {row.isOmitted ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
+                            </button>
+                          </div>
+                        ) : null}
+                      </div>
+                    </td>
+                  </tr>
+                  ))}
+                </tbody>
+              )}
+              </table>
+            </div>
+
+            {!b7TableNaActive ? (
+              <div className="px-1">
+                <button
+                  type="button"
+                  onClick={() => { void addB7WasteDraftRow(); }}
+                  disabled={b7TableNaActive}
+                  className="cursor-pointer rounded border border-gray-300 bg-white px-2 py-1 text-xs font-medium text-gray-600 transition-colors duration-150 hover:border-gray-400 hover:bg-gray-50 disabled:cursor-not-allowed disabled:border-gray-200 disabled:bg-gray-100 disabled:text-gray-400"
+                >
+                  Add row
+                </button>
+              </div>
+            ) : null}
+
+            <div className="rounded border border-gray-200 bg-gray-50/70 px-3 py-2">
+              {b7TableNaActive ? (
+                <p className="mt-2 text-xs leading-relaxed text-slate-500">
+                  Waste totals are marked as Not applicable because the Waste generated table is marked as Not applicable.
+                </p>
+              ) : (
+                <div className="mt-2 grid gap-3 md:grid-cols-2">
+                  <div className="mx-auto w-full max-w-[340px] space-y-1.5">
+                    <div className="text-[11px] font-bold uppercase tracking-wide text-gray-600">Total mass</div>
+                    {b7MassDerivedOmitted ? (
+                      <div className="rounded border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs font-medium text-amber-700">
+                        Omitted due to sensitive/confidential information
+                      </div>
+                    ) : (
+                      <>
+                        <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 text-xs text-gray-700">
+                          <span>Hazardous waste generated</span>
+                          <span className="text-right tabular-nums font-medium text-gray-900">{getB7DerivedDisplayValue(B7_TOTAL_HAZARDOUS_MASS_DATAPOINT_ID)} t</span>
+                        </div>
+                        <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 text-xs text-gray-700">
+                          <span>Non-hazardous waste generated</span>
+                          <span className="text-right tabular-nums font-medium text-gray-900">{getB7DerivedDisplayValue(B7_TOTAL_NONHAZARDOUS_MASS_DATAPOINT_ID)} t</span>
+                        </div>
+                        <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 border-t border-gray-200 pt-1.5 text-xs text-gray-800">
+                          <span className="font-semibold">Total waste generated</span>
+                          <span className="text-right tabular-nums font-semibold text-gray-900">{getB7DerivedDisplayValue(B7_TOTAL_MASS_DATAPOINT_ID)} t</span>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                  <div className="mx-auto w-full max-w-[340px] space-y-1.5">
+                    <div className="text-[11px] font-bold uppercase tracking-wide text-gray-600">Total volume</div>
+                    {b7VolumeDerivedOmitted ? (
+                      <div className="rounded border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs font-medium text-amber-700">
+                        Omitted due to sensitive/confidential information
+                      </div>
+                    ) : (
+                      <>
+                        <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 text-xs text-gray-700">
+                          <span>Hazardous waste generated</span>
+                          <span className="text-right tabular-nums font-medium text-gray-900">{getB7DerivedDisplayValue(B7_TOTAL_HAZARDOUS_VOLUME_DATAPOINT_ID)} m3</span>
+                        </div>
+                        <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 text-xs text-gray-700">
+                          <span>Non-hazardous waste generated</span>
+                          <span className="text-right tabular-nums font-medium text-gray-900">{getB7DerivedDisplayValue(B7_TOTAL_NONHAZARDOUS_VOLUME_DATAPOINT_ID)} m3</span>
+                        </div>
+                        <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 border-t border-gray-200 pt-1.5 text-xs text-gray-800">
+                          <span className="font-semibold">Total waste generated</span>
+                          <span className="text-right tabular-nums font-semibold text-gray-900">{getB7DerivedDisplayValue(B7_TOTAL_VOLUME_DATAPOINT_ID)} m3</span>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="mx-auto w-full max-w-[1100px] px-3 sm:px-4">
+          <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2 overflow-visible">
+            <div className="px-1 pb-2 border-b border-gray-100">
+              <div className="text-base font-semibold text-gray-900">Annual mass-flow of relevant materials</div>
+            </div>
+            <div className="px-1 flex items-start justify-between gap-4">
+              <p className="flex-1 min-w-0 text-[11px] leading-5 text-gray-500">Complete this table if your business operates in a sector with significant material use (for example manufacturing, construction, packaging or similar activities). List the key materials used during the year and provide either a mass (kg/t) or volume (m3) value for each material. If this is not relevant to your business, mark the table as Not applicable. Totals are calculated automatically.</p>
+              <label
+                className={[
+                  'inline-flex flex-shrink-0 items-center gap-2 whitespace-nowrap select-none',
+                  b7MaterialHasOmittedRow ? 'cursor-not-allowed opacity-60' : 'cursor-pointer',
+                ].join(' ')}
+              >
+                <span className="text-xs font-normal text-gray-500">Not applicable</span>
+                <div className="relative">
+                  <input
+                    type="checkbox"
+                    checked={b7MaterialsTableNaActive}
+                    disabled={b7MaterialHasOmittedRow}
+                    onChange={(e) => { void toggleB7MaterialsTableNa(e.target.checked); }}
+                    className="sr-only peer"
+                  />
+                  <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 peer-disabled:bg-gray-200 rounded-full transition-colors" />
+                  <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4 peer-disabled:opacity-50" />
+                </div>
+              </label>
+            </div>
+
+            <div className="overflow-x-auto overflow-y-visible md:overflow-visible">
+              <table className="w-full table-auto border-separate border-spacing-0 text-left text-xs text-gray-900">
+                <colgroup>
+                  <col className="w-[60px]" />
+                  <col />
+                  <col className="w-[120px]" />
+                  <col className="w-[140px]" />
+                  <col className="w-[130px]" />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th className="whitespace-nowrap px-3 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Row ID</th>
+                    <th className="px-3 py-2 text-xs font-semibold leading-snug text-gray-700 border-b border-gray-200">Name of key material</th>
+                    <th className="px-3 py-2 text-xs font-semibold leading-snug text-gray-700 border-b border-gray-200">Unit</th>
+                    <th className="px-3 py-2 text-xs font-semibold leading-snug text-gray-700 border-b border-gray-200">Amount</th>
+                    <th className="px-1 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200" aria-label="Row actions" />
+                  </tr>
+                </thead>
+                {b7MaterialsTableNaActive ? (
+                  <tbody>
+                    <tr>
+                      <td colSpan={5} className="px-3 py-3 border-b border-gray-200">
+                        <div className="px-1 py-2">
+                          <div className="text-sm font-medium text-gray-700">Marked as Not applicable</div>
+                          <div className="mt-0.5 text-xs text-slate-600">Answer preserved.</div>
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
+                ) : (
+                  <tbody>
+                    {b7MaterialDraftRows.map((row, rowIndex) => (
+                      <tr
+                        key={row.rowId}
+                        className={[
+                          'align-middle transition-colors',
+                          row.isOmitted ? 'bg-amber-50/40' : 'hover:bg-gray-50',
+                        ].join(' ')}
+                      >
+                        <td className="px-3 py-2 border-b border-gray-200 text-xs font-medium text-gray-700">{rowIndex + 1}</td>
+                        {row.isOmitted ? (
+                          <td colSpan={3} className="px-3 py-2 border-b border-gray-200">
+                            <div className="h-8 flex items-center rounded border border-amber-200 bg-amber-50 px-2.5 text-xs font-medium text-amber-700">
+                              Omitted due to sensitive/confidential information
+                            </div>
+                          </td>
+                        ) : (
+                          <>
+                            <td className="px-3 py-2 border-b border-gray-200">
+                              <input
+                                type="text"
+                                value={row.materialName}
+                                onChange={(e) => updateB7MaterialDraftRow(row.rowId, { materialName: e.target.value })}
+                                onBlur={(e) => {
+                                  void persistB7MaterialName(row.rowId, e.target.value, rowIndex);
+                                }}
+                                className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                                placeholder="Material name"
+                              />
+                            </td>
+                            <td className="px-3 py-2 border-b border-gray-200">
+                              <select
+                                value={row.unit}
+                                onChange={(e) => {
+                                  const nextUnit = e.target.value;
+                                  const previousUnit = row.unit;
+                                  updateB7MaterialDraftRow(row.rowId, { unit: nextUnit });
+
+                                  if (row.isOmitted && row.instanceId && nextUnit !== previousUnit) {
+                                    const supabase = createSupabaseBrowserClient();
+                                    void (async () => {
+                                      try {
+                                        await persistB7MaterialRowOmitted(supabase, row.instanceId as string, true, nextUnit, previousUnit);
+                                        await recalculateAndRefreshB7MaterialTotals();
+                                      } catch (error) {
+                                        console.error('B7 material omitted branch move on unit change failed', {
+                                          error,
+                                          rowId: row.rowId,
+                                          instanceId: row.instanceId,
+                                          previousUnit,
+                                          nextUnit,
+                                        });
+                                      }
+                                    })();
+                                  }
+
+                                  const currentAmount = String(row.amount ?? '').trim();
+                                  if (currentAmount) {
+                                    void persistB7MaterialAmount(row.rowId, currentAmount, nextUnit, rowIndex);
+                                  }
+                                }}
+                                className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                              >
+                                <option value="">Select</option>
+                                <option value="kg">kg</option>
+                                <option value="t">t</option>
+                                <option value="m3">m3</option>
+                              </select>
+                            </td>
+                            <td className="px-3 py-2 border-b border-gray-200">
+                              <input
+                                type="number"
+                                inputMode="decimal"
+                                min={0}
+                                step="any"
+                                value={row.amount}
+                                onChange={(e) => updateB7MaterialDraftRow(row.rowId, { amount: e.target.value })}
+                                onBlur={(e) => {
+                                  void persistB7MaterialAmount(row.rowId, e.target.value, row.unit, rowIndex);
+                                }}
+                                className="h-8 w-[140px] max-w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                                placeholder="0"
+                              />
+                            </td>
+                          </>
+                        )}
+                        <td className="px-2 py-2 border-b border-gray-200">
+                          <div className="relative flex items-center gap-1 justify-end" data-b7-material-row-options-root>
+                            {b7MaterialDraftRows.length > 1 ? (
+                              <button
+                                type="button"
+                                onClick={() => { void removeB7MaterialDraftRow(row.rowId); }}
+                                className="cursor-pointer whitespace-nowrap rounded border border-red-200 px-1.5 py-1 text-xs font-medium leading-none text-red-600 transition-colors duration-150 hover:bg-red-50"
+                              >
+                                Delete row
+                              </button>
+                            ) : null}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setB7OpenRowMenuId(null);
+                                setB7OpenMaterialRowMenuId((current) => (current === row.rowId ? null : row.rowId));
+                              }}
+                              className="group inline-flex h-6 w-6 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
+                              aria-label="Row options"
+                            >
+                              <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
+                                <span className="h-1 w-1 rounded-full bg-current" />
+                                <span className="h-1 w-1 rounded-full bg-current" />
+                                <span className="h-1 w-1 rounded-full bg-current" />
+                              </span>
+                            </button>
+                            {b7OpenMaterialRowMenuId === row.rowId ? (
+                              <div className="absolute right-0 top-8 z-50 min-w-[220px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg text-left">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void toggleB7MaterialRowOmitted(row, row.isOmitted !== true);
+                                  }}
+                                  className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
+                                >
+                                  {row.isOmitted ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
+                                </button>
+                              </div>
+                            ) : null}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                )}
+              </table>
+            </div>
+
+            {!b7MaterialsTableNaActive ? (
+              <div className="px-1">
+                <button
+                  type="button"
+                  onClick={() => { void addB7MaterialDraftRow(); }}
+                  disabled={b7MaterialsTableNaActive}
+                  className="cursor-pointer rounded border border-gray-300 bg-white px-2 py-1 text-xs font-medium text-gray-600 transition-colors duration-150 hover:border-gray-400 hover:bg-gray-50 disabled:cursor-not-allowed disabled:border-gray-200 disabled:bg-gray-100 disabled:text-gray-400"
+                >
+                  Add row
+                </button>
+              </div>
+            ) : null}
+
+            <div className="rounded border border-gray-200 bg-gray-50/70 px-3 py-2">
+              {b7MaterialsTableNaActive ? (
+                <p className="mt-2 text-xs leading-relaxed text-slate-500">
+                  Material totals are marked as Not applicable because the table is marked as Not applicable.
+                </p>
+              ) : (
+                <div className="mt-2 grid gap-3 md:grid-cols-2">
+                  <div className="mx-auto w-full max-w-[340px] space-y-1.5">
+                    <div className="text-[11px] font-bold uppercase tracking-wide text-gray-600">Total mass</div>
+                    {b7MaterialMassDerivedOmitted ? (
+                      <div className="rounded border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs font-medium text-amber-700">
+                        Omitted due to sensitive/confidential information
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 border-t border-gray-200 pt-1.5 text-xs text-gray-800">
+                        <span className="font-semibold">Total materials used</span>
+                        <span className="text-right tabular-nums font-semibold text-gray-900">{getB7MaterialDerivedDisplayValue(B7_MATERIAL_TOTAL_MASS_DATAPOINT_ID)} t</span>
+                      </div>
+                    )}
+                  </div>
+                  <div className="mx-auto w-full max-w-[340px] space-y-1.5">
+                    <div className="text-[11px] font-bold uppercase tracking-wide text-gray-600">Total volume</div>
+                    {b7MaterialVolumeDerivedOmitted ? (
+                      <div className="rounded border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs font-medium text-amber-700">
+                        Omitted due to sensitive/confidential information
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 border-t border-gray-200 pt-1.5 text-xs text-gray-800">
+                        <span className="font-semibold">Total materials used</span>
+                        <span className="text-right tabular-nums font-semibold text-gray-900">{getB7MaterialDerivedDisplayValue(B7_MATERIAL_TOTAL_VOLUME_DATAPOINT_ID)} m3</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {remainingB7Questions.length > 0 ? (
+          <ul className="space-y-2">
+            {remainingB7Questions.map((q: any, idx: number) => renderQuestionCard(
+              q,
+              idx,
+              Math.max(sectionCompleteness.total, remainingB7Questions.length),
+              'full',
+              { noLeftAccent: true },
+            ))}
+          </ul>
+        ) : null}
+      </div>
+    );
+  };
+
   // ...existing code...
   const handleB4OmitClick = (questionId: string) => {
     const isNa = answersById[questionId]?.na === true;
@@ -3936,7 +7104,17 @@ export default function VsmeSectionClient() {
     const isContinuityReadonlyField =
       isLockedPreviousReportReuseQuestion || isAutoGeneratedSensitiveSummary;
     const effectiveBooleanValue = isLockedPreviousReportReuseQuestion ? false : a.value_boolean;
-    const allowed = (q.config_jsonb?.allowed_values ?? []) as string[];
+    const rawAllowed = (q.config_jsonb?.allowed_values ?? []) as string[];
+    const isB7CircularParentQuestion = (
+      normalizedSectionCode === 'B7'
+      && normalizeDatapointId(q?.vsme_datapoint_id) === 'UNDERTAKINGAPPLIESCIRCULARECONOMYPRINCIPLES'
+    );
+    const allowed = isB7CircularParentQuestion
+      ? rawAllowed.filter((value) => {
+          const normalized = String(value ?? '').trim().toLowerCase();
+          return normalized === 'yes' || normalized === 'no';
+        })
+      : rawAllowed;
     const isEnumText = (t === 'text' || t === 'string') && Array.isArray(allowed) && allowed.length > 0;
     const isNa = a.na === true;
     const isSensitive = a.omitted_sensitive === true;
@@ -4988,7 +8166,17 @@ export default function VsmeSectionClient() {
           </div>
         ) : (
           <>
-            {isBSection && b1GroupedRenderModel?.hasMetadata && sectionRenderModel ? (
+            {normalizedSectionCode.startsWith('B7') ? (
+              renderB7CustomBlock(
+                sectionRenderModel
+                  ? [
+                    ...(sectionRenderModel.fullQuestions ?? []),
+                    ...sectionRenderModel.groups.flatMap((group: any) => group.questions),
+                  ]
+                  : orderedQuestions,
+                sectionQuestions as any[],
+              )
+            ) : isBSection && b1GroupedRenderModel?.hasMetadata && sectionRenderModel ? (
               <div className={(normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2') ? 'mx-auto max-w-[640px] space-y-4' : 'space-y-8'}>
                 {(() => {
                   const renderGroup = (group: any, startIndex: number, total: number) => {
@@ -7572,6 +10760,13 @@ export default function VsmeSectionClient() {
                         ) : null}
                       </div>
                     );
+                  }
+
+                  if (normalizedSectionCode.startsWith('B7')) {
+                    return renderB7CustomBlock([
+                      ...visibleGroups.flatMap((g) => g.visibleQuestions as any[]),
+                      ...(standaloneQuestions as any[]),
+                    ], sectionQuestions as any[]);
                   }
 
                   // ── B2 POLICY PILOT ──────────────────────────────────────

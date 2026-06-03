@@ -548,6 +548,22 @@ BEGIN
       ('EnergyConsumptionFromFuels'::TEXT)
     ) AS t(datapoint_id)
   ),
+  b7_completion_exclusions AS (
+    SELECT *
+    FROM (VALUES
+      -- B7 Waste Generated table internals and obsolete aggregates.
+      ('WasteDivertedToRecycleOrReuseMass'::TEXT),
+      ('WasteDirectedToDisposalMass'::TEXT),
+      ('WasteDivertedToRecycleOrReuseVolume'::TEXT),
+      ('WasteDirectedToDisposalVolume'::TEXT),
+      ('TotalWasteRecycledReusedAndDirectedToDisposalMass'::TEXT),
+      ('TotalWasteRecycledReusedAndDirectedToDisposalVolume'::TEXT),
+      -- B7 Relevant Materials repeatable row internals.
+      ('NameOfMaterialUsed'::TEXT),
+      ('WeightOfMaterialUsed'::TEXT),
+      ('VolumeOfMaterialUsed'::TEXT)
+    ) AS t(datapoint_id)
+  ),
   -- =============================
   -- B5 CTA PROJECTION CTEs
   -- =============================
@@ -624,12 +640,16 @@ BEGIN
       AND da.repeatable_instance_id IS NULL
     WHERE coalesce((da.value_jsonb->>'na')::boolean, false) = true
   ),
-  b5_table_empty_projection AS (
-    SELECT 'B5'::TEXT AS section_code, 'missing'::TEXT AS answer_state
-    WHERE NOT (SELECT all_na FROM b5_sites_all_na)
-      AND NOT EXISTS (
-        SELECT 1 FROM b5_active_sites WHERE answer_state IN ('answered', 'omitted')
-      )
+  b5_table_projection AS (
+    -- Exactly one synthetic disclosure item for the B5 custom table.
+    SELECT
+      'B5'::TEXT AS section_code,
+      CASE
+        WHEN (SELECT all_na FROM b5_sites_all_na) THEN 'na'
+        WHEN EXISTS (SELECT 1 FROM b5_active_sites WHERE answer_state = 'omitted') THEN 'omitted'
+        WHEN EXISTS (SELECT 1 FROM b5_active_sites WHERE answer_state = 'answered') THEN 'answered'
+        ELSE 'missing'
+      END AS answer_state
   ),
   -- =============================
   -- END B5 CTA PROJECTION CTEs
@@ -674,6 +694,9 @@ BEGIN
       )
       AND q.vsme_datapoint_id NOT IN (
         SELECT datapoint_id FROM energy_breakdown_completion_exclusions
+      )
+      AND q.vsme_datapoint_id NOT IN (
+        SELECT datapoint_id FROM b7_completion_exclusions
       )
       AND NOT (
         q.section_code = 'B5'
@@ -746,21 +769,12 @@ BEGIN
       ON ar.question_id = q.question_id
 
     UNION ALL
-    -- B5 projected rows: one per complete/omitted B5 row
+    -- B5 synthetic table disclosure (single item)
     SELECT
       NULL::UUID AS question_id,
-      'B5'::TEXT AS section_code,
-      bas.answer_state
-    FROM b5_active_sites bas
-    WHERE bas.answer_state IS NOT NULL
-
-    UNION ALL
-    -- B5 synthetic missing row if needed
-    SELECT
-      NULL::UUID AS question_id,
-      b5_table_empty_projection.section_code,
-      b5_table_empty_projection.answer_state
-    FROM b5_table_empty_projection
+      b5_table_projection.section_code,
+      b5_table_projection.answer_state
+    FROM b5_table_projection
   ),
   section_totals AS (
     SELECT
@@ -827,7 +841,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION public.get_vsme_ctas_for_report_v2(UUID)
-IS 'Authoritative CTA completion dataset v2. Excludes xbrl_technical, temporary Scope 3 exclusions, B3 energy breakdown completion exclusions, INACTIVE conditional_child and gate_parent_boolean children; aggregates answer-state per question_id across all answers (repeatable and non-repeatable).';
+IS 'Authoritative CTA completion dataset v2. Excludes xbrl_technical, temporary Scope 3 exclusions, B3 energy breakdown completion exclusions, B7 repeatable table internals/obsolete aggregates, INACTIVE conditional_child and gate_parent_boolean children; aggregates answer-state per question_id across all answers (repeatable and non-repeatable).';
 
 
 -- ============================================================================

@@ -867,6 +867,330 @@ If a derived target is marked N/A or Omitted, recompute must preserve that state
 
 When the user removes N/A or Omitted from the derived target, recompute must run again so the latest persisted source values can repopulate the derived target if valid.
 
+# 15.1 B5 Biodiversity Repeatable Pattern
+
+B5 biodiversity-sensitive sites use a repeatable composite-row pattern.
+
+Unlike B3 Energy, the B5 pattern is entity-linked rather than member-breakdown oriented.
+
+The B5 table projects multiple datapoints into one logical biodiversity disclosure row.
+
+Current underlying datapoints:
+
+- AreaOfSiteInBiodiversitySensitiveArea
+- SiteLocatedInABiodiversitySensitiveArea
+- SiteLocatedNearABiodiversitySensitiveArea
+
+Important clarification:
+
+The logical row is a UI abstraction only.
+
+Persistence authority remains:
+
+disclosure_answer
++
+repeatable_instance_id
+
+The table does not create a row-level storage model.
+
+---
+
+## B1-linked entity model
+
+Each B5 biodiversity row references one B1 Site repeatable instance.
+
+The user selects an existing B1 site instead of typing a site name manually.
+
+Current product rules:
+
+- one B1 site may only be linked once
+- duplicate site assignment is not allowed
+- all B5 biodiversity rows are entity-linked
+
+This differs from B3-style member breakdowns because the row represents:
+
+one entity relationship
+
+rather than:
+
+one dimensional numeric decomposition
+
+---
+
+## Relation exclusivity
+
+Each B5 row represents exactly one biodiversity relation.
+
+Supported relations:
+
+- In biodiversity-sensitive area
+- Near biodiversity-sensitive area
+
+The same persisted row must not represent both relations simultaneously.
+
+Reason:
+
+The row models one logical biodiversity relationship for one site.
+
+Product/UI logic therefore treats relation selection as mutually exclusive.
+
+Persistence still remains datapoint-based.
+
+---
+
+## Repeatable persistence semantics
+
+Persistence uses:
+
+report_repeatable_instance
+disclosure_answer.repeatable_instance_id
+
+A single logical row may persist multiple disclosure_answer rows sharing the same repeatable_instance_id.
+
+Important clarification:
+
+The repeatable row itself is not a disclosure_answer object.
+
+Underlying datapoints remain authoritative.
+
+---
+
+## Omitted / N/A behavior
+
+Omitted and N/A semantics remain datapoint-based.
+
+Rules:
+
+- Omitted preserves typed values
+- removing Omitted restores preserved values
+- N/A and Omitted remain mutually exclusive
+- answer-state priority remains:
+  Omitted > N/A > Answered > Missing
+
+Important clarification:
+
+The logical B5 table row does not create a row-level Omitted or N/A state model.
+
+Underlying datapoint rows remain authoritative.
+
+---
+
+## Completion semantics
+
+B5 currently preserves datapoint-based completion semantics.
+
+The B5 table does not currently introduce synthetic logical completion rows.
+
+Reason:
+
+Earlier synthetic CTA experiments introduced instability in:
+
+- sticky-header reconciliation
+- section counters
+- numbering semantics
+
+Current product direction:
+
+keep B5 lightweight and stable for MVP.
+
+---
+
+## Difference vs B3 Energy Pattern
+
+B3 Energy pattern:
+
+- dimensional numeric breakdown
+- member datapoints
+- aggregate datapoints
+- calculation-driven composite behavior
+
+B5 biodiversity pattern:
+
+- entity-linked repeatable rows
+- mutually exclusive relation semantics
+- no subtotal/grand-total logic
+- no member/aggregate computation model
+
+The patterns share:
+
+- repeatable composite rendering
+- datapoint-based persistence
+- flat disclosure_answer authority
+
+But they solve different UX problems and must not be treated as the same architectural subtype.
+
+# 15.2 B7 Relevant Materials Repeatable Pattern
+
+B7 Annual mass-flow of relevant materials uses a repeatable composite-row pattern.
+
+Unlike B3 Energy, the B7 pattern is not a member-breakdown structure.
+
+The table represents individual material records entered by the user.
+
+Current row datapoints:
+
+* NameOfMaterialUsed
+* WeightOfMaterialUsed
+* VolumeOfMaterialUsed
+
+Current derived datapoints:
+
+* TotalMassOfMaterialUsed
+* TotalVolumeOfMaterialUsed
+
+Important clarification:
+
+The logical row is a UI abstraction only.
+
+Persistence authority remains:
+
+disclosure_answer
++
+repeatable_instance_id
+
+The table does not create a row-level storage model.
+
+---
+
+## Unit-driven branch model
+
+The B7 pattern uses two logical branches.
+
+Mass branch:
+
+* WeightOfMaterialUsed
+* units:
+
+  * kg
+  * t
+
+Volume branch:
+
+* VolumeOfMaterialUsed
+* unit:
+
+  * m3
+
+Product rule:
+
+A row belongs to exactly one branch.
+
+kg and t are treated as Mass inputs.
+
+m3 is treated as a Volume input.
+
+---
+
+## Repeatable persistence semantics
+
+Persistence uses:
+
+report_repeatable_instance
+disclosure_answer.repeatable_instance_id
+
+A single logical row may persist multiple disclosure_answer rows sharing the same repeatable_instance_id.
+
+Important clarification:
+
+The repeatable row itself is not a disclosure_answer object.
+
+Underlying datapoints remain authoritative.
+
+---
+
+## Derived totals
+
+The table maintains two derived totals:
+
+* TotalMassOfMaterialUsed
+* TotalVolumeOfMaterialUsed
+
+Current normalization:
+
+* kg values are converted to tonnes (t)
+* t values are aggregated directly
+* m3 values are aggregated directly
+
+Derived totals are persisted server-side.
+
+Metadata:
+
+{
+"source": "system",
+"derived": true,
+"derived_from": "B7_RELEVANT_MATERIALS_TABLE"
+}
+
+---
+
+## Omitted semantics
+
+Rows support Omitted.
+
+Rules:
+
+* omitted values remain stored
+* omitted rows are excluded from aggregation
+
+Branch-level omitted propagation applies.
+
+If any Mass row is omitted:
+
+* TotalMassOfMaterialUsed receives omitted_sensitive = true
+
+If any Volume row is omitted:
+
+* TotalVolumeOfMaterialUsed receives omitted_sensitive = true
+
+Important clarification:
+
+Derived totals continue to be recalculated from non-omitted rows.
+
+The omitted_sensitive flag is authoritative for disclosure semantics.
+
+UI and export must treat omitted_sensitive as controlling state.
+
+---
+
+## N/A semantics
+
+The table supports table-level Not applicable.
+
+Rules:
+
+* rows are hidden
+* stored values are preserved
+* repeatable rows are preserved
+* derived totals receive na = true
+
+Removing Not applicable restores the previous state.
+
+---
+
+## Difference vs B3 Energy Pattern
+
+B3 Energy pattern:
+
+* dimensional member breakdown
+* aggregate datapoints
+* calculation-driven decomposition
+
+B7 Relevant Materials pattern:
+
+* repeatable material records
+* unit-driven branch selection
+* derived mass and volume totals
+* no member-dimension structure
+
+The patterns share:
+
+* repeatable persistence
+* derived datapoints
+* datapoint-based authority
+
+But they solve different reporting problems and must not be treated as the same architectural subtype.
+
+
 ---
 
 # 16. Reusability

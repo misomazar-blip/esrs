@@ -124,29 +124,33 @@ BEGIN
       AND question_id = v_area_question_id
       AND repeatable_instance_id = p_b5_repeatable_instance_id;
   ELSIF p_area_numeric IS NOT NULL THEN
-    -- UPSERT area with value
-    INSERT INTO disclosure_answer (
-      report_id,
-      question_id,
-      repeatable_instance_id,
-      value_numeric,
-      value_jsonb,
-      created_at,
-      updated_at
-    ) VALUES (
-      p_report_id,
-      v_area_question_id,
-      p_b5_repeatable_instance_id,
-      p_area_numeric,
-      jsonb_build_object('unit', 'ha', 'linked_site_id', p_linked_site_repeatable_instance_id),
-      now(),
-      now()
-    )
-    ON CONFLICT (report_id, question_id, repeatable_instance_id) DO UPDATE
+    -- UPDATE first, then INSERT if no existing row
+    UPDATE disclosure_answer
     SET
       value_numeric = p_area_numeric,
       value_jsonb = jsonb_build_object('unit', 'ha', 'linked_site_id', p_linked_site_repeatable_instance_id),
-      updated_at = now();
+      updated_at = now()
+    WHERE report_id = p_report_id
+      AND question_id = v_area_question_id
+      AND repeatable_instance_id = p_b5_repeatable_instance_id;
+
+    IF NOT FOUND THEN
+      INSERT INTO disclosure_answer (
+        report_id,
+        question_id,
+        repeatable_instance_id,
+        value_numeric,
+        value_jsonb,
+        updated_at
+      ) VALUES (
+        p_report_id,
+        v_area_question_id,
+        p_b5_repeatable_instance_id,
+        p_area_numeric,
+        jsonb_build_object('unit', 'ha', 'linked_site_id', p_linked_site_repeatable_instance_id),
+        now()
+      );
+    END IF;
   ELSIF p_set_omitted THEN
     -- Mark area as omitted without clearing value
     UPDATE disclosure_answer
@@ -171,59 +175,67 @@ BEGIN
   -- RELATION PERSISTENCE (Atomic dual-persist)
   -- ─────────────────────────────────────────────────────────────────────────
   IF p_clear_row OR p_relation_choice IS NOT NULL THEN
-    -- UPSERT "Located In" boolean
-    INSERT INTO disclosure_answer (
-      report_id,
-      question_id,
-      repeatable_instance_id,
-      value_boolean,
-      value_jsonb,
-      created_at,
-      updated_at
-    ) VALUES (
-      p_report_id,
-      v_in_question_id,
-      p_b5_repeatable_instance_id,
-      CASE WHEN p_clear_row THEN NULL ELSE v_in_value END,
-      jsonb_build_object('linked_site_id', p_linked_site_repeatable_instance_id),
-      now(),
-      now()
-    )
-    ON CONFLICT (report_id, question_id, repeatable_instance_id) DO UPDATE
+    -- UPDATE first, then INSERT if no existing row
+    UPDATE disclosure_answer
     SET
       value_boolean = CASE WHEN p_clear_row THEN NULL ELSE v_in_value END,
       value_jsonb = CASE
         WHEN p_clear_row THEN jsonb_build_object('linked_site_id', p_linked_site_repeatable_instance_id)
-        ELSE COALESCE(excluded.value_jsonb, '{}'::jsonb) || jsonb_build_object('linked_site_id', p_linked_site_repeatable_instance_id)
+        ELSE COALESCE(value_jsonb, '{}'::jsonb) || jsonb_build_object('linked_site_id', p_linked_site_repeatable_instance_id)
       END,
-      updated_at = now();
+      updated_at = now()
+    WHERE report_id = p_report_id
+      AND question_id = v_in_question_id
+      AND repeatable_instance_id = p_b5_repeatable_instance_id;
 
-    -- UPSERT "Located Near" boolean (atomic with above)
-    INSERT INTO disclosure_answer (
-      report_id,
-      question_id,
-      repeatable_instance_id,
-      value_boolean,
-      value_jsonb,
-      created_at,
-      updated_at
-    ) VALUES (
-      p_report_id,
-      v_near_question_id,
-      p_b5_repeatable_instance_id,
-      CASE WHEN p_clear_row THEN NULL ELSE v_near_value END,
-      jsonb_build_object('linked_site_id', p_linked_site_repeatable_instance_id),
-      now(),
-      now()
-    )
-    ON CONFLICT (report_id, question_id, repeatable_instance_id) DO UPDATE
+    IF NOT FOUND THEN
+      INSERT INTO disclosure_answer (
+        report_id,
+        question_id,
+        repeatable_instance_id,
+        value_boolean,
+        value_jsonb,
+        updated_at
+      ) VALUES (
+        p_report_id,
+        v_in_question_id,
+        p_b5_repeatable_instance_id,
+        CASE WHEN p_clear_row THEN NULL ELSE v_in_value END,
+        jsonb_build_object('linked_site_id', p_linked_site_repeatable_instance_id),
+        now()
+      );
+    END IF;
+
+    -- UPDATE first, then INSERT if no existing row
+    UPDATE disclosure_answer
     SET
       value_boolean = CASE WHEN p_clear_row THEN NULL ELSE v_near_value END,
       value_jsonb = CASE
         WHEN p_clear_row THEN jsonb_build_object('linked_site_id', p_linked_site_repeatable_instance_id)
-        ELSE COALESCE(excluded.value_jsonb, '{}'::jsonb) || jsonb_build_object('linked_site_id', p_linked_site_repeatable_instance_id)
+        ELSE COALESCE(value_jsonb, '{}'::jsonb) || jsonb_build_object('linked_site_id', p_linked_site_repeatable_instance_id)
       END,
-      updated_at = now();
+      updated_at = now()
+    WHERE report_id = p_report_id
+      AND question_id = v_near_question_id
+      AND repeatable_instance_id = p_b5_repeatable_instance_id;
+
+    IF NOT FOUND THEN
+      INSERT INTO disclosure_answer (
+        report_id,
+        question_id,
+        repeatable_instance_id,
+        value_boolean,
+        value_jsonb,
+        updated_at
+      ) VALUES (
+        p_report_id,
+        v_near_question_id,
+        p_b5_repeatable_instance_id,
+        CASE WHEN p_clear_row THEN NULL ELSE v_near_value END,
+        jsonb_build_object('linked_site_id', p_linked_site_repeatable_instance_id),
+        now()
+      );
+    END IF;
 
     -- If clearing relation, also clear omitted flags
     IF p_clear_row THEN

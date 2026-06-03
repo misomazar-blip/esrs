@@ -148,7 +148,7 @@ export default function CompanyReportsPage() {
   return (
     <div className="min-h-screen bg-gray-100">
       <div className="max-w-6xl mx-auto px-4 py-8">
-        {/* Header */
+        {/* Header */}
         <div className="mb-8">
           <Link
             href={`/${locale}/dashboard`}

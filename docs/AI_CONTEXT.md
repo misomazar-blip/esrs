@@ -1047,6 +1047,114 @@ Rules:
 
 ---
 
+## B7 – Annual mass-flow of relevant materials
+
+Implemented:
+
+* Repeatable table:
+
+  * group_code = B7_RELEVANT_MATERIALS_TABLE
+  * report_repeatable_instance based
+
+Row fields:
+
+* NameOfMaterialUsed
+* WeightOfMaterialUsed
+* VolumeOfMaterialUsed
+
+UI:
+
+* Row ID column
+* Material name
+* Unit
+* Amount
+* Add row
+* Row-level Omit menu
+* Outside-click closes open row menus
+
+Units:
+
+Supported units:
+
+* kg
+* t
+* m3
+
+Branch logic:
+
+Mass branch:
+
+* WeightOfMaterialUsed
+* kg automatically normalized to t for derived totals
+* derived totals stored in tonnes (t)
+
+Volume branch:
+
+* VolumeOfMaterialUsed
+* stored and aggregated in m3
+
+Only one numeric branch may exist per row:
+
+* kg/t => WeightOfMaterialUsed
+* m3 => VolumeOfMaterialUsed
+
+Derived totals:
+
+* TotalMassOfMaterialUsed
+* TotalVolumeOfMaterialUsed
+
+Metadata:
+
+{
+"source": "system",
+"derived": true,
+"derived_from": "B7_RELEVANT_MATERIALS_TABLE"
+}
+
+Omit behavior:
+
+Row-level Omit supported.
+
+Rules:
+
+* omitted values remain stored
+* omitted rows are excluded from aggregation
+* if any mass row is omitted:
+
+  * TotalMassOfMaterialUsed receives omitted_sensitive = true
+* if any volume row is omitted:
+
+  * TotalVolumeOfMaterialUsed receives omitted_sensitive = true
+
+Branch isolation applies:
+
+* mass omit affects only mass total
+* volume omit affects only volume total
+
+N/A:
+
+Table-level N/A supported.
+
+Rules:
+
+* preserves answers
+* preserves repeatable rows
+* marks derived totals as na = true
+* values become active again when N/A is removed
+
+Verified:
+
+* persistence
+* refresh
+* delete row
+* unit switching
+* kg → t normalization
+* derived totals
+* N/A
+* Omit
+* branch-level omitted totals
+---
+
 # Output Requirements for AI Patches
 
 When proposing changes:

@@ -1738,6 +1738,194 @@ no source + typed value present
 no source + no typed value
 → may be treated as prefill-eligible
 
+6.1 B5 Repeatable Biodiversity Site RPCs
+
+Status: Active / helper write RPCs
+
+Used by:
+
+B5 Biodiversity-sensitive sites table
+
+Purpose
+
+Persist and manage B5 biodiversity-sensitive site rows using deterministic repeatable-instance semantics.
+
+B5 uses:
+
+- report_repeatable_instance
+- disclosure_answer.repeatable_instance_id
+
+The B5 table is a custom composite projection over multiple underlying datapoints.
+
+Persistence authority remains datapoint-based.
+
+UI must not treat B5 rows as an alternative storage model.
+
+---
+
+### Architectural Model
+
+Each B5 logical row represents:
+
+- one linked B1 site
+- one mutually-exclusive biodiversity relation
+- one optional area value
+
+The B5 UI projects multiple datapoints into one visual row.
+
+Persistence still occurs per underlying disclosure_answer row.
+
+Current B5 table consumes the following datapoints exclusively:
+
+- AreaOfSiteInBiodiversitySensitiveArea
+- SiteLocatedInABiodiversitySensitiveArea
+- SiteLocatedNearABiodiversitySensitiveArea
+
+These datapoints are intentionally suppressed from standalone render-card rendering.
+
+All other B5 fact datapoints continue through normal generic render flow.
+
+This avoids section-specific allowlist rendering for ordinary facts.
+
+---
+
+### B1-linked Site Selection Contract
+
+B5 biodiversity rows are linked to existing B1 Site repeatable instances.
+
+The user does not manually type site names.
+
+Selection source:
+
+B1 Sites repeatable rows
+
+Current UX contract:
+
+- one B1 site may only be selected once in B5
+- duplicate site assignment is not allowed
+- if all B1 sites are already linked:
+  - Add Site action becomes disabled
+
+This is a UI projection constraint.
+Underlying persistence remains repeatable-instance based.
+
+---
+
+### Relation Exclusivity Contract
+
+B5 relation semantics are mutually exclusive.
+
+Supported relations:
+
+- In biodiversity-sensitive area
+- Near biodiversity-sensitive area
+
+A single B5 row may represent only one relation.
+
+The following states are invalid:
+
+- simultaneously In + Near
+- neither relation selected for persisted completed row
+
+Persistence authority remains underlying datapoint rows.
+
+---
+
+### create_b5_site_instance(...)
+
+Purpose:
+
+Create a new B5 repeatable biodiversity row instance.
+
+Behavior:
+
+- creates report_repeatable_instance row
+- links instance to report
+- prepares deterministic persistence container for B5 row answers
+
+The returned repeatable_instance_id becomes the persistence anchor for all row datapoints.
+
+Draft/local UI rows may temporarily exist before persistence.
+
+---
+
+### upsert_b5_repeatable_row(...)
+
+Purpose:
+
+Persist/update B5 row datapoints using repeatable_instance_id-backed answer rows.
+
+Supported persistence includes:
+
+- linked B1 site reference
+- biodiversity relation
+- optional area value
+- N/A state
+- Omitted-sensitive state
+
+Persistence semantics follow the generic disclosure_answer contract.
+
+Important rules:
+
+- Omitted preserves underlying typed values
+- removing Omitted restores preserved values
+- N/A and Omitted are mutually exclusive
+- completion semantics remain datapoint-based
+
+The RPC must merge value_jsonb metadata rather than blindly replacing it.
+
+---
+
+### delete_b5_site_instance(...)
+
+Purpose:
+
+Delete a persisted B5 biodiversity row.
+
+Behavior:
+
+Deletes:
+
+- report_repeatable_instance row
+- associated disclosure_answer rows for that repeatable_instance_id
+
+Important clarification:
+
+Draft/local rows that were never persisted must be removable entirely client-side without RPC delete.
+
+Persisted UUID-backed rows must use the delete RPC.
+
+---
+
+### B5 Completion / CTA Clarification
+
+B5 currently preserves datapoint-based completion semantics.
+
+No synthetic logical disclosure item currently exists in CTA aggregation.
+
+Current consequence:
+
+Land-use grouped cards intentionally do not display disclosure numbering.
+
+A lightweight decorative placeholder pattern is currently used instead.
+
+Potential future synthetic CTA aggregation for B5 is deferred post-MVP.
+
+---
+
+### B5 Table Rendering Clarification
+
+The B5 biodiversity table is a custom projection layer.
+
+It does NOT redefine:
+
+- disclosure_answer storage semantics
+- repeatable persistence semantics
+- answer-state authority
+- CTA completion authority
+
+The table is purely a UX projection over authoritative datapoint persistence.
+
 7. recompute_b3_derived_values(p_report_id uuid)
 
 Status: Active / helper recompute RPC

@@ -1082,3 +1082,368 @@ The UI must feel like:
 → not a collection of components
 
 Consistency > micro-optimization
+
+25. B5 Biodiversity Visual Pattern
+
+B5 biodiversity-sensitive sites use a lightweight repeatable composite-card pattern.
+
+The goal is:
+
+- low-friction UX
+- calm table interaction
+- consistency with B1/B2/B3 visual language
+- reduced visual heaviness compared to B4 pollutant tables
+
+B5 must feel like part of the same reporting system, not a separate biodiversity tool.
+
+25.1 Canonical Wrapper Usage
+
+The B5 biodiversity flow must use the canonical group-card shell.
+
+Required shell characteristics:
+
+- rounded-xl
+- border border-gray-200
+- border-l-[3px] border-l-blue-500
+- bg-white
+- p-4
+- shadow-sm
+
+The biodiversity flow must not introduce:
+
+- custom colored shells
+- special biodiversity accent colors
+- thicker left accents
+- table-specific outer wrapper systems
+
+The table lives inside the canonical form-layer wrapper.
+
+25.2 Biodiversity Row Pattern
+
+Each biodiversity row represents one linked B1 site relationship.
+
+Rows should visually behave as:
+
+compact structured child blocks
+
+inside the canonical group card.
+
+Rules:
+
+- no blue left accent on rows
+- row shell remains visually secondary to parent card
+- row structure should align with repeatable Sites/Subsidiaries patterns
+- remove-row action remains utility-level
+
+Recommended visual interpretation:
+
+light bordered row block
+compact spacing
+clear row grouping without visual heaviness
+
+25.3 B1-linked Site Selector Pattern
+
+The site selector must visually align with the normal select-input family.
+
+Rules:
+
+- do not create a custom “entity picker” visual language
+- selector must feel like a standard form control
+- linked-site information remains part of normal field rhythm
+
+Helper states such as:
+
+“No B1 sites available”
+or
+“All sites already linked”
+
+must remain utility/helper tier.
+
+They must not look like warning banners.
+
+25.4 Relation Selector Pattern
+
+The biodiversity relation selector:
+
+- In biodiversity-sensitive area
+- Near biodiversity-sensitive area
+
+must visually behave as one mutually exclusive selection group.
+
+Rules:
+
+- relationship options must read as one logical choice
+- avoid checkbox-like semantics that imply simultaneous selection
+- selection UI should remain visually lightweight
+
+Recommended implementations:
+
+- radio-style cards
+OR
+- segmented single-select buttons
+OR
+- compact select/dropdown
+
+The selector must not visually dominate the row.
+
+25.5 Land Use Grouped Block Pattern
+
+Land-use disclosures use grouped-card presentation similar to the Company Size reference pattern.
+
+Examples:
+
+- Total sealed area
+- Total nature-oriented area on-site
+- Total nature-oriented area off-site
+- Total use of land
+
+Rules:
+
+- grouped block uses canonical group-card shell
+- inner cards use neutral question-card family
+- no nested accent bars
+- spacing hierarchy must remain consistent with B1/B2
+
+The grouped block must feel informational and structured,
+not like a dense spreadsheet.
+
+25.6 Decorative Placeholder Pattern
+
+B5 grouped disclosure blocks currently use decorative placeholders instead of strong disclosure numbering semantics.
+
+Reason:
+
+B5 completion semantics currently remain datapoint-based and intentionally avoid synthetic logical numbering.
+
+Recommended visual treatment:
+
+- subtle decorative dot
+- lightweight separator marker
+- neutral utility-tier ornament
+
+Rules:
+
+- decorative placeholder must remain visually secondary
+- must not look like fake numbering
+- must not compete with real numbered disclosure cards
+
+The placeholder exists only to preserve rhythm/alignment consistency inside grouped layouts.
+
+25.7 Omitted / N/A in Biodiversity Rows
+
+Omitted and N/A states must reuse the canonical answer-state visual language.
+
+Rules:
+
+- no biodiversity-specific omitted styling
+- no special environmental warning colors
+- no additional accent bars
+
+When a row/datapoint becomes Omitted:
+
+- preserve same shell
+- hide normal editable content where appropriate
+- show calm readonly informational messaging
+- maintain compact row rhythm
+
+N/A and Omitted controls remain utility-tier interactions.
+
+25.8 B5 Density Principle
+
+B5 should feel visually lighter than B4.
+
+Reason:
+
+B5 is entity-linked relationship disclosure,
+not dense pollutant matrix reporting.
+
+Expected visual qualities:
+
+- calmer spacing
+- lower table density
+- simpler interaction rhythm
+- fewer competing controls
+
+The user should feel guided through biodiversity disclosure,
+not confronted with a heavy compliance grid.
+
+25.9 B5 Repeatable Add/Remove Actions
+
+Add Site action:
+
+- secondary CTA hierarchy
+- visually attached to the repeatable collection
+- must not compete with primary report navigation CTA
+
+Remove-row action:
+
+- utility-level
+- compact
+- visually aligned with repeatable Sites/Subsidiaries actions
+
+Add/remove interactions across repeatable flows should feel like one unified interaction family.
+
+25.10 B5 Consistency Rule
+
+B5 must reuse the same:
+
+- typography hierarchy
+- wrapper family
+- utility text hierarchy
+- spacing rhythm
+- readonly/Omitted presentation model
+- select/input visual family
+
+already established in:
+
+- B1
+- B2
+- Sites
+- Subsidiaries
+- B3 composite cards
+
+B5 may introduce custom layout composition,
+but it must not introduce a parallel visual language.
+
+26. B7 Relevant Materials Visual Pattern
+
+B7 Annual mass-flow of relevant materials uses a repeatable table pattern aligned with the existing Waste Generated visual language.
+
+The goal is:
+
+- consistency with B7 Waste Generated
+- low-friction data entry
+- simple material-flow disclosure
+- clear separation between Mass and Volume reporting
+
+The table must feel like part of the same B7 reporting experience.
+
+26.1 Canonical Wrapper Usage
+
+The Relevant Materials flow must use the canonical group-card shell.
+
+Required shell characteristics:
+
+- rounded-xl
+- border border-gray-200
+- border-l-[3px] border-l-blue-500
+- bg-white
+- p-4
+- shadow-sm
+
+The table lives inside the canonical form-layer wrapper.
+
+No additional wrapper family may be introduced.
+
+26.2 Table Layout Pattern
+
+Current column order:
+
+- Row ID
+- Name of key material
+- Unit
+- Amount
+- Actions
+
+Rules:
+
+- Row ID remains narrow
+- Name column receives remaining available width
+- Unit remains compact
+- Amount remains compact numeric input
+- Actions remain utility-level
+
+The table should use the same content width family as the section sticky header and main report content column.
+
+26.3 Unit-driven Input Pattern
+
+Supported units:
+
+- kg
+- t
+- m3
+
+Rules:
+
+- Unit selection determines branch behavior
+- kg and t belong to Mass branch
+- m3 belongs to Volume branch
+
+The user should experience this as a single Amount field rather than separate Mass and Volume inputs.
+
+26.4 Totals Pattern
+
+Totals are displayed below the table.
+
+Current totals:
+
+Mass:
+
+- Total annual mass-flow of relevant materials used
+
+Volume:
+
+- Total annual volume-flow of relevant materials used
+
+Rules:
+
+- totals remain visually secondary to row entry
+- totals must align with existing B7 Waste Generated totals presentation
+- totals are display-only values
+
+26.5 Omitted Pattern
+
+Rows support Omitted through the standard advanced actions menu.
+
+Rules:
+
+- Omitted preserves values
+- editable inputs are hidden while omitted
+- row shell remains unchanged
+- visual treatment follows the canonical Omitted pattern
+
+Branch-level omitted totals apply:
+
+- omitted Mass rows affect only Mass totals
+- omitted Volume rows affect only Volume totals
+
+26.6 Advanced Actions Menu Behavior
+
+The actions menu follows the canonical advanced-actions pattern.
+
+Rules:
+
+- menu anchored to row actions trigger
+- menu remains utility-level
+- menu closes on outside click
+- menu must not create layout shift
+
+26.7 N/A Pattern
+
+The table supports table-level Not applicable.
+
+Rules:
+
+- rows are hidden
+- values remain preserved
+- totals remain governed by the canonical N/A answer-state pattern
+
+26.8 Consistency Rule
+
+The Relevant Materials table must reuse the same:
+
+- typography hierarchy
+- spacing rhythm
+- table density
+- utility text hierarchy
+- advanced actions behavior
+- Omitted presentation model
+
+already established in:
+
+- B7 Waste Generated
+- Sites
+- Subsidiaries
+- canonical repeatable flows
+
+The table may differ in column content but must not introduce a separate visual language.

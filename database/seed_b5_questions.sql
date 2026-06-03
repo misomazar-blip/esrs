@@ -175,7 +175,64 @@ BEGIN
   (gen_random_uuid(), v_group_id, v_in_q_id, 'entry', 2),
   (gen_random_uuid(), v_group_id, v_near_q_id, 'entry', 3);
 
-  RAISE NOTICE 'B5 seed complete: 3 questions created, 1 group created, 3 items created';
+
+  -- =========================================================================
+  -- 4. Create B5 aggregate total questions (MVP-hidden, UI-suppressed only)
+  -- =========================================================================
+  -- These are seeded as normal disclosure_questions but hidden in B5 UI only.
+  -- They are NOT deleted, NOT removed from RPC, and NOT globally filtered.
+  -- config_jsonb marks them as MVP-hidden aggregate totals.
+
+  INSERT INTO disclosure_question (
+    id,
+    code,
+    question_text,
+    guidance_text,
+    example_answer,
+    answer_type,
+    data_type,
+    section_code,
+    vsme_datapoint_id,
+    vsme_level,
+    framework,
+    order_index,
+    has_repeatable_rows,
+    config_jsonb
+  ) VALUES
+  (
+    gen_random_uuid(),
+    'B5-TOTAL-AREA',
+    'Total area in biodiversity-sensitive areas (aggregate)',
+    'Aggregate total of all site areas in biodiversity-sensitive areas. This is an MVP-hidden aggregate, not shown in B5 UI.',
+    NULL,
+    'numeric',
+    'number',
+    'B5',
+    'TotalAreaInBiodiversitySensitiveAreas',
+    'core',
+    'VSME',
+    100,
+    false,
+    '{"mvp_hidden": true, "aggregate": true, "summary_category": "B5_TOTALS", "hidden_reason": "B5 aggregate datapoint deferred from MVP UI"}'
+  ),
+  (
+    gen_random_uuid(),
+    'B5-TOTAL-SITES',
+    'Total number of sites in biodiversity-sensitive areas (aggregate)',
+    'Aggregate total of all sites in biodiversity-sensitive areas. This is an MVP-hidden aggregate, not shown in B5 UI.',
+    NULL,
+    'numeric',
+    'number',
+    'B5',
+    'TotalSitesInBiodiversitySensitiveAreas',
+    'core',
+    'VSME',
+    101,
+    false,
+    '{"mvp_hidden": true, "aggregate": true, "summary_category": "B5_TOTALS", "hidden_reason": "B5 aggregate datapoint deferred from MVP UI"}'
+  );
+
+  RAISE NOTICE 'B5 seed complete: 3 questions created, 1 group created, 3 items created, 2 aggregate totals (MVP-hidden) created';
 
 END $$;
 

@@ -39,6 +39,13 @@ BEGIN
       ('EnergyConsumptionFromFuels'::TEXT)
     ) AS t(datapoint_id)
   ),
+  b7_completion_exclusions AS (
+    SELECT *
+    FROM (VALUES
+      ('TotalWasteRecycledReusedAndDirectedToDisposalMass'::TEXT),
+      ('TotalWasteRecycledReusedAndDirectedToDisposalVolume'::TEXT)
+    ) AS t(datapoint_id)
+  ),
   b4_medium_questions AS (
     SELECT 
       q.id AS question_id,
@@ -133,6 +140,9 @@ BEGIN
       )
       AND q.vsme_datapoint_id NOT IN (
         SELECT datapoint_id FROM energy_breakdown_completion_exclusions
+      )
+      AND q.vsme_datapoint_id NOT IN (
+        SELECT datapoint_id FROM b7_completion_exclusions
       )
       AND NOT q.vsme_datapoint_id = 'TypeOfPollutant'
       AND NOT (

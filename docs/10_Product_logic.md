@@ -1979,4 +1979,364 @@ Authoritative RPC state remains correct.
 
 This is currently treated as acceptable UI synchronization debt rather than completion-authority inconsistency.
 
+25.5 B5 Biodiversity-Sensitive Sites Product Pattern
+
+B5 biodiversity-sensitive sites use a repeatable table-style UX pattern linked to B1 Sites.
+
+The B5 biodiversity table behaves as a custom logical disclosure flow for UX purposes,
+while persistence authority remains datapoint-based.
+
+The table currently consumes these datapoints:
+
+- AreaOfSiteInBiodiversitySensitiveArea
+- SiteLocatedInABiodiversitySensitiveArea
+- SiteLocatedNearABiodiversitySensitiveArea
+
+These datapoints are intentionally projected into a custom table UX rather than standalone question cards.
+
+All other B5 fact datapoints continue through normal generic rendering flow.
+
+This avoids section-specific allowlist rendering for ordinary facts.
+
+25.5.1 B1-linked Site Selection
+
+B5 biodiversity rows are linked to existing B1 Site repeatable rows.
+
+Users do not manually type site names.
+
+Selection source:
+
+B1 Sites repeatable instances
+
+Current product rules:
+
+- one B1 site may only be linked once in B5
+- duplicate site assignment is not allowed
+- if all B1 sites are already used:
+  - Add Site action becomes disabled
+
+Expected helper behavior:
+
+If no B1 sites exist yet:
+
+“New sites can be added in B1 – Basis for preparation.”
+
+If all sites are already linked:
+
+“All available B1 sites are already selected.”
+
+25.5.2 Relation Semantics
+
+Each B5 biodiversity row represents exactly one biodiversity relation.
+
+Supported relations:
+
+- In biodiversity-sensitive area
+- Near biodiversity-sensitive area
+
+The same row must not simultaneously represent both relations.
+
+Reason:
+
+The VSME/EFRAG interpretation treats these as mutually exclusive disclosure relationships for one logical site relation entry.
+
+Product behavior:
+
+relation is implemented as mutually exclusive single-select state.
+
+25.5.3 Repeatable Persistence Model
+
+B5 rows use repeatable persistence semantics.
+
+Persistence entities:
+
+- report_repeatable_instance
+- disclosure_answer.repeatable_instance_id
+
+Each logical B5 row may persist multiple underlying disclosure_answer rows sharing the same repeatable_instance_id.
+
+Important clarification:
+
+The logical table row is a UX projection only.
+
+Persistence authority remains per datapoint answer row.
+
+25.5.4 Delete Behavior
+
+Delete semantics depend on persistence state.
+
+Draft/local rows:
+
+- may be deleted client-side only
+- do not require server delete
+
+Persisted rows:
+
+- must be deleted through authoritative RPC flow
+- delete removes:
+  - report_repeatable_instance
+  - associated disclosure_answer rows
+
+Important product expectation:
+
+Deleted persisted rows must not reappear after refresh/revalidation.
+
+25.5.5 Omitted / N/A Semantics
+
+B5 supports both:
+
+- N/A
+- Omitted (Sensitive / Confidential)
+
+Normal answer-state priority remains:
+
+Omitted > N/A > Answered > Missing
+
+Important product behavior:
+
+Omitted preserves underlying typed values by default.
+
+Removing Omitted restores normal answer-state interpretation of preserved values.
+
+Additional product rule:
+
+Table-level N/A interaction may be disabled when omitted rows exist.
+
+Reason:
+
+avoid conflicting disclosure semantics inside one logical disclosure flow.
+
+25.5.6 Land Use Grouped Block
+
+B5 Land Use disclosures use grouped-card rendering similar to the Company Size pattern.
+
+Current grouped disclosures include:
+
+- Total sealed area
+- Total nature-oriented area on-site
+- Total nature-oriented area off-site
+- Total use of land
+
+Important clarification:
+
+This is a visual grouping pattern only.
+
+Persistence and completion semantics remain datapoint-based.
+
+25.5.7 B5 Completion Philosophy
+
+Current B5 completion semantics intentionally remain datapoint-based.
+
+The system does not currently create synthetic logical disclosure rows for B5 completion.
+
+Current UX consequence:
+
+Land-use grouped cards intentionally avoid strong disclosure numbering semantics.
+
+A lightweight decorative placeholder pattern is currently used instead.
+
+Reason:
+
+Synthetic CTA aggregation for B5 was postponed post-MVP because it introduced instability in sticky-header and section-counter reconciliation.
+
+25.5.8 B5 UX Philosophy
+
+B5 is intentionally lighter-weight than B2/B4.
+
+Target UX feeling:
+
+- simpler
+- calmer
+- low-friction
+- still structurally consistent with the platform
+
+The goal is to guide SMEs through biodiversity disclosure without creating heavy table-management complexity.
+
+25.6 B7 Relevant Materials Product Pattern
+
+B7 Annual mass-flow of relevant materials uses a repeatable table-style UX pattern.
+
+The table is intended for undertakings that operate in sectors with significant material use (for example manufacturing, construction, packaging, or similar material-intensive activities).
+
+If the disclosure is not relevant, the user may mark the table as Not applicable.
+
+The table is backed by repeatable persistence semantics while disclosure authority remains datapoint-based.
+
+Current datapoints:
+
+- NameOfMaterialUsed
+- WeightOfMaterialUsed
+- VolumeOfMaterialUsed
+
+Derived datapoints:
+
+- TotalMassOfMaterialUsed
+- TotalVolumeOfMaterialUsed
+
+25.6.1 Repeatable Table Structure
+
+The table is implemented using:
+
+- report_repeatable_instance
+- disclosure_answer.repeatable_instance_id
+
+Each logical table row represents one key material used by the undertaking.
+
+Current columns:
+
+- Row ID
+- Name of key material
+- Unit
+- Amount
+- Actions
+
+Users may:
+
+- add rows
+- edit rows
+- delete rows
+- mark rows as Omitted
+
+The table supports standard table-level Not applicable behavior.
+
+25.6.2 Unit Semantics
+
+Supported units:
+
+- kg
+- t
+- m3
+
+Mass branch:
+
+- WeightOfMaterialUsed
+- units: kg or t
+
+Volume branch:
+
+- VolumeOfMaterialUsed
+- unit: m3
+
+Product rule:
+
+A row belongs to exactly one branch.
+
+kg and t are treated as Mass inputs.
+
+m3 is treated as a Volume input.
+
+25.6.3 Derived Totals
+
+The table maintains two derived totals:
+
+Mass:
+
+- TotalMassOfMaterialUsed
+
+Volume:
+
+- TotalVolumeOfMaterialUsed
+
+Mass totals are persisted in tonnes (t).
+
+Volume totals are persisted in cubic metres (m3).
+
+Current normalization:
+
+- kg values are converted to t before aggregation
+- t values are aggregated directly
+- m3 values are aggregated directly
+
+Derived metadata:
+
+{
+  "source": "system",
+  "derived": true,
+  "derived_from": "B7_RELEVANT_MATERIALS_TABLE"
+}
+
+Derived totals are persisted server-side and are part of the report snapshot.
+
+25.6.4 Omitted Semantics
+
+Rows support Omitted (Sensitive / Confidential).
+
+Product behavior:
+
+- omitted values remain stored
+- omitted rows are excluded from aggregation
+- removing Omitted restores normal answer-state interpretation
+
+Branch-level omitted propagation applies.
+
+Mass branch:
+
+If any Mass row is omitted:
+
+- TotalMassOfMaterialUsed receives omitted_sensitive = true
+
+Volume branch:
+
+If any Volume row is omitted:
+
+- TotalVolumeOfMaterialUsed receives omitted_sensitive = true
+
+Branch isolation applies:
+
+- Mass omissions affect only Mass totals
+- Volume omissions affect only Volume totals
+
+Important clarification:
+
+B7 Relevant Materials intentionally does not follow the strict B3 derived-value pattern.
+
+Derived totals continue to be recalculated from non-omitted rows.
+
+The omitted_sensitive flag is authoritative for disclosure semantics.
+
+UI and export must treat omitted_sensitive as the controlling state.
+
+25.6.5 Not Applicable Semantics
+
+The table supports table-level Not applicable.
+
+Behavior:
+
+- rows are hidden
+- stored values are preserved
+- repeatable rows are preserved
+- derived totals receive na = true
+
+Removing Not applicable restores the previous values and rows.
+
+25.6.6 UX Behavior
+
+Current UX behavior:
+
+- Add row action available
+- Row-level actions menu available
+- clicking outside an open row menu closes the menu
+- Row ID displayed for user orientation
+- totals displayed below the table
+
+Current helper guidance:
+
+The table should be completed only when material-flow reporting is relevant to the undertaking.
+
+If not relevant, the user should mark the table as Not applicable.
+
+25.6.7 Completion Philosophy
+
+B7 Relevant Materials follows standard answer-state semantics.
+
+Completion-driving states:
+
+- Answered
+- N/A
+- Omitted
+
+Missing is the only incomplete state.
+
+Derived totals are persisted report datapoints and participate in report snapshot generation according to normal derived-datapoint rules.
+
 END OF DOCUMENT

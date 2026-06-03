@@ -1309,4 +1309,146 @@ Such rows:
 
 This is intentional product behavior.
 
+34) B5 datapoint-based completion vs grouped UX
+
+Current B5 biodiversity implementation intentionally preserves datapoint-based completion semantics.
+
+The UI introduces grouped biodiversity flows and repeatable entity-linked rows,
+but CTA authority remains underlying datapoint-based.
+
+Current implementation intentionally avoids:
+
+- synthetic logical completion rows
+- synthetic grouped numbering semantics
+- table-level completion projection similar to B4 pollutant aggregation
+
+Reason:
+
+Earlier B5 projection experiments increased instability in:
+
+- sticky-header reconciliation
+- section-counter synchronization
+- numbering consistency
+- optimistic update behavior
+
+Current MVP direction:
+
+prefer deterministic/stable datapoint completion over heavier synthetic aggregation logic.
+
+Known UX consequence:
+
+Some grouped B5 disclosure blocks intentionally use lightweight decorative placeholders instead of strong disclosure numbering semantics.
+
+This is intentional product behavior, not a missing implementation.
+
+Future improvement may revisit:
+
+- synthetic grouped CTA aggregation
+- logical disclosure numbering
+- section-level grouped completion abstractions
+
+but only if stability and deterministic reconciliation can be preserved.
+
+Until then:
+
+- CTA authority remains datapoint-based
+- grouped B5 UX remains presentation-only
+- decorative placeholders are intentional UX compromise
+
+35) B7 Relevant Materials derived-total semantics
+
+B7 Annual mass-flow of relevant materials intentionally uses a different derived-total model than current B3 additive totals.
+
+Current derived datapoints:
+
+- TotalMassOfMaterialUsed
+- TotalVolumeOfMaterialUsed
+
+Current authority:
+
+recalculate_b7_relevant_material_totals(p_report_id uuid)
+
+Known difference:
+
+B3 derived totals use strict blocking semantics.
+
+Missing, N/A, or Omitted source inputs block computation.
+
+B7 Relevant Materials intentionally uses partial aggregation semantics.
+
+Current behavior:
+
+- omitted rows are excluded from aggregation
+- non-omitted rows continue to be aggregated
+- derived totals remain persisted
+- omitted propagation is applied at branch level
+
+Examples:
+
+Mass branch:
+
+If at least one WeightOfMaterialUsed row is omitted:
+
+- TotalMassOfMaterialUsed remains recalculated from non-omitted rows
+- TotalMassOfMaterialUsed receives value_jsonb.omitted_sensitive = true
+
+Volume branch:
+
+If at least one VolumeOfMaterialUsed row is omitted:
+
+- TotalVolumeOfMaterialUsed remains recalculated from non-omitted rows
+- TotalVolumeOfMaterialUsed receives value_jsonb.omitted_sensitive = true
+
+Important clarification:
+
+This behavior is intentional.
+
+It reflects the product requirement that:
+
+- omitted material rows should not disclose hidden values
+- visible material rows should still contribute to totals
+- branch-level omitted status remains visible to export and reporting layers
+
+This behavior must not be generalized to all derived datapoints.
+
+Current recommendation:
+
+Derived datapoint semantics remain product-specific unless explicitly standardized by architecture documentation.
+
+Future improvement may introduce:
+
+- formal derived-datapoint categories
+- explicit recompute behavior classes
+- standardized omitted-propagation contracts
+
+36) B7 legacy waste totals excluded from CTA completion
+
+The following B7 datapoints remain in the VSME datapoint catalogue:
+
+- TotalWasteRecycledReusedAndDirectedToDisposalMass
+- TotalWasteRecycledReusedAndDirectedToDisposalVolume
+
+These datapoints are legacy artefacts from an earlier B7 waste aggregation model.
+
+Current B7 Waste Generated implementation uses:
+
+- TotalHazardousWasteGeneratedMass
+- TotalNonHazardousWasteGeneratedMass
+- TotalWasteGeneratedMass
+- TotalHazardousWasteGeneratedVolume
+- TotalNonHazardousWasteGeneratedVolume
+- TotalWasteGeneratedVolume
+
+The legacy datapoints:
+
+- are not rendered in UI
+- are not written by recalculate_b7_waste_totals()
+- are not part of the current Waste Generated product model
+
+Therefore they are intentionally excluded from:
+
+get_vsme_ctas_for_report_v2()
+
+This exclusion is intentional and must not be removed unless the B7 Waste Generated architecture is redesigned.
+
 END OF DOCUMENT
