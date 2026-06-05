@@ -209,6 +209,27 @@ const B7_TOTAL_MASS_DATAPOINT_ID = 'TOTALWASTEGENERATEDMASS';
 const B7_TOTAL_HAZARDOUS_VOLUME_DATAPOINT_ID = 'TOTALHAZARDOUSWASTEGENERATEDVOLUME';
 const B7_TOTAL_NONHAZARDOUS_VOLUME_DATAPOINT_ID = 'TOTALNONHAZARDOUSWASTEGENERATEDVOLUME';
 const B7_TOTAL_VOLUME_DATAPOINT_ID = 'TOTALWASTEGENERATEDVOLUME';
+const B1_TOTAL_EMPLOYEES_DATAPOINT_ID = 'NUMBEROFEMPLOYEES';
+const B8_PERMANENT_CONTRACT_EMPLOYEES_DATAPOINT_ID = 'NUMBEROFPERMANENTCONTRACTEMPLOYEES';
+const B8_TEMPORARY_CONTRACT_EMPLOYEES_DATAPOINT_ID = 'NUMBEROFTEMPORARYCONTRACTEMPLOYEES';
+const B8_MALE_EMPLOYEES_DATAPOINT_ID = 'NUMBEROFMALEEMPLOYEES';
+const B8_FEMALE_EMPLOYEES_DATAPOINT_ID = 'NUMBEROFFEMALEEMPLOYEES';
+const B8_OTHER_GENDER_EMPLOYEES_DATAPOINT_ID = 'NUMBEROFOTHERGENDEREMPLOYEES';
+const B8_NON_REPORTED_GENDER_EMPLOYEES_DATAPOINT_ID = 'NUMBEROFNONREPORTEDGENDEREMPLOYEES';
+const B8_COUNTRY_AXIS_DATAPOINT_ID = 'COUNTRYOFEMPLOYMENTCONTRACTAXIS';
+const B8_COUNTRY_EMPLOYEES_DATAPOINT_ID = 'NUMBEROFEMPLOYEESFORCOUNTRYOFEMPLOYMENTCONTRACT';
+const B8_COUNTRY_TABLE_CARRIER_DATAPOINT_ID = 'NUMBEROFEMPLOYEESFORCOUNTRYOFEMPLOYMENTCONTRACTTABLE';
+const B8_COUNTRY_EMPLOYMENT_GROUP_CODE = 'B8_COUNTRY_EMPLOYMENT_TABLE';
+const B8_CONTRACT_RECALC_TRIGGER_DATAPOINT_IDS = new Set([
+  B1_TOTAL_EMPLOYEES_DATAPOINT_ID,
+  B8_PERMANENT_CONTRACT_EMPLOYEES_DATAPOINT_ID,
+]);
+const B8_GENDER_RECALC_TRIGGER_DATAPOINT_IDS = new Set([
+  B1_TOTAL_EMPLOYEES_DATAPOINT_ID,
+  B8_MALE_EMPLOYEES_DATAPOINT_ID,
+  B8_FEMALE_EMPLOYEES_DATAPOINT_ID,
+  B8_OTHER_GENDER_EMPLOYEES_DATAPOINT_ID,
+]);
 const B7_DERIVED_TOTAL_DATAPOINT_IDS = [
   B7_TOTAL_HAZARDOUS_MASS_DATAPOINT_ID,
   B7_TOTAL_NONHAZARDOUS_MASS_DATAPOINT_ID,
@@ -231,6 +252,25 @@ const B3_DERIVED_TARGET_DATAPOINT_IDS = new Set([
   'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUEMARKETBASED',
 ]);
 
+const EFRAG_COUNTRY_AXIS_CODES = [
+  'AD', 'AE', 'AF', 'AG', 'AI', 'AL', 'AM', 'AN', 'AO', 'AQ', 'AR', 'AS', 'AT', 'AU', 'AW', 'AX',
+  'AZ', 'BA', 'BB', 'BD', 'BE', 'BF', 'BG', 'BH', 'BI', 'BJ', 'BL', 'BM', 'BN', 'BO', 'BQ', 'BR',
+  'BS', 'BT', 'BU', 'BV', 'BW', 'BY', 'BZ', 'CA', 'CC', 'CD', 'CF', 'CG', 'CH', 'CI', 'CK', 'CL',
+  'CM', 'CN', 'CO', 'CR', 'CS', 'CU', 'CV', 'CW', 'CX', 'CY', 'CZ', 'DE', 'DJ', 'DK', 'DM', 'DO',
+  'DZ', 'EC', 'EE', 'EG', 'EH', 'ER', 'ES', 'ET', 'FI', 'FJ', 'FK', 'FM', 'FO', 'FR', 'GA', 'GB',
+  'GD', 'GE', 'GF', 'GG', 'GH', 'GI', 'GL', 'GM', 'GN', 'GP', 'GQ', 'GR', 'GS', 'GT', 'GU', 'GW',
+  'GY', 'HK', 'HM', 'HN', 'HR', 'HT', 'HU', 'ID', 'IE', 'IL', 'IM', 'IN', 'IO', 'IQ', 'IR', 'IS',
+  'IT', 'JE', 'JM', 'JO', 'JP', 'KE', 'KG', 'KH', 'KI', 'KM', 'KN', 'KP', 'KR', 'KW', 'KY', 'KZ',
+  'LA', 'LB', 'LC', 'LI', 'LK', 'LR', 'LS', 'LT', 'LU', 'LV', 'LY', 'MA', 'MC', 'MD', 'ME', 'MF',
+  'MG', 'MH', 'MK', 'ML', 'MM', 'MN', 'MO', 'MP', 'MQ', 'MR', 'MS', 'MT', 'MU', 'MV', 'MW', 'MX',
+  'MY', 'MZ', 'NA', 'NC', 'NE', 'NF', 'NG', 'NI', 'NL', 'NO', 'NP', 'NR', 'NT', 'NU', 'NZ', 'OM',
+  'PA', 'PE', 'PF', 'PG', 'PH', 'PK', 'PL', 'PM', 'PN', 'PR', 'PS', 'PT', 'PW', 'PY', 'QA', 'RE',
+  'RO', 'RS', 'RU', 'RW', 'SA', 'SB', 'SC', 'SD', 'SE', 'SG', 'SH', 'SI', 'SJ', 'SK', 'SL', 'SM',
+  'SN', 'SO', 'SR', 'SS', 'ST', 'SV', 'SX', 'SY', 'SZ', 'TC', 'TD', 'TF', 'TG', 'TH', 'TJ', 'TK',
+  'TL', 'TM', 'TN', 'TO', 'TP', 'TR', 'TT', 'TV', 'TW', 'TZ', 'UA', 'UG', 'UM', 'US', 'UY', 'UZ',
+  'VA', 'VC', 'VE', 'VG', 'VI', 'VN', 'VU', 'WF', 'WS', 'YE', 'YT', 'YU', 'ZA', 'ZM', 'ZR', 'ZW',
+] as const;
+
 type LocalAnswer = {
   value_text?: string;
   value_numeric?: string; // stored as string in UI
@@ -238,7 +278,7 @@ type LocalAnswer = {
   value_boolean?: boolean | null;
   na?: boolean;
   omitted_sensitive?: boolean;
-  source?: 'company_profile' | 'user';
+  source?: 'company_profile' | 'user' | 'system';
 };
 
 type RepeatableSiteInstance = {
@@ -273,6 +313,20 @@ type B5SiteRow = {
 type B5LinkedSiteOption = {
   id: string;
   label: string;
+};
+
+type B8CountryRow = {
+  id: string;
+  instanceId: string | null;
+  countryCode: string;
+  employees: string;
+};
+
+type B8CountryOption = {
+  code: string;
+  label: string;
+  displayValue: string;
+  searchText: string;
 };
 
 type B7WasteDraftRow = {
@@ -511,6 +565,290 @@ export default function VsmeSectionClient() {
     }
   }, [reportId]);
 
+  const isB8ContractRecalcTriggerQuestion = useCallback((question: any) => {
+    const datapointId = normalizeDatapointId(question?.vsme_datapoint_id);
+    const questionCode = normalizeDatapointId(question?.code);
+    return (
+      B8_CONTRACT_RECALC_TRIGGER_DATAPOINT_IDS.has(datapointId)
+      || B8_CONTRACT_RECALC_TRIGGER_DATAPOINT_IDS.has(questionCode)
+    );
+  }, []);
+
+  const isB8GenderRecalcTriggerQuestion = useCallback((question: any) => {
+    const datapointId = normalizeDatapointId(question?.vsme_datapoint_id);
+    const questionCode = normalizeDatapointId(question?.code);
+    return (
+      B8_GENDER_RECALC_TRIGGER_DATAPOINT_IDS.has(datapointId)
+      || B8_GENDER_RECALC_TRIGGER_DATAPOINT_IDS.has(questionCode)
+    );
+  }, []);
+
+  const recalculateB8TemporaryContractEmployees = useCallback(async () => {
+    if (!reportId) return false;
+
+    const supabase = createSupabaseBrowserClient();
+    const payload = { p_report_id: reportId };
+    const { error: rpcError } = await supabase.rpc('recalculate_b8_temporary_contract_employees', payload);
+
+    if (rpcError) {
+      console.error('B8 recalculate_b8_temporary_contract_employees failed', {
+        payload,
+        message: rpcError.message,
+        code: (rpcError as any).code ?? null,
+        details: (rpcError as any).details ?? null,
+        hint: (rpcError as any).hint ?? null,
+      });
+      return false;
+    }
+
+    return true;
+  }, [reportId]);
+
+  const refreshB8ContractAnswers = useCallback(async () => {
+    if (!reportId) return;
+
+    const all = allQuestionsRef.current as any[];
+
+    const matchesB8Datapoint = (q: any, target: string) => {
+      const datapointId = normalizeDatapointId(q?.vsme_datapoint_id);
+      const questionCode = normalizeDatapointId(q?.code);
+      return datapointId === target || questionCode === target;
+    };
+
+    const totalQuestion =
+      all.find((q: any) => (
+        matchesB8Datapoint(q, B1_TOTAL_EMPLOYEES_DATAPOINT_ID)
+        && String(q?.section_code ?? '').toUpperCase() === 'B1'
+      ))
+      ?? all.find((q: any) => matchesB8Datapoint(q, B1_TOTAL_EMPLOYEES_DATAPOINT_ID))
+      ?? null;
+
+    const permanentQuestion = all.find(
+      (q: any) => matchesB8Datapoint(q, B8_PERMANENT_CONTRACT_EMPLOYEES_DATAPOINT_ID),
+    ) ?? null;
+
+    const temporaryQuestion = all.find(
+      (q: any) => matchesB8Datapoint(q, B8_TEMPORARY_CONTRACT_EMPLOYEES_DATAPOINT_ID),
+    ) ?? null;
+
+    const questionIds = [
+      String(totalQuestion?.question_id ?? '').trim(),
+      String(permanentQuestion?.question_id ?? '').trim(),
+      String(temporaryQuestion?.question_id ?? '').trim(),
+    ].filter(Boolean);
+
+    if (questionIds.length === 0) return;
+
+    const supabase = createSupabaseBrowserClient();
+    const { data, error: answersError } = await supabase
+      .from('disclosure_answer')
+      .select('question_id, value_text, value_numeric, value_date, value_boolean, value_jsonb')
+      .eq('report_id', reportId)
+      .is('repeatable_instance_id', null)
+      .in('question_id', questionIds);
+
+    if (answersError) {
+      console.error('B8 refresh contract answers failed', answersError);
+      return;
+    }
+
+    const rowByQuestionId = new Map<string, any>();
+    for (const row of (data as any[]) ?? []) {
+      const questionId = String(row?.question_id ?? '').trim();
+      if (!questionId) continue;
+      rowByQuestionId.set(questionId, row);
+    }
+
+    setAllQuestions((prev) => prev.map((q: any) => {
+      const questionId = String(q?.question_id ?? '').trim();
+      if (!questionId || !questionIds.includes(questionId)) return q;
+      const row = rowByQuestionId.get(questionId);
+      return {
+        ...q,
+        value_text: typeof row?.value_text === 'string' ? row.value_text : '',
+        value_numeric: row?.value_numeric ?? null,
+        value_date: typeof row?.value_date === 'string' ? row.value_date : '',
+        value_boolean: typeof row?.value_boolean === 'boolean' ? row.value_boolean : null,
+        value_jsonb: row?.value_jsonb && typeof row.value_jsonb === 'object' ? row.value_jsonb : {},
+      };
+    }));
+
+    setAnswersById((prev) => {
+      const next = { ...prev };
+      for (const questionId of questionIds) {
+        const row = rowByQuestionId.get(questionId);
+        if (!row && !next[questionId]) continue;
+        next[questionId] = {
+          ...(next[questionId] ?? {}),
+          value_text: typeof row?.value_text === 'string' ? row.value_text : '',
+          value_numeric: row?.value_numeric != null ? String(row.value_numeric) : '',
+          value_date: typeof row?.value_date === 'string' ? row.value_date : '',
+          value_boolean: typeof row?.value_boolean === 'boolean' ? row.value_boolean : null,
+          na: row?.value_jsonb?.na === true,
+          omitted_sensitive: row?.value_jsonb?.omitted_sensitive === true,
+          source: row?.value_jsonb?.source === 'company_profile'
+            ? 'company_profile'
+            : row?.value_jsonb?.source === 'system'
+              ? 'system'
+              : 'user',
+        };
+      }
+      return next;
+    });
+  }, [reportId]);
+
+  const recalculateB8NonReportedGenderEmployees = useCallback(async () => {
+    if (!reportId) return false;
+
+    const supabase = createSupabaseBrowserClient();
+    const payload = { p_report_id: reportId };
+    const { error: rpcError } = await supabase.rpc('recalculate_b8_non_reported_gender_employees', payload);
+
+    if (rpcError) {
+      console.error('B8 recalculate_b8_non_reported_gender_employees failed', {
+        payload,
+        message: rpcError.message,
+        code: (rpcError as any).code ?? null,
+        details: (rpcError as any).details ?? null,
+        hint: (rpcError as any).hint ?? null,
+      });
+      return false;
+    }
+
+    return true;
+  }, [reportId]);
+
+  const refreshB8GenderAnswers = useCallback(async () => {
+    if (!reportId) return;
+
+    const all = allQuestionsRef.current as any[];
+
+    const matchesB8Datapoint = (q: any, target: string) => {
+      const datapointId = normalizeDatapointId(q?.vsme_datapoint_id);
+      const questionCode = normalizeDatapointId(q?.code);
+      return datapointId === target || questionCode === target;
+    };
+
+    const totalQuestion =
+      all.find((q: any) => (
+        matchesB8Datapoint(q, B1_TOTAL_EMPLOYEES_DATAPOINT_ID)
+        && String(q?.section_code ?? '').toUpperCase() === 'B1'
+      ))
+      ?? all.find((q: any) => matchesB8Datapoint(q, B1_TOTAL_EMPLOYEES_DATAPOINT_ID))
+      ?? null;
+
+    const maleQuestion = all.find(
+      (q: any) => matchesB8Datapoint(q, B8_MALE_EMPLOYEES_DATAPOINT_ID),
+    ) ?? null;
+
+    const femaleQuestion = all.find(
+      (q: any) => matchesB8Datapoint(q, B8_FEMALE_EMPLOYEES_DATAPOINT_ID),
+    ) ?? null;
+
+    const otherQuestion = all.find(
+      (q: any) => matchesB8Datapoint(q, B8_OTHER_GENDER_EMPLOYEES_DATAPOINT_ID),
+    ) ?? null;
+
+    const nonReportedQuestion = all.find(
+      (q: any) => matchesB8Datapoint(q, B8_NON_REPORTED_GENDER_EMPLOYEES_DATAPOINT_ID),
+    ) ?? null;
+
+    const questionIds = [
+      String(totalQuestion?.question_id ?? '').trim(),
+      String(maleQuestion?.question_id ?? '').trim(),
+      String(femaleQuestion?.question_id ?? '').trim(),
+      String(otherQuestion?.question_id ?? '').trim(),
+      String(nonReportedQuestion?.question_id ?? '').trim(),
+    ].filter(Boolean);
+
+    if (questionIds.length === 0) return;
+
+    const supabase = createSupabaseBrowserClient();
+    const { data, error: answersError } = await supabase
+      .from('disclosure_answer')
+      .select('question_id, value_text, value_numeric, value_date, value_boolean, value_jsonb')
+      .eq('report_id', reportId)
+      .is('repeatable_instance_id', null)
+      .in('question_id', questionIds);
+
+    if (answersError) {
+      console.error('B8 refresh gender answers failed', answersError);
+      return;
+    }
+
+    const rowByQuestionId = new Map<string, any>();
+    for (const row of (data as any[]) ?? []) {
+      const questionId = String(row?.question_id ?? '').trim();
+      if (!questionId) continue;
+      rowByQuestionId.set(questionId, row);
+    }
+
+    setAllQuestions((prev) => prev.map((q: any) => {
+      const questionId = String(q?.question_id ?? '').trim();
+      if (!questionId || !questionIds.includes(questionId)) return q;
+      const row = rowByQuestionId.get(questionId);
+      return {
+        ...q,
+        value_text: typeof row?.value_text === 'string' ? row.value_text : '',
+        value_numeric: row?.value_numeric ?? null,
+        value_date: typeof row?.value_date === 'string' ? row.value_date : '',
+        value_boolean: typeof row?.value_boolean === 'boolean' ? row.value_boolean : null,
+        value_jsonb: row?.value_jsonb && typeof row.value_jsonb === 'object' ? row.value_jsonb : {},
+      };
+    }));
+
+    setAnswersById((prev) => {
+      const next = { ...prev };
+      for (const questionId of questionIds) {
+        const row = rowByQuestionId.get(questionId);
+        if (!row && !next[questionId]) continue;
+        next[questionId] = {
+          ...(next[questionId] ?? {}),
+          value_text: typeof row?.value_text === 'string' ? row.value_text : '',
+          value_numeric: row?.value_numeric != null ? String(row.value_numeric) : '',
+          value_date: typeof row?.value_date === 'string' ? row.value_date : '',
+          value_boolean: typeof row?.value_boolean === 'boolean' ? row.value_boolean : null,
+          na: row?.value_jsonb?.na === true,
+          omitted_sensitive: row?.value_jsonb?.omitted_sensitive === true,
+          source: row?.value_jsonb?.source === 'company_profile'
+            ? 'company_profile'
+            : row?.value_jsonb?.source === 'system'
+              ? 'system'
+              : 'user',
+        };
+      }
+      return next;
+    });
+  }, [reportId]);
+
+  const maybeRecalculateB8TemporaryContracts = useCallback(async (question: any) => {
+    const shouldRecalculateContract = isB8ContractRecalcTriggerQuestion(question);
+    const shouldRecalculateGender = isB8GenderRecalcTriggerQuestion(question);
+
+    if (!shouldRecalculateContract && !shouldRecalculateGender) return;
+
+    if (shouldRecalculateContract) {
+      const recalculatedContract = await recalculateB8TemporaryContractEmployees();
+      if (recalculatedContract) {
+        await refreshB8ContractAnswers();
+      }
+    }
+
+    if (shouldRecalculateGender) {
+      const recalculatedGender = await recalculateB8NonReportedGenderEmployees();
+      if (recalculatedGender) {
+        await refreshB8GenderAnswers();
+      }
+    }
+  }, [
+    isB8ContractRecalcTriggerQuestion,
+    isB8GenderRecalcTriggerQuestion,
+    recalculateB8TemporaryContractEmployees,
+    refreshB8ContractAnswers,
+    recalculateB8NonReportedGenderEmployees,
+    refreshB8GenderAnswers,
+  ]);
+
   const persistFlatDisclosureAnswer = useCallback(async (payload: Record<string, any>) => {
     const supabase = createSupabaseBrowserClient();
     const { report_id, question_id, repeatable_instance_id: _ignoredRepeatableInstanceId, ...writePayload } = payload;
@@ -580,6 +918,14 @@ export default function VsmeSectionClient() {
   const [b5LinkedSiteOptions, setB5LinkedSiteOptions] = useState<B5LinkedSiteOption[]>([]);
   const [b5SavedByRowId, setB5SavedByRowId] = useState<Record<string, boolean>>({});
   const [b5OpenRowMenuId, setB5OpenRowMenuId] = useState<string | null>(null);
+  const [b8CountryRows, setB8CountryRows] = useState<B8CountryRow[]>([]);
+  const [b8CountryLoading, setB8CountryLoading] = useState(false);
+  const [b8CountryInputByRowId, setB8CountryInputByRowId] = useState<Record<string, string>>({});
+  const [b8OpenCountryRowId, setB8OpenCountryRowId] = useState<string | null>(null);
+  const [b8TypedCountryRowId, setB8TypedCountryRowId] = useState<string | null>(null);
+  const [b8CountryCarrierResolvedQuestionId, setB8CountryCarrierResolvedQuestionId] = useState<string>('');
+  const b8CountryInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const [b8CountryDropdownPos, setB8CountryDropdownPos] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
   const [openSiteFieldOptionsKey, setOpenSiteFieldOptionsKey] = useState<string | null>(null);
   const [subsidiaryRowCount, setSubsidiaryRowCount] = useState(1);
   const [subsidiaryUiAnswersByKey, setSubsidiaryUiAnswersByKey] = useState<Record<string, LocalAnswer>>({});
@@ -615,6 +961,7 @@ export default function VsmeSectionClient() {
   const b7MaterialRowsHydratedRef = useRef(false);
   const b7MaterialDerivedTotalsReconcilingRef = useRef(false);
   const b7CreateMaterialRowPromiseByRowIdRef = useRef<Record<string, Promise<string | null> | null>>({});
+  const b8CountryRowsHydratedRef = useRef(false);
   const sitePrefillDoneRef = useRef(false);
   const [reportCurrency, setReportCurrency] = useState<string | null>(null);
   const [scrolledPastThreshold, setScrolledPastThreshold] = useState(false);
@@ -665,6 +1012,329 @@ export default function VsmeSectionClient() {
   }, [normalizedSectionCode, reportId]);
 
   useEffect(() => {
+    b8CountryRowsHydratedRef.current = false;
+    setB8CountryRows([]);
+    setB8CountryInputByRowId({});
+    setB8OpenCountryRowId(null);
+    setB8TypedCountryRowId(null);
+    setB8CountryDropdownPos(null);
+  }, [normalizedSectionCode, reportId]);
+
+  const b8CountryOptions = useMemo<B8CountryOption[]>(() => {
+    const formatter = typeof Intl !== 'undefined' && (Intl as any).DisplayNames
+      ? new Intl.DisplayNames(['en'], { type: 'region' })
+      : null;
+
+    return EFRAG_COUNTRY_AXIS_CODES.map((code) => {
+      const label = String(formatter?.of(code) ?? code);
+      const displayValue = `${label} (${code})`;
+      const searchText = `${code} ${label} ${displayValue}`.toLowerCase();
+      return { code, label, displayValue, searchText };
+    });
+  }, []);
+
+  const createEmptyB8CountryRow = useCallback((): B8CountryRow => ({
+    id: `b8-country-${crypto.randomUUID()}`,
+    instanceId: null,
+    countryCode: '',
+    employees: '',
+  }), []);
+
+  const getB8CountryLabel = useCallback((code: string) => {
+    const normalized = String(code ?? '').trim().toUpperCase();
+    if (!normalized) return '';
+    const option = b8CountryOptions.find((item) => item.code === normalized);
+    return option ? option.label : normalized;
+  }, [b8CountryOptions]);
+
+  const resolveB8CountryInputToCode = useCallback((rawInput: string) => {
+    const normalized = String(rawInput ?? '').trim();
+    if (!normalized) return '';
+    const upper = normalized.toUpperCase();
+    const byCode = b8CountryOptions.find((item) => item.code === upper);
+    if (byCode) return byCode.code;
+    const byDisplayValue = b8CountryOptions.find((item) => item.displayValue.toLowerCase() === normalized.toLowerCase());
+    if (byDisplayValue) return byDisplayValue.code;
+    const byName = b8CountryOptions.find((item) => item.label.toLowerCase() === normalized.toLowerCase());
+    if (byName) return byName.code;
+    const parenthesizedCode = normalized.match(/\(([a-zA-Z]{2})\)\s*$/);
+    if (parenthesizedCode) {
+      const extractedCode = parenthesizedCode[1].toUpperCase();
+      const byExtractedCode = b8CountryOptions.find((item) => item.code === extractedCode);
+      if (byExtractedCode) return byExtractedCode.code;
+    }
+    return '';
+  }, [b8CountryOptions]);
+
+  const persistB8CountryRow = useCallback(async (row: B8CountryRow) => {
+    if (!reportId) return;
+
+    const normalizedCountry = String(row.countryCode ?? '').trim().toUpperCase();
+    const employeesText = String(row.employees ?? '').trim();
+    const employeesNumeric = employeesText.length > 0 ? Number(employeesText) : null;
+    const rowErrorKey = `b8country:${row.id}`;
+
+    if (
+      normalizedCountry
+      && b8CountryRows.some((candidate) => (
+        candidate.id !== row.id && String(candidate.countryCode ?? '').trim().toUpperCase() === normalizedCountry
+      ))
+    ) {
+      setErrorById((prev) => ({ ...prev, [rowErrorKey]: 'This country is already added.' }));
+      return;
+    }
+
+    if (employeesText.length > 0 && (!Number.isFinite(employeesNumeric) || employeesNumeric === null || employeesNumeric < 0 || !Number.isInteger(employeesNumeric))) {
+      setErrorById((prev) => ({ ...prev, [rowErrorKey]: 'Number of employees must be a non-negative integer.' }));
+      return;
+    }
+
+    if (!normalizedCountry && employeesText.length === 0 && !row.instanceId) {
+      setErrorById((prev) => ({ ...prev, [rowErrorKey]: null }));
+      return;
+    }
+
+    setSavingById((prev) => ({ ...prev, [rowErrorKey]: true }));
+    setErrorById((prev) => ({ ...prev, [rowErrorKey]: null }));
+
+    try {
+      const supabase = createSupabaseBrowserClient();
+      let resolvedInstanceId = row.instanceId;
+
+      if (!resolvedInstanceId) {
+        const { data: createdId, error: createError } = await supabase.rpc('create_b8_country_employment_instance', {
+          p_report_id: reportId,
+          p_country_code: null,
+        });
+        if (createError) throw createError;
+        resolvedInstanceId = String(createdId ?? '').trim();
+        if (!resolvedInstanceId) throw new Error('Failed to create B8 country instance.');
+        setB8CountryRows((prev) => prev.map((candidate) => (
+          candidate.id === row.id ? { ...candidate, instanceId: resolvedInstanceId } : candidate
+        )));
+      }
+
+      const { error: upsertError } = await supabase.rpc('upsert_b8_country_employment_row', {
+        p_report_id: reportId,
+        p_b8_repeatable_instance_id: resolvedInstanceId,
+        p_country_code: normalizedCountry || null,
+        p_employees_numeric: employeesNumeric,
+        p_clear_row: false,
+      });
+
+      if (upsertError) throw upsertError;
+
+      setErrorById((prev) => ({ ...prev, [rowErrorKey]: null, [`b8country:${resolvedInstanceId}`]: null }));
+      await refreshCta();
+    } catch (error: any) {
+      setErrorById((prev) => ({
+        ...prev,
+        [rowErrorKey]: error?.message ?? 'Failed to save country allocation row.',
+      }));
+    } finally {
+      setSavingById((prev) => ({ ...prev, [rowErrorKey]: false }));
+    }
+  }, [b8CountryRows, refreshCta, reportId]);
+
+  const deleteB8CountryRow = useCallback(async (rowId: string) => {
+    const row = b8CountryRows.find((candidate) => candidate.id === rowId);
+    if (!row) return;
+
+    if (row.instanceId && reportId) {
+      const supabase = createSupabaseBrowserClient();
+      const { error: deleteError } = await supabase.rpc('delete_b8_country_employment_instance', {
+        p_report_id: reportId,
+        p_b8_repeatable_instance_id: row.instanceId,
+      });
+      if (deleteError) {
+        setErrorById((prev) => ({ ...prev, [`b8country:${row.id}`]: deleteError.message ?? 'Failed to delete row.' }));
+        return;
+      }
+      await refreshCta();
+    }
+
+    setB8CountryRows((prev) => {
+      const next = prev.filter((candidate) => candidate.id !== rowId);
+      return next.length > 0 ? next : [createEmptyB8CountryRow()];
+    });
+    setB8CountryInputByRowId((prev) => {
+      const next = { ...prev };
+      delete next[rowId];
+      return next;
+    });
+    setErrorById((prev) => ({ ...prev, [`b8country:${row.id}`]: null }));
+  }, [b8CountryRows, createEmptyB8CountryRow, refreshCta, reportId]);
+
+  const addB8CountryRow = useCallback(() => {
+    setB8CountryRows((prev) => {
+      const hasEmptyDraft = prev.some((row) => !row.instanceId && !String(row.countryCode ?? '').trim() && !String(row.employees ?? '').trim());
+      if (hasEmptyDraft) return prev;
+      return [...prev, createEmptyB8CountryRow()];
+    });
+  }, [createEmptyB8CountryRow]);
+
+  useEffect(() => {
+    if (normalizedSectionCode !== 'B8' || !reportId) return;
+    if (b8CountryRowsHydratedRef.current) return;
+    if (sectionQuestions.length === 0) return;
+
+    const matchesDatapoint = (question: any, target: string) => {
+      const datapointId = normalizeDatapointId(question?.vsme_datapoint_id);
+      const questionCode = normalizeDatapointId(question?.code);
+      return datapointId === target || questionCode === target;
+    };
+
+    const countryAxisQuestion = (sectionQuestions as any[]).find((q) => matchesDatapoint(q, B8_COUNTRY_AXIS_DATAPOINT_ID));
+    const employeesQuestion = (sectionQuestions as any[]).find((q) => matchesDatapoint(q, B8_COUNTRY_EMPLOYEES_DATAPOINT_ID));
+    const initialCountryAxisQuestionId = String((countryAxisQuestion as any)?.question_id ?? '').trim();
+    const initialEmployeesQuestionId = String((employeesQuestion as any)?.question_id ?? '').trim();
+
+    let cancelled = false;
+    setB8CountryLoading(true);
+
+    void (async () => {
+      try {
+        const supabase = createSupabaseBrowserClient();
+
+        let countryAxisQuestionId = initialCountryAxisQuestionId;
+        let employeesQuestionId = initialEmployeesQuestionId;
+
+        if (!countryAxisQuestionId || !employeesQuestionId) {
+          const { data: questionRows, error: questionError } = await supabase
+            .from('disclosure_question')
+            .select('id,vsme_datapoint_id,code')
+            .eq('section_code', 'B8')
+            .or([
+              'vsme_datapoint_id.eq.CountryOfEmploymentContractAxis',
+              'code.eq.CountryOfEmploymentContractAxis',
+              'vsme_datapoint_id.eq.NumberOfEmployeesForCountryOfEmploymentContract',
+              'code.eq.NumberOfEmployeesForCountryOfEmploymentContract',
+            ].join(','));
+
+          if (questionError) throw questionError;
+
+          for (const row of ((questionRows ?? []) as any[])) {
+            const rowId = String(row?.id ?? '').trim();
+            if (!rowId) continue;
+            const datapointId = normalizeDatapointId(row?.vsme_datapoint_id);
+            const questionCode = normalizeDatapointId(row?.code);
+            if (!countryAxisQuestionId && (datapointId === B8_COUNTRY_AXIS_DATAPOINT_ID || questionCode === B8_COUNTRY_AXIS_DATAPOINT_ID)) {
+              countryAxisQuestionId = rowId;
+            }
+            if (!employeesQuestionId && (datapointId === B8_COUNTRY_EMPLOYEES_DATAPOINT_ID || questionCode === B8_COUNTRY_EMPLOYEES_DATAPOINT_ID)) {
+              employeesQuestionId = rowId;
+            }
+          }
+        }
+
+        if (!countryAxisQuestionId || !employeesQuestionId) {
+          if (!cancelled) {
+            const emptyRow = createEmptyB8CountryRow();
+            setB8CountryRows([emptyRow]);
+            setB8CountryInputByRowId({ [emptyRow.id]: '' });
+            setB8CountryLoading(false);
+            b8CountryRowsHydratedRef.current = true;
+          }
+          return;
+        }
+
+        const { data: instancesData, error: instancesError } = await supabase
+          .from('report_repeatable_instance')
+          .select('id,axis_identifier,sort_order,created_at')
+          .eq('report_id', reportId)
+          .eq('section_code', 'B8')
+          .eq('group_code', B8_COUNTRY_EMPLOYMENT_GROUP_CODE)
+          .order('sort_order', { ascending: true })
+          .order('created_at', { ascending: true });
+
+        if (instancesError) throw instancesError;
+
+        const instanceRows = (instancesData ?? []) as any[];
+        const instances = instanceRows.map((item: any) => String(item?.id ?? '').trim()).filter(Boolean);
+        if (instances.length === 0) {
+          if (!cancelled) {
+            const emptyRow = createEmptyB8CountryRow();
+            setB8CountryRows([emptyRow]);
+            setB8CountryInputByRowId({ [emptyRow.id]: '' });
+            setB8CountryLoading(false);
+            b8CountryRowsHydratedRef.current = true;
+          }
+          return;
+        }
+
+        const { data: answersData, error: answersError } = await supabase
+          .from('disclosure_answer')
+          .select('repeatable_instance_id,question_id,value_text,value_numeric')
+          .eq('report_id', reportId)
+          .in('repeatable_instance_id', instances)
+          .in('question_id', [countryAxisQuestionId, employeesQuestionId]);
+
+        if (answersError) throw answersError;
+
+        const byInstance = new Map<string, { countryCode: string; employees: string }>();
+        for (const answer of (answersData ?? []) as any[]) {
+          const instanceId = String(answer?.repeatable_instance_id ?? '').trim();
+          if (!instanceId) continue;
+          const current = byInstance.get(instanceId) ?? { countryCode: '', employees: '' };
+          const questionId = String(answer?.question_id ?? '').trim();
+          if (questionId === countryAxisQuestionId) {
+            current.countryCode = String(answer?.value_text ?? '').trim().toUpperCase();
+          }
+          if (questionId === employeesQuestionId) {
+            current.employees = answer?.value_numeric == null ? '' : String(answer.value_numeric);
+          }
+          byInstance.set(instanceId, current);
+        }
+
+        const rows = instances.map((instanceId) => {
+          const values = byInstance.get(instanceId) ?? { countryCode: '', employees: '' };
+          const instanceMeta = instanceRows.find((item: any) => String(item?.id ?? '').trim() === instanceId) ?? null;
+          const axisIdentifier = String(instanceMeta?.axis_identifier ?? '').trim();
+          const axisCodeMatch = axisIdentifier.match(/^country:([A-Za-z]{2})$/);
+          const axisCode = axisCodeMatch ? axisCodeMatch[1].toUpperCase() : '';
+          const resolvedCountryCode = values.countryCode || axisCode;
+          return {
+            id: instanceId,
+            instanceId,
+            countryCode: resolvedCountryCode,
+            employees: values.employees,
+          };
+        });
+
+        const filteredRows = rows.filter((row) => {
+          const hasCountry = String(row.countryCode ?? '').trim().length > 0;
+          const hasEmployees = String(row.employees ?? '').trim().length > 0;
+          return hasCountry || hasEmployees;
+        });
+
+        if (!cancelled) {
+          const nextRows = filteredRows;
+          setB8CountryRows(nextRows);
+          setB8CountryInputByRowId(nextRows.reduce<Record<string, string>>((acc, row) => {
+            acc[row.id] = row.countryCode ? `${getB8CountryLabel(row.countryCode)} (${row.countryCode})` : '';
+            return acc;
+          }, {}));
+          setB8CountryLoading(false);
+          b8CountryRowsHydratedRef.current = true;
+        }
+      } catch (error: any) {
+        if (!cancelled) {
+          const emptyRow = createEmptyB8CountryRow();
+          setB8CountryRows([emptyRow]);
+          setB8CountryInputByRowId({ [emptyRow.id]: '' });
+          setErrorById((prev) => ({ ...prev, b8country_table: error?.message ?? 'Failed to load country allocation table.' }));
+          setB8CountryLoading(false);
+          b8CountryRowsHydratedRef.current = true;
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [createEmptyB8CountryRow, getB8CountryLabel, normalizedSectionCode, reportId, sectionQuestions]);
+
+  useEffect(() => {
     if (!b7OpenWasteTypeRowId) {
       setB7WasteTypeDropdownPos(null);
       return;
@@ -703,6 +1373,46 @@ export default function VsmeSectionClient() {
       window.removeEventListener('resize', updatePosition);
     };
   }, [b7OpenWasteTypeRowId]);
+
+  useEffect(() => {
+    if (!b8OpenCountryRowId) {
+      setB8CountryDropdownPos(null);
+      return;
+    }
+
+    const updatePosition = () => {
+      const el = b8CountryInputRefs.current[b8OpenCountryRowId];
+      if (!el) {
+        setB8CountryDropdownPos(null);
+        return;
+      }
+
+      const rect = el.getBoundingClientRect();
+      const top = rect.bottom + window.scrollY + 4;
+      const viewportTop = rect.bottom + 4;
+      const stickyBoundaryViewportY = B7_DROPDOWN_SAFE_HEADER_OFFSET_PX + B7_DROPDOWN_HEADER_MARGIN_PX;
+      const isInputVisibleNearHeader = rect.bottom > 0 && rect.top < stickyBoundaryViewportY;
+      const effectiveViewportTop = isInputVisibleNearHeader
+        ? Math.max(viewportTop, stickyBoundaryViewportY)
+        : viewportTop;
+      const availableHeight = Math.max(0, window.innerHeight - effectiveViewportTop - B7_DROPDOWN_HEADER_MARGIN_PX);
+      setB8CountryDropdownPos({
+        top,
+        left: rect.left + window.scrollX,
+        width: rect.width,
+        maxHeight: Math.min(B7_DROPDOWN_DEFAULT_MAX_HEIGHT_PX, availableHeight),
+      });
+    };
+
+    updatePosition();
+    window.addEventListener('scroll', updatePosition, true);
+    window.addEventListener('resize', updatePosition);
+
+    return () => {
+      window.removeEventListener('scroll', updatePosition, true);
+      window.removeEventListener('resize', updatePosition);
+    };
+  }, [b8OpenCountryRowId]);
 
   const isUuidValue = useCallback((value: string) => (
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
@@ -2847,6 +3557,7 @@ export default function VsmeSectionClient() {
       cancelled = true;
     };
   }, [reportId, sectionCode]);
+
   useEffect(() => {
     if (normalizedSectionCode !== 'B3' || !reportId || allQuestions.length === 0) {
       if (normalizedSectionCode !== 'B3') {
@@ -4814,6 +5525,10 @@ export default function VsmeSectionClient() {
   const clearAnswer = async (questionId: string) => {
     if (!reportId) return;
 
+    const currentQuestion = (allQuestions as any[]).find(
+      (q: any) => String(q?.question_id ?? '') === questionId,
+    );
+
     setSavingById((prev) => ({ ...prev, [questionId]: true }));
     setErrorById((prev) => ({ ...prev, [questionId]: null }));
 
@@ -4852,6 +5567,7 @@ export default function VsmeSectionClient() {
           };
         }),
       );
+      await maybeRecalculateB8TemporaryContracts(currentQuestion);
       await refreshCta();
       setSavingById((prev) => ({ ...prev, [questionId]: false }));
       setSavedAtById((prev) => ({ ...prev, [questionId]: Date.now() }));
@@ -4885,6 +5601,148 @@ export default function VsmeSectionClient() {
     const currentQuestion = (allQuestions as any[]).find(
       (q: any) => String(q?.question_id ?? '') === questionId,
     );
+
+    const currentDatapointId = normalizeDatapointId(currentQuestion?.vsme_datapoint_id);
+    const currentQuestionCode = normalizeDatapointId(currentQuestion?.code);
+    if (
+      (currentDatapointId === B8_PERMANENT_CONTRACT_EMPLOYEES_DATAPOINT_ID
+        || currentQuestionCode === B8_PERMANENT_CONTRACT_EMPLOYEES_DATAPOINT_ID)
+      && isNumericType
+      && !isEmptyNumericValue
+    ) {
+      const permanentNumeric = Number(value);
+      const totalEmployeesQuestion = (allQuestions as any[]).find(
+        (q: any) => (
+          (
+            normalizeDatapointId(q?.vsme_datapoint_id) === B1_TOTAL_EMPLOYEES_DATAPOINT_ID
+            || normalizeDatapointId(q?.code) === B1_TOTAL_EMPLOYEES_DATAPOINT_ID
+          )
+          && String(q?.section_code ?? '').toUpperCase() === 'B1'
+        ),
+      ) ?? (allQuestions as any[]).find(
+        (q: any) => (
+          normalizeDatapointId(q?.vsme_datapoint_id) === B1_TOTAL_EMPLOYEES_DATAPOINT_ID
+          || normalizeDatapointId(q?.code) === B1_TOTAL_EMPLOYEES_DATAPOINT_ID
+        ),
+      );
+
+      const totalEmployeesQuestionId = String(totalEmployeesQuestion?.question_id ?? '').trim();
+      const totalLocal = totalEmployeesQuestionId ? (answersById[totalEmployeesQuestionId] ?? {}) : {};
+      const totalState = resolveAnswerState(totalEmployeesQuestion, totalLocal);
+      const totalLocalRaw = String((totalLocal as any)?.value_numeric ?? '').trim();
+      const totalLocalNum = totalLocalRaw && Number.isFinite(Number(totalLocalRaw))
+        ? Number(totalLocalRaw)
+        : null;
+      const totalFromQuestion = totalEmployeesQuestion?.value_numeric;
+      const totalNumeric = totalLocalNum !== null
+        ? totalLocalNum
+        : (totalFromQuestion !== null && totalFromQuestion !== undefined && totalFromQuestion !== '' && Number.isFinite(Number(totalFromQuestion))
+          ? Number(totalFromQuestion)
+          : null);
+
+      if (
+        Number.isFinite(permanentNumeric)
+        && totalState === 'answered'
+        && totalNumeric !== null
+        && permanentNumeric > totalNumeric
+      ) {
+        setSavingById((prev) => ({ ...prev, [questionId]: false }));
+        setErrorById((prev) => ({
+          ...prev,
+          [questionId]: 'The number of permanent employees cannot be higher than your total workforce.',
+        }));
+        return;
+      }
+    }
+
+    const isGenderBreakdownEditedField = (
+      currentDatapointId === B8_MALE_EMPLOYEES_DATAPOINT_ID
+      || currentQuestionCode === B8_MALE_EMPLOYEES_DATAPOINT_ID
+      || currentDatapointId === B8_FEMALE_EMPLOYEES_DATAPOINT_ID
+      || currentQuestionCode === B8_FEMALE_EMPLOYEES_DATAPOINT_ID
+      || currentDatapointId === B8_OTHER_GENDER_EMPLOYEES_DATAPOINT_ID
+      || currentQuestionCode === B8_OTHER_GENDER_EMPLOYEES_DATAPOINT_ID
+    );
+
+    if (isGenderBreakdownEditedField && isNumericType && !isEmptyNumericValue) {
+      const findQuestionByDatapoint = (targetDatapointId: string, sectionCodeFilter?: string) => {
+        const bySection = (allQuestions as any[]).find((q: any) => (
+          (
+            normalizeDatapointId(q?.vsme_datapoint_id) === targetDatapointId
+            || normalizeDatapointId(q?.code) === targetDatapointId
+          )
+          && (!sectionCodeFilter || String(q?.section_code ?? '').toUpperCase() === sectionCodeFilter)
+        ));
+
+        if (bySection) return bySection;
+
+        return (allQuestions as any[]).find((q: any) => (
+          normalizeDatapointId(q?.vsme_datapoint_id) === targetDatapointId
+          || normalizeDatapointId(q?.code) === targetDatapointId
+        ));
+      };
+
+      const totalQuestion = findQuestionByDatapoint(B1_TOTAL_EMPLOYEES_DATAPOINT_ID, 'B1');
+      const maleQuestion = findQuestionByDatapoint(B8_MALE_EMPLOYEES_DATAPOINT_ID, 'B8');
+      const femaleQuestion = findQuestionByDatapoint(B8_FEMALE_EMPLOYEES_DATAPOINT_ID, 'B8');
+      const otherQuestion = findQuestionByDatapoint(B8_OTHER_GENDER_EMPLOYEES_DATAPOINT_ID, 'B8');
+
+      const resolveNumeric = (question: any, localAnswer: Record<string, any> = {}) => {
+        const localRaw = String(localAnswer?.value_numeric ?? '').trim();
+        if (localRaw && Number.isFinite(Number(localRaw))) return Number(localRaw);
+        const questionValue = question?.value_numeric;
+        if (questionValue !== null && questionValue !== undefined && questionValue !== '' && Number.isFinite(Number(questionValue))) {
+          return Number(questionValue);
+        }
+        return null;
+      };
+
+      const buildLocalAnswer = (question: any) => {
+        const localQuestionId = String(question?.question_id ?? '').trim();
+        const localCurrent = localQuestionId ? (answersById[localQuestionId] ?? {}) : {};
+        if (localQuestionId && localQuestionId === questionId) {
+          return {
+            ...localCurrent,
+            value_numeric: String(value ?? ''),
+          };
+        }
+        return localCurrent;
+      };
+
+      const totalLocal = buildLocalAnswer(totalQuestion);
+      const maleLocal = buildLocalAnswer(maleQuestion);
+      const femaleLocal = buildLocalAnswer(femaleQuestion);
+      const otherLocal = buildLocalAnswer(otherQuestion);
+
+      const totalState = resolveAnswerState(totalQuestion, totalLocal);
+      const maleState = resolveAnswerState(maleQuestion, maleLocal);
+      const femaleState = resolveAnswerState(femaleQuestion, femaleLocal);
+      const otherState = resolveAnswerState(otherQuestion, otherLocal);
+
+      const totalNumeric = resolveNumeric(totalQuestion, totalLocal);
+      const maleNumeric = resolveNumeric(maleQuestion, maleLocal);
+      const femaleNumeric = resolveNumeric(femaleQuestion, femaleLocal);
+      const otherNumeric = resolveNumeric(otherQuestion, otherLocal);
+
+      const canValidate =
+        totalState === 'answered'
+        && maleState === 'answered'
+        && femaleState === 'answered'
+        && otherState === 'answered'
+        && totalNumeric !== null
+        && maleNumeric !== null
+        && femaleNumeric !== null
+        && otherNumeric !== null;
+
+      if (canValidate && (maleNumeric + femaleNumeric + otherNumeric) > totalNumeric) {
+        setSavingById((prev) => ({ ...prev, [questionId]: false }));
+        setErrorById((prev) => ({
+          ...prev,
+          [questionId]: 'The gender breakdown cannot be higher than your total workforce.',
+        }));
+        return;
+      }
+    }
 
     try {
       if (!isNumericType && (value === undefined || value === '')) {
@@ -4966,6 +5824,7 @@ export default function VsmeSectionClient() {
 
       await persistFlatDisclosureAnswer(payload);
       await triggerB3DerivedRecompute(currentQuestion);
+      await maybeRecalculateB8TemporaryContracts(currentQuestion);
 
       setAnswersById((prev) => {
         const current = prev[questionId] ?? {};
@@ -5096,6 +5955,7 @@ export default function VsmeSectionClient() {
         }),
       );
       await triggerB3DerivedRecompute(currentQuestion);
+      await maybeRecalculateB8TemporaryContracts(currentQuestion);
       await refreshCta();
     }
       
@@ -5152,6 +6012,7 @@ export default function VsmeSectionClient() {
         }),
       );
       await triggerB3DerivedRecompute(currentQuestion, { includeDerivedTargets: true });
+      await maybeRecalculateB8TemporaryContracts(currentQuestion);
       await refreshCta();
     }
   };
@@ -5391,6 +6252,7 @@ export default function VsmeSectionClient() {
 
       await syncOmittedSensitiveSummary();
       await triggerB3DerivedRecompute(currentQuestion, { includeDerivedTargets: !nextSensitive });
+      await maybeRecalculateB8TemporaryContracts(currentQuestion);
       await refreshCta();
 
       setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
@@ -5415,6 +6277,198 @@ export default function VsmeSectionClient() {
       setErrorById((prev) => ({ ...prev, [questionId]: e?.message ?? 'Update failed' }));
     }
   };
+
+  const setB8CountryEmploymentTableState = useCallback(async (
+    questionId: string,
+    nextNa: boolean,
+    nextOmitted: boolean,
+  ) => {
+    if (!reportId) return;
+
+    console.log('[B8 DEBUG] setB8CountryEmploymentTableState called', {
+      questionId,
+      reportId,
+      nextNa,
+      nextOmitted,
+    });
+
+    setSavingById((prev) => ({ ...prev, [questionId]: true }));
+    setErrorById((prev) => ({ ...prev, [questionId]: null, b8country_table: null }));
+
+    try {
+      const supabase = createSupabaseBrowserClient();
+      const { data: rpcData, error: rpcError } = await supabase.rpc('set_b8_country_employment_table_state', {
+        p_report_id: reportId,
+        p_set_na: nextNa,
+        p_set_omitted: nextOmitted,
+      });
+
+      console.log('[B8 DEBUG] set_b8_country_employment_table_state rpc response', {
+        questionId,
+        nextNa,
+        nextOmitted,
+        rpcData,
+        rpcError,
+      });
+
+      if (rpcError) throw rpcError;
+
+      setAnswersById((prev) => ({
+        ...prev,
+        [questionId]: {
+          ...(prev[questionId] ?? {}),
+          na: nextNa,
+          omitted_sensitive: nextOmitted,
+        },
+      }));
+
+      setAllQuestions((prev) => prev.map((q: any) => {
+        if (String(q?.question_id ?? '') !== questionId) return q;
+        const nextJson = { ...((q?.value_jsonb ?? {}) as Record<string, any>) };
+        delete nextJson.na;
+        delete nextJson.omitted_sensitive;
+        if (nextNa) nextJson.na = true;
+        if (nextOmitted) nextJson.omitted_sensitive = true;
+        return {
+          ...q,
+          value_jsonb: Object.keys(nextJson).length > 0 ? nextJson : {},
+        };
+      }));
+
+      await syncOmittedSensitiveSummary();
+      await refreshCta();
+      setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
+      setOpenQuestionOptionsId((current) => (current === questionId ? null : current));
+    } catch (error: any) {
+      console.error('[B8 DEBUG] set_b8_country_employment_table_state rpc failed', {
+        questionId,
+        nextNa,
+        nextOmitted,
+        error,
+      });
+      setErrorById((prev) => ({
+        ...prev,
+        [questionId]: error?.message ?? 'Failed to update table state.',
+        b8country_table: error?.message ?? 'Failed to update table state.',
+      }));
+    } finally {
+      setSavingById((prev) => ({ ...prev, [questionId]: false }));
+    }
+  }, [refreshCta, reportId, syncOmittedSensitiveSummary]);
+
+  const resolveB8CountryTableCarrierQuestionId = useCallback(async () => {
+    const target = B8_COUNTRY_TABLE_CARRIER_DATAPOINT_ID;
+
+    const fromState = [...(sectionQuestions as any[]), ...(allQuestions as any[])].find((q: any) => {
+      const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id);
+      const questionCode = normalizeDatapointId((q as any)?.code);
+      const section = String((q as any)?.section_code ?? (q as any)?.sectionCode ?? (q as any)?.section ?? '').toUpperCase();
+      return section === 'B8' && (datapointId === target || questionCode === target);
+    });
+
+    const fromStateId = String(
+      (fromState as any)?.question_id
+      ?? (fromState as any)?.id
+      ?? (fromState as any)?.disclosure_question_id
+      ?? '',
+    ).trim();
+
+    if (fromStateId) {
+      setB8CountryCarrierResolvedQuestionId(fromStateId);
+      console.log('[B8 DEBUG] carrier id resolved from state', {
+        questionId: fromStateId,
+        code: String((fromState as any)?.code ?? ''),
+        vsme_datapoint_id: String((fromState as any)?.vsme_datapoint_id ?? ''),
+      });
+      return fromStateId;
+    }
+
+    try {
+      const supabase = createSupabaseBrowserClient();
+      const { data, error } = await supabase
+        .from('disclosure_question')
+        .select('id, section_code, code, vsme_datapoint_id')
+        .eq('section_code', 'B8')
+        .or('vsme_datapoint_id.eq.NumberOfEmployeesForCountryOfEmploymentContractTable,code.eq.NumberOfEmployeesForCountryOfEmploymentContractTable')
+        .limit(1)
+        .maybeSingle();
+
+      if (error) throw error;
+
+      const dbId = String((data as any)?.id ?? '').trim();
+      if (dbId) {
+        setB8CountryCarrierResolvedQuestionId(dbId);
+      }
+      console.log('[B8 DEBUG] carrier id resolved from disclosure_question fallback', {
+        questionId: dbId,
+        row: data,
+      });
+      return dbId;
+    } catch (error) {
+      console.error('[B8 DEBUG] failed to resolve carrier id from disclosure_question fallback', error);
+      return '';
+    }
+  }, [allQuestions, sectionQuestions]);
+
+  useEffect(() => {
+    if (normalizedSectionCode !== 'B8' || !reportId) return;
+
+    let cancelled = false;
+
+    void (async () => {
+      const resolvedQuestionId = await resolveB8CountryTableCarrierQuestionId();
+      if (!resolvedQuestionId || cancelled) return;
+
+      try {
+        const supabase = createSupabaseBrowserClient();
+        const { data, error } = await supabase
+          .from('disclosure_answer')
+          .select('value_jsonb')
+          .eq('report_id', reportId)
+          .eq('question_id', resolvedQuestionId)
+          .is('repeatable_instance_id', null)
+          .maybeSingle();
+
+        if (error) throw error;
+        if (cancelled) return;
+
+        const nextNa = data?.value_jsonb?.na === true;
+        const nextOmitted = data?.value_jsonb?.omitted_sensitive === true;
+
+        setAnswersById((prev) => ({
+          ...prev,
+          [resolvedQuestionId]: {
+            ...(prev[resolvedQuestionId] ?? {}),
+            na: nextNa,
+            omitted_sensitive: nextOmitted,
+          },
+        }));
+
+        setAllQuestions((prev) => prev.map((q: any) => {
+          if (String(q?.question_id ?? '') !== resolvedQuestionId) return q;
+          const nextJson = { ...((q?.value_jsonb ?? {}) as Record<string, any>) };
+          delete nextJson.na;
+          delete nextJson.omitted_sensitive;
+          if (nextNa) nextJson.na = true;
+          if (nextOmitted) nextJson.omitted_sensitive = true;
+          return {
+            ...q,
+            value_jsonb: Object.keys(nextJson).length > 0 ? nextJson : {},
+          };
+        }));
+      } catch (error: any) {
+        if (cancelled) return;
+        setErrorById((prev) => ({
+          ...prev,
+          b8country_table: error?.message ?? 'Failed to load country table state.',
+        }));
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [normalizedSectionCode, reportId, resolveB8CountryTableCarrierQuestionId]);
 
   useEffect(() => {
     if (!reportId || allQuestions.length === 0) return;
@@ -5445,6 +6499,1215 @@ export default function VsmeSectionClient() {
       {value}
     </div>
   );
+
+  const renderB8CustomBlock = (allB8QuestionsInput: any[]) => {
+    const resolveB8QuestionId = (q: any) => String(
+      (q as any)?.question_id
+      ?? (q as any)?.id
+      ?? (q as any)?.disclosure_question_id
+      ?? '',
+    ).trim();
+
+    const matchesB8Datapoint = (q: any, target: string) => {
+      const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id);
+      const questionCode = normalizeDatapointId((q as any)?.code);
+      return datapointId === target || questionCode === target;
+    };
+
+    const seenQuestionIds = new Set<string>();
+    const allB8Questions = allB8QuestionsInput.filter((q: any) => {
+      const questionId = resolveB8QuestionId(q);
+      if (!questionId || seenQuestionIds.has(questionId)) return false;
+      seenQuestionIds.add(questionId);
+      return true;
+    });
+
+    const permanentQuestion = allB8Questions.find(
+      (q: any) => matchesB8Datapoint(q, B8_PERMANENT_CONTRACT_EMPLOYEES_DATAPOINT_ID),
+    ) ?? null;
+
+    const temporaryQuestion = allB8Questions.find(
+      (q: any) => matchesB8Datapoint(q, B8_TEMPORARY_CONTRACT_EMPLOYEES_DATAPOINT_ID),
+    ) ?? null;
+
+    const maleQuestion = allB8Questions.find(
+      (q: any) => matchesB8Datapoint(q, B8_MALE_EMPLOYEES_DATAPOINT_ID),
+    ) ?? null;
+
+    const femaleQuestion = allB8Questions.find(
+      (q: any) => matchesB8Datapoint(q, B8_FEMALE_EMPLOYEES_DATAPOINT_ID),
+    ) ?? null;
+
+    const otherGenderQuestion = allB8Questions.find(
+      (q: any) => matchesB8Datapoint(q, B8_OTHER_GENDER_EMPLOYEES_DATAPOINT_ID),
+    ) ?? null;
+
+    const nonReportedGenderQuestion = allB8Questions.find(
+      (q: any) => matchesB8Datapoint(q, B8_NON_REPORTED_GENDER_EMPLOYEES_DATAPOINT_ID),
+    ) ?? null;
+
+    const countryAxisQuestion = allB8Questions.find(
+      (q: any) => matchesB8Datapoint(q, B8_COUNTRY_AXIS_DATAPOINT_ID),
+    ) ?? null;
+
+    const countryEmployeesQuestion = allB8Questions.find(
+      (q: any) => matchesB8Datapoint(q, B8_COUNTRY_EMPLOYEES_DATAPOINT_ID),
+    ) ?? null;
+
+    const countryTableCarrierQuestion = allB8Questions.find(
+      (q: any) => matchesB8Datapoint(q, B8_COUNTRY_TABLE_CARRIER_DATAPOINT_ID),
+    ) ?? (allQuestions as any[]).find(
+      (q: any) => (
+        matchesB8Datapoint(q, B8_COUNTRY_TABLE_CARRIER_DATAPOINT_ID)
+        && String((q as any)?.section_code ?? '').toUpperCase() === 'B8'
+      ),
+    ) ?? (allQuestions as any[]).find(
+      (q: any) => matchesB8Datapoint(q, B8_COUNTRY_TABLE_CARRIER_DATAPOINT_ID),
+    ) ?? null;
+
+    const b1TotalEmployeesQuestion = (allQuestions as any[]).find(
+      (q: any) => (
+        matchesB8Datapoint(q, B1_TOTAL_EMPLOYEES_DATAPOINT_ID)
+        && String((q as any)?.section_code ?? '').toUpperCase() === 'B1'
+      ),
+    ) ?? (allQuestions as any[]).find(
+      (q: any) => matchesB8Datapoint(q, B1_TOTAL_EMPLOYEES_DATAPOINT_ID),
+    ) ?? null;
+
+    const b8CandidateQuestionsForDebug = (allQuestions as any[]).filter(
+      (q: any) => String((q as any)?.section_code ?? (q as any)?.sectionCode ?? (q as any)?.section ?? '').toUpperCase() === 'B8',
+    );
+    const carrierMatchesInInput = allB8QuestionsInput.filter(
+      (q: any) => matchesB8Datapoint(q, B8_COUNTRY_TABLE_CARRIER_DATAPOINT_ID),
+    );
+    const carrierMatchesInAllB8 = allB8Questions.filter(
+      (q: any) => matchesB8Datapoint(q, B8_COUNTRY_TABLE_CARRIER_DATAPOINT_ID),
+    );
+    const carrierMatchesInAllQuestions = b8CandidateQuestionsForDebug.filter(
+      (q: any) => matchesB8Datapoint(q, B8_COUNTRY_TABLE_CARRIER_DATAPOINT_ID),
+    );
+
+    const permanentQuestionId = resolveB8QuestionId(permanentQuestion);
+    const temporaryQuestionId = resolveB8QuestionId(temporaryQuestion);
+    const maleQuestionId = resolveB8QuestionId(maleQuestion);
+    const femaleQuestionId = resolveB8QuestionId(femaleQuestion);
+    const otherGenderQuestionId = resolveB8QuestionId(otherGenderQuestion);
+    const nonReportedGenderQuestionId = resolveB8QuestionId(nonReportedGenderQuestion);
+    const countryTableCarrierQuestionId = resolveB8QuestionId(countryTableCarrierQuestion);
+
+    console.log('[B8 DEBUG] carrier resolution snapshot', {
+      targetDatapoint: B8_COUNTRY_TABLE_CARRIER_DATAPOINT_ID,
+      allB8QuestionsInputCount: allB8QuestionsInput.length,
+      allB8QuestionsDedupedCount: allB8Questions.length,
+      allQuestionsB8Count: b8CandidateQuestionsForDebug.length,
+      matchedInInput: carrierMatchesInInput.map((q: any) => ({
+        question_id: String((q as any)?.question_id ?? ''),
+        id: String((q as any)?.id ?? ''),
+        disclosure_question_id: String((q as any)?.disclosure_question_id ?? ''),
+        code: String((q as any)?.code ?? ''),
+        vsme_datapoint_id: String((q as any)?.vsme_datapoint_id ?? ''),
+        section_code: String((q as any)?.section_code ?? (q as any)?.sectionCode ?? (q as any)?.section ?? ''),
+      })),
+      matchedInDedupedB8Input: carrierMatchesInAllB8.map((q: any) => ({
+        question_id: String((q as any)?.question_id ?? ''),
+        id: String((q as any)?.id ?? ''),
+        disclosure_question_id: String((q as any)?.disclosure_question_id ?? ''),
+        code: String((q as any)?.code ?? ''),
+        vsme_datapoint_id: String((q as any)?.vsme_datapoint_id ?? ''),
+      })),
+      matchedInAllQuestionsB8: carrierMatchesInAllQuestions.map((q: any) => ({
+        question_id: String((q as any)?.question_id ?? ''),
+        id: String((q as any)?.id ?? ''),
+        disclosure_question_id: String((q as any)?.disclosure_question_id ?? ''),
+        code: String((q as any)?.code ?? ''),
+        vsme_datapoint_id: String((q as any)?.vsme_datapoint_id ?? ''),
+      })),
+      resolvedCarrierQuestionId: countryTableCarrierQuestionId,
+      resolvedCarrierFrom: countryTableCarrierQuestion
+        ? {
+          question_id: String((countryTableCarrierQuestion as any)?.question_id ?? ''),
+          id: String((countryTableCarrierQuestion as any)?.id ?? ''),
+          disclosure_question_id: String((countryTableCarrierQuestion as any)?.disclosure_question_id ?? ''),
+          code: String((countryTableCarrierQuestion as any)?.code ?? ''),
+          vsme_datapoint_id: String((countryTableCarrierQuestion as any)?.vsme_datapoint_id ?? ''),
+        }
+        : null,
+      allB8Candidates: allB8Questions.map((q: any) => ({
+        question_id: String((q as any)?.question_id ?? ''),
+        id: String((q as any)?.id ?? ''),
+        disclosure_question_id: String((q as any)?.disclosure_question_id ?? ''),
+        code: String((q as any)?.code ?? ''),
+        vsme_datapoint_id: String((q as any)?.vsme_datapoint_id ?? ''),
+        section_code: String((q as any)?.section_code ?? (q as any)?.sectionCode ?? (q as any)?.section ?? ''),
+      })),
+    });
+
+    const effectiveCountryTableCarrierQuestionId = countryTableCarrierQuestionId || b8CountryCarrierResolvedQuestionId;
+
+    const permanentLocal = permanentQuestionId ? (answersById[permanentQuestionId] ?? {}) : {};
+    const temporaryLocal = temporaryQuestionId ? (answersById[temporaryQuestionId] ?? {}) : {};
+    const maleLocal = maleQuestionId ? (answersById[maleQuestionId] ?? {}) : {};
+    const femaleLocal = femaleQuestionId ? (answersById[femaleQuestionId] ?? {}) : {};
+    const otherGenderLocal = otherGenderQuestionId ? (answersById[otherGenderQuestionId] ?? {}) : {};
+    const nonReportedGenderLocal = nonReportedGenderQuestionId ? (answersById[nonReportedGenderQuestionId] ?? {}) : {};
+    const countryTableCarrierLocal = effectiveCountryTableCarrierQuestionId ? (answersById[effectiveCountryTableCarrierQuestionId] ?? {}) : {};
+
+    const parseLocalNumeric = (rawValue: unknown): number | null => {
+      const raw = String(rawValue ?? '').trim();
+      if (!raw) return null;
+      const parsed = Number(raw);
+      return Number.isFinite(parsed) ? parsed : null;
+    };
+
+    const parseQuestionNumeric = (question: any, localAnswer?: LocalAnswer): number | null => {
+      const localValue = parseLocalNumeric(localAnswer?.value_numeric);
+      if (localValue !== null) return localValue;
+      const questionValue = question?.value_numeric;
+      if (questionValue === null || questionValue === undefined || questionValue === '') return null;
+      const parsed = Number(questionValue);
+      return Number.isFinite(parsed) ? parsed : null;
+    };
+
+    const permanentState = resolveAnswerState(permanentQuestion, permanentLocal);
+    const temporaryState = resolveAnswerState(temporaryQuestion, temporaryLocal);
+    const maleState = resolveAnswerState(maleQuestion, maleLocal);
+    const femaleState = resolveAnswerState(femaleQuestion, femaleLocal);
+    const otherGenderState = resolveAnswerState(otherGenderQuestion, otherGenderLocal);
+    const nonReportedGenderState = resolveAnswerState(nonReportedGenderQuestion, nonReportedGenderLocal);
+    const countryTableCarrierState = resolveAnswerState(countryTableCarrierQuestion, countryTableCarrierLocal);
+    const totalState = resolveAnswerState(b1TotalEmployeesQuestion);
+    const countryTableNaDisplayText = 'Marked as Not applicable (answer preserved).';
+    const countryTableOmittedDisplayText = 'Omitted due to sensitive/confidential information.';
+    const legacyNaDisplayText = 'Not applicable';
+    const legacyOmittedDisplayText = 'Sensitive information omitted';
+
+    const permanentIsNa = permanentLocal?.na === true;
+    const permanentIsSensitive = permanentLocal?.omitted_sensitive === true;
+    const permanentOptionsMenuOpen = permanentQuestionId ? (openQuestionOptionsId === permanentQuestionId) : false;
+    const showPermanentSensitiveConfirm = permanentQuestionId ? (pendingSensitiveConfirmById[permanentQuestionId] === true) : false;
+
+    const permanentNumeric = parseQuestionNumeric(permanentQuestion, permanentLocal as LocalAnswer);
+    const maleNumeric = parseQuestionNumeric(maleQuestion, maleLocal as LocalAnswer);
+    const femaleNumeric = parseQuestionNumeric(femaleQuestion, femaleLocal as LocalAnswer);
+    const otherGenderNumeric = parseQuestionNumeric(otherGenderQuestion, otherGenderLocal as LocalAnswer);
+    const totalEmployeesNumeric = parseQuestionNumeric(b1TotalEmployeesQuestion);
+
+    const showPermanentValidation =
+      permanentState === 'answered'
+      && totalState === 'answered'
+      && permanentNumeric !== null
+      && totalEmployeesNumeric !== null
+      && permanentNumeric > totalEmployeesNumeric;
+
+    const showGenderValidation =
+      totalState === 'answered'
+      && maleState === 'answered'
+      && femaleState === 'answered'
+      && otherGenderState === 'answered'
+      && totalEmployeesNumeric !== null
+      && maleNumeric !== null
+      && femaleNumeric !== null
+      && otherGenderNumeric !== null
+      && (maleNumeric + femaleNumeric + otherGenderNumeric) > totalEmployeesNumeric;
+
+    const countryTableIsNa = countryTableCarrierLocal?.na === true;
+    const countryTableIsSensitive = countryTableCarrierLocal?.omitted_sensitive === true;
+    const countryTableOptionsMenuOpen = effectiveCountryTableCarrierQuestionId
+      ? openQuestionOptionsId === effectiveCountryTableCarrierQuestionId
+      : false;
+    const showCountryTableSensitiveConfirm = effectiveCountryTableCarrierQuestionId
+      ? pendingSensitiveConfirmById[effectiveCountryTableCarrierQuestionId] === true
+      : false;
+    const countryTableLocked = false;
+    const temporaryHelperText = temporaryState === 'na'
+      ? 'Temporary employees are marked as Not applicable because one of the required inputs is marked as Not applicable, including Section B1 total employees.'
+      : temporaryState === 'omitted'
+        ? 'Temporary employees are omitted because one of the required inputs is omitted as sensitive/confidential information, including Section B1 total employees.'
+        : 'The total number of employees is taken from Section B1. Temporary employees are calculated automatically.';
+    const nonReportedGenderHelperText = nonReportedGenderState === 'na'
+      ? 'Employees not reported by gender are marked as Not applicable because one of the required inputs is marked as Not applicable, including Section B1 total employees.'
+      : nonReportedGenderState === 'omitted'
+        ? 'Employees not reported by gender are omitted because one of the required inputs is omitted as sensitive/confidential information, including Section B1 total employees.'
+        : 'The total number of employees is taken from Section B1. Employees not reported by gender are calculated automatically.';
+
+    const allocatedEmployees = b8CountryRows.reduce((sum, row) => {
+      const parsed = Number(String(row.employees ?? '').trim());
+      return Number.isFinite(parsed) ? (sum + parsed) : sum;
+    }, 0);
+
+    const allocationDelta = totalEmployeesNumeric !== null
+      ? (totalEmployeesNumeric - allocatedEmployees)
+      : null;
+
+    const allocationState = allocationDelta === null
+      ? 'missing'
+      : allocationDelta === 0
+        ? 'match'
+        : allocationDelta > 0
+          ? 'under'
+          : 'over';
+
+    const formatReadOnlyValue = (
+      question: any,
+      localAnswer?: LocalAnswer,
+    ) => {
+      const state = resolveAnswerState(question, localAnswer);
+      if (state === 'omitted') {
+        return legacyOmittedDisplayText;
+      }
+      if (state === 'na') return legacyNaDisplayText;
+      const numericValue = parseQuestionNumeric(question, localAnswer);
+      if (numericValue === null) return '—';
+      return numericValue.toLocaleString();
+    };
+
+    const renderGenderEditableCells = (
+      question: any,
+      questionId: string,
+      localAnswer: Record<string, any>,
+      state: 'answered' | 'na' | 'omitted' | 'missing',
+    ) => {
+      if (!question || !questionId) {
+        return (
+          <>
+            <td className="px-3 py-2 border-b border-gray-200">
+              <div className="text-xs text-gray-500">Question not configured</div>
+            </td>
+            <td className="px-3 py-2 border-b border-gray-200" />
+          </>
+        );
+      }
+
+      const isNa = localAnswer?.na === true;
+      const isSensitive = localAnswer?.omitted_sensitive === true;
+      const optionsMenuOpen = openQuestionOptionsId === questionId;
+      const showSensitiveConfirm = pendingSensitiveConfirmById[questionId] === true;
+
+      return (
+        <>
+          <td className="px-3 py-2 border-b border-gray-200">
+            {state === 'omitted' ? (
+              <div className="h-8 flex w-full items-center rounded border border-amber-200 bg-amber-50 px-2.5 text-xs font-medium text-amber-700">
+                {legacyOmittedDisplayText}
+              </div>
+            ) : state === 'na' ? (
+              <div className="h-8 flex w-full items-center rounded border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700">
+                {legacyNaDisplayText}
+              </div>
+            ) : (
+              <input
+                type="number"
+                inputMode="decimal"
+                min={0}
+                step="1"
+                value={String(localAnswer?.value_numeric ?? '')}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setAnswersById((prev) => ({
+                    ...prev,
+                    [questionId]: {
+                      ...(prev[questionId] ?? {}),
+                      value_numeric: next,
+                    },
+                  }));
+                }}
+                onBlur={(e) => {
+                  void saveAnswer(questionId, String((question as any)?.answer_type ?? 'number'), e.target.value);
+                }}
+                className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                placeholder="0"
+              />
+            )}
+          </td>
+
+          <td className="px-3 py-2 border-b border-gray-200 align-middle">
+            <div className="relative flex h-8 items-center gap-2" data-question-options-root>
+              {showSensitiveConfirm ? (
+                <div className="absolute right-0 top-9 z-30 w-[260px] rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
+                  <div className="text-xs text-gray-700">Marking this question as sensitive/confidential will remove 'Not applicable'. Continue?</div>
+                  <div className="mt-2 flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void toggleSensitive(questionId, true, { clearNaOnMark: true });
+                      }}
+                      className="rounded bg-gray-900 px-2 py-1 text-xs text-white hover:bg-gray-800"
+                    >
+                      Confirm
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
+                      }}
+                      className="rounded border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              <label className={`inline-flex select-none items-center gap-2 whitespace-nowrap ${isSensitive ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
+                  <span className={`text-xs font-normal text-gray-500 ${isSensitive ? 'cursor-not-allowed' : 'cursor-pointer'}`}>Not applicable</span>
+                  <div className={`relative ${isSensitive ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
+                    <input
+                      type="checkbox"
+                      checked={isNa}
+                      onChange={(e) => {
+                        void toggleNA(questionId, e.target.checked);
+                      }}
+                      disabled={isSensitive}
+                      className="peer sr-only"
+                    />
+                    <div className="h-4 w-8 rounded-full bg-gray-300 transition-colors peer-checked:bg-blue-600 peer-disabled:opacity-50" />
+                    <div className="absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white shadow transition-transform peer-checked:translate-x-4 peer-disabled:opacity-50" />
+                  </div>
+                </label>
+
+              <div className="relative shrink-0" data-question-options-root>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenQuestionOptionsId((current) => {
+                      const nextOpen = current === questionId ? null : questionId;
+                      if (nextOpen !== questionId) {
+                        setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
+                      }
+                      return nextOpen;
+                    });
+                  }}
+                  className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
+                  aria-label="Question options"
+                  title="Question options"
+                >
+                  <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
+                    <span className="h-1 w-1 rounded-full bg-current" />
+                    <span className="h-1 w-1 rounded-full bg-current" />
+                    <span className="h-1 w-1 rounded-full bg-current" />
+                  </span>
+                </button>
+
+                {optionsMenuOpen && !showSensitiveConfirm ? (
+                  <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!isSensitive && isNa) {
+                          setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
+                          return;
+                        }
+                        void toggleSensitive(questionId, !isSensitive);
+                      }}
+                      className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
+                    >
+                      {isSensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          </td>
+        </>
+      );
+    };
+
+    const remainingB8Questions = allB8Questions.filter((q: any) => {
+      const isPermanent = matchesB8Datapoint(q, B8_PERMANENT_CONTRACT_EMPLOYEES_DATAPOINT_ID);
+      const isTemporary = matchesB8Datapoint(q, B8_TEMPORARY_CONTRACT_EMPLOYEES_DATAPOINT_ID);
+      const isMale = matchesB8Datapoint(q, B8_MALE_EMPLOYEES_DATAPOINT_ID);
+      const isFemale = matchesB8Datapoint(q, B8_FEMALE_EMPLOYEES_DATAPOINT_ID);
+      const isOtherGender = matchesB8Datapoint(q, B8_OTHER_GENDER_EMPLOYEES_DATAPOINT_ID);
+      const isNonReportedGender = matchesB8Datapoint(q, B8_NON_REPORTED_GENDER_EMPLOYEES_DATAPOINT_ID);
+      const isCountryAxis = matchesB8Datapoint(q, B8_COUNTRY_AXIS_DATAPOINT_ID);
+      const isCountryEmployees = matchesB8Datapoint(q, B8_COUNTRY_EMPLOYEES_DATAPOINT_ID);
+      const isCountryTableCarrier = matchesB8Datapoint(q, B8_COUNTRY_TABLE_CARRIER_DATAPOINT_ID);
+      return (
+        !isPermanent
+        && !isTemporary
+        && !isMale
+        && !isFemale
+        && !isOtherGender
+        && !isNonReportedGender
+        && !isCountryAxis
+        && !isCountryEmployees
+        && !isCountryTableCarrier
+      );
+    });
+
+    return (
+      <div className="mx-auto max-w-[640px] space-y-4">
+        <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
+          <div className="border-b border-gray-100 px-1 pb-2 text-base font-semibold text-gray-900">Employment by contract type</div>
+
+          <div className="px-1 text-xs text-gray-500">
+            Break down your total workforce by permanent and temporary employment contracts.
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full table-fixed border-separate border-spacing-0 text-left text-xs text-gray-900">
+              <colgroup>
+                <col className="w-[44%]" />
+                <col className="w-[220px]" />
+                <col className="w-[170px]" />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th className="px-3 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Type of contract</th>
+                  <th className="px-3 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Number of employees</th>
+                  <th className="px-3 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200" aria-hidden="true" />
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Permanent contract</td>
+                  <td className="px-3 py-2 border-b border-gray-200">
+                    {permanentQuestion ? (
+                      permanentState === 'omitted' ? (
+                        <div className="h-8 flex w-full items-center rounded border border-amber-200 bg-amber-50 px-2.5 text-xs font-medium text-amber-700">
+                          {legacyOmittedDisplayText}
+                        </div>
+                      ) : permanentState === 'na' ? (
+                        <div className="h-8 flex w-full items-center rounded border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700">
+                          {legacyNaDisplayText}
+                        </div>
+                      ) : (
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          min={0}
+                          step="1"
+                          value={String((permanentLocal as any)?.value_numeric ?? '')}
+                          onChange={(e) => {
+                            const next = e.target.value;
+                            setAnswersById((prev) => ({
+                              ...prev,
+                              [permanentQuestionId]: {
+                                ...(prev[permanentQuestionId] ?? {}),
+                                value_numeric: next,
+                              },
+                            }));
+                          }}
+                          onBlur={(e) => {
+                            void saveAnswer(permanentQuestionId, String((permanentQuestion as any)?.answer_type ?? 'number'), e.target.value);
+                          }}
+                          className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                          placeholder="0"
+                        />
+                      )
+                    ) : (
+                      <div className="text-xs text-gray-500">Question not configured</div>
+                    )}
+                  </td>
+
+                  <td className="px-3 py-2 border-b border-gray-200 align-middle">
+                    {permanentQuestion ? (
+                      <div className="relative flex h-8 items-center gap-2" data-question-options-root>
+                        {showPermanentSensitiveConfirm ? (
+                          <div className="absolute right-0 top-9 z-30 w-[260px] rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
+                            <div className="text-xs text-gray-700">Marking this question as sensitive/confidential will remove 'Not applicable'. Continue?</div>
+                            <div className="mt-2 flex items-center justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!permanentQuestionId) return;
+                                  void toggleSensitive(permanentQuestionId, true, { clearNaOnMark: true });
+                                }}
+                                className="rounded bg-gray-900 px-2 py-1 text-xs text-white hover:bg-gray-800"
+                              >
+                                Confirm
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!permanentQuestionId) return;
+                                  setPendingSensitiveConfirmById((prev) => ({ ...prev, [permanentQuestionId]: false }));
+                                }}
+                                className="rounded border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        ) : null}
+
+                        <label className={`inline-flex select-none items-center gap-2 whitespace-nowrap ${permanentIsSensitive ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
+                            <span className={`text-xs font-normal text-gray-500 ${permanentIsSensitive ? 'cursor-not-allowed' : 'cursor-pointer'}`}>Not applicable</span>
+                            <div className={`relative ${permanentIsSensitive ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
+                              <input
+                                type="checkbox"
+                                checked={permanentIsNa}
+                                onChange={(e) => {
+                                  if (!permanentQuestionId) return;
+                                  void toggleNA(permanentQuestionId, e.target.checked);
+                                }}
+                                disabled={permanentIsSensitive}
+                                className="peer sr-only"
+                              />
+                              <div className="h-4 w-8 rounded-full bg-gray-300 transition-colors peer-checked:bg-blue-600 peer-disabled:opacity-50" />
+                              <div className="absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white shadow transition-transform peer-checked:translate-x-4 peer-disabled:opacity-50" />
+                            </div>
+                          </label>
+
+                        <div className="relative shrink-0" data-question-options-root>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!permanentQuestionId) return;
+                              setOpenQuestionOptionsId((current) => {
+                                const nextOpen = current === permanentQuestionId ? null : permanentQuestionId;
+                                if (nextOpen !== permanentQuestionId) {
+                                  setPendingSensitiveConfirmById((prev) => ({ ...prev, [permanentQuestionId]: false }));
+                                }
+                                return nextOpen;
+                              });
+                            }}
+                            className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
+                            aria-label="Question options"
+                            title="Question options"
+                          >
+                            <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
+                              <span className="h-1 w-1 rounded-full bg-current" />
+                              <span className="h-1 w-1 rounded-full bg-current" />
+                              <span className="h-1 w-1 rounded-full bg-current" />
+                            </span>
+                          </button>
+
+                          {permanentOptionsMenuOpen && !showPermanentSensitiveConfirm ? (
+                            <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!permanentQuestionId) return;
+                                  if (!permanentIsSensitive && permanentIsNa) {
+                                    setPendingSensitiveConfirmById((prev) => ({ ...prev, [permanentQuestionId]: true }));
+                                    return;
+                                  }
+                                  void toggleSensitive(permanentQuestionId, !permanentIsSensitive);
+                                }}
+                                className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
+                              >
+                                {permanentIsSensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
+                              </button>
+                            </div>
+                          ) : null}
+                        </div>
+                      </div>
+                    ) : null}
+                  </td>
+                </tr>
+
+                <tr>
+                  <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Temporary contract</td>
+                  <td className="px-3 py-2 border-b border-gray-200">
+                      <div className="h-8 w-full flex items-center rounded border border-gray-200 bg-gray-50 px-2.5 text-xs font-medium text-gray-700">
+                        {temporaryQuestion
+                          ? formatReadOnlyValue(temporaryQuestion, temporaryLocal as LocalAnswer)
+                          : 'Question not configured'}
+                      </div>
+                  </td>
+                  <td className="px-3 py-2 border-b border-gray-200" />
+                </tr>
+
+                <tr>
+                  <td className="px-3 py-2 border-b border-gray-200 text-sm font-semibold text-gray-900">Total employees</td>
+                  <td className="px-3 py-2 border-b border-gray-200">
+                    <div className="h-8 w-full flex items-center rounded border border-gray-200 bg-gray-50 px-2.5 text-xs font-semibold text-gray-900">
+                      {b1TotalEmployeesQuestion
+                        ? formatReadOnlyValue(b1TotalEmployeesQuestion)
+                        : 'Question not configured'}
+                    </div>
+                  </td>
+                  <td className="px-3 py-2 border-b border-gray-200" />
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          {showPermanentValidation ? (
+            <div className="px-1 pt-1 text-xs font-medium text-amber-700">
+              The number of permanent employees cannot be higher than your total workforce.
+            </div>
+          ) : null}
+
+          <div className="px-1 pt-1 text-xs text-gray-500">
+            {temporaryHelperText}
+          </div>
+        </div>
+
+        <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
+          <div className="border-b border-gray-100 px-1 pb-2 text-base font-semibold text-gray-900">Workforce by gender</div>
+
+          <div className="px-1 text-xs text-gray-500">
+            Break down your total workforce by gender.
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full table-fixed border-separate border-spacing-0 text-left text-xs text-gray-900">
+              <colgroup>
+                <col className="w-[44%]" />
+                <col className="w-[220px]" />
+                <col className="w-[170px]" />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th className="px-3 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Gender</th>
+                  <th className="px-3 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Number of employees</th>
+                  <th className="px-3 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200" aria-hidden="true" />
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Male</td>
+                  {renderGenderEditableCells(maleQuestion, maleQuestionId, maleLocal, maleState)}
+                </tr>
+
+                <tr>
+                  <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Female</td>
+                  {renderGenderEditableCells(femaleQuestion, femaleQuestionId, femaleLocal, femaleState)}
+                </tr>
+
+                <tr>
+                  <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Other</td>
+                  {renderGenderEditableCells(otherGenderQuestion, otherGenderQuestionId, otherGenderLocal, otherGenderState)}
+                </tr>
+
+                <tr>
+                  <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Not reported</td>
+                  <td className="px-3 py-2 border-b border-gray-200">
+                    <div className="h-8 w-full flex items-center rounded border border-gray-200 bg-gray-50 px-2.5 text-xs font-medium text-gray-700">
+                      {nonReportedGenderQuestion
+                        ? formatReadOnlyValue(nonReportedGenderQuestion, nonReportedGenderLocal as LocalAnswer)
+                        : 'Question not configured'}
+                    </div>
+                  </td>
+                  <td className="px-3 py-2 border-b border-gray-200" />
+                </tr>
+
+                <tr>
+                  <td className="px-3 py-2 border-b border-gray-200 text-sm font-semibold text-gray-900">Total employees</td>
+                  <td className="px-3 py-2 border-b border-gray-200">
+                    <div className="h-8 w-full flex items-center rounded border border-gray-200 bg-gray-50 px-2.5 text-xs font-semibold text-gray-900">
+                      {b1TotalEmployeesQuestion
+                        ? formatReadOnlyValue(b1TotalEmployeesQuestion)
+                        : 'Question not configured'}
+                    </div>
+                  </td>
+                  <td className="px-3 py-2 border-b border-gray-200" />
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          {showGenderValidation ? (
+            <div className="px-1 pt-1 text-xs font-medium text-amber-700">
+              The gender breakdown cannot be higher than your total workforce.
+            </div>
+          ) : null}
+
+          <div className="px-1 pt-1 text-xs text-gray-500">
+            {nonReportedGenderHelperText}
+          </div>
+        </div>
+
+        <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
+          <div className="border-b border-gray-100 px-1 pb-2 text-base font-semibold text-gray-900">Workforce by country of employment</div>
+
+          <div className="px-1 flex items-start justify-between gap-4">
+            <p className="max-w-xl text-xs text-gray-500">
+              Allocate employees across the countries where they are employed. Use the same employee count basis as reported in Section B1.
+            </p>
+
+            <div
+              className="relative flex shrink-0 items-center gap-2"
+              data-question-options-root
+              onPointerDownCapture={(event) => {
+                const target = event.target as HTMLElement | null;
+                console.log('[B8 DEBUG] controls pointerdown capture', {
+                  targetTag: target?.tagName,
+                  targetClass: target?.className,
+                  countryTableCarrierQuestionId,
+                  effectiveCountryTableCarrierQuestionId,
+                  countryTableIsNa,
+                  countryTableIsSensitive,
+                  countryTableCarrierState,
+                  countryTableLocked,
+                  toggleDisabled: (countryTableIsSensitive || (effectiveCountryTableCarrierQuestionId ? savingById[effectiveCountryTableCarrierQuestionId] === true : false)),
+                  menuDisabled: (effectiveCountryTableCarrierQuestionId ? savingById[effectiveCountryTableCarrierQuestionId] === true : false),
+                });
+              }}
+            >
+              {showCountryTableSensitiveConfirm ? (
+                <div className="absolute right-0 top-9 z-30 w-[260px] rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
+                  <div className="text-xs text-gray-700">Marking this question as sensitive/confidential will remove 'Not applicable'. Continue?</div>
+                  <div className="mt-2 flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void (async () => {
+                          const resolvedQuestionId = effectiveCountryTableCarrierQuestionId || (await resolveB8CountryTableCarrierQuestionId());
+                          if (!resolvedQuestionId) return;
+                          await setB8CountryEmploymentTableState(resolvedQuestionId, false, true);
+                        })();
+                      }}
+                      className="rounded bg-gray-900 px-2 py-1 text-xs text-white hover:bg-gray-800"
+                    >
+                      Confirm
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!effectiveCountryTableCarrierQuestionId) return;
+                        setPendingSensitiveConfirmById((prev) => ({ ...prev, [effectiveCountryTableCarrierQuestionId]: false }));
+                      }}
+                      className="rounded border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              <label className={`inline-flex select-none items-center gap-2 whitespace-nowrap ${(countryTableIsSensitive || (effectiveCountryTableCarrierQuestionId ? savingById[effectiveCountryTableCarrierQuestionId] === true : false)) ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
+                  <span className={`text-xs font-normal text-gray-500 ${(countryTableIsSensitive || (effectiveCountryTableCarrierQuestionId ? savingById[effectiveCountryTableCarrierQuestionId] === true : false)) ? 'cursor-not-allowed' : 'cursor-pointer'}`}>Not applicable</span>
+                  <div className={`relative ${(countryTableIsSensitive || (effectiveCountryTableCarrierQuestionId ? savingById[effectiveCountryTableCarrierQuestionId] === true : false)) ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
+                    <input
+                      type="checkbox"
+                      checked={countryTableIsNa}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        void (async () => {
+                          const resolvedQuestionId = effectiveCountryTableCarrierQuestionId || (await resolveB8CountryTableCarrierQuestionId());
+                          console.log('[B8 DEBUG] N/A toggle onChange', {
+                            checked,
+                            countryTableCarrierQuestionId,
+                            effectiveCountryTableCarrierQuestionId,
+                            resolvedQuestionId,
+                            countryTableIsSensitive,
+                            countryTableCarrierState,
+                            countryTableLocked,
+                          });
+                          if (!resolvedQuestionId) {
+                            console.warn('[B8 DEBUG] N/A toggle ignored: missing countryTableCarrierQuestionId');
+                            return;
+                          }
+                          await setB8CountryEmploymentTableState(resolvedQuestionId, checked, false);
+                        })();
+                      }}
+                      disabled={countryTableIsSensitive || (effectiveCountryTableCarrierQuestionId ? savingById[effectiveCountryTableCarrierQuestionId] === true : false)}
+                      className="peer sr-only"
+                    />
+                    <div className="h-4 w-8 rounded-full bg-gray-300 transition-colors peer-checked:bg-blue-600 peer-disabled:opacity-50" />
+                    <div className="absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white shadow transition-transform peer-checked:translate-x-4 peer-disabled:opacity-50" />
+                  </div>
+                </label>
+
+              <div className="relative shrink-0" data-question-options-root>
+                <button
+                  type="button"
+                  disabled={effectiveCountryTableCarrierQuestionId ? savingById[effectiveCountryTableCarrierQuestionId] === true : false}
+                  onClick={() => {
+                    void (async () => {
+                      const resolvedQuestionId = effectiveCountryTableCarrierQuestionId || (await resolveB8CountryTableCarrierQuestionId());
+                      console.log('[B8 DEBUG] options menu button click', {
+                        countryTableCarrierQuestionId,
+                        effectiveCountryTableCarrierQuestionId,
+                        resolvedQuestionId,
+                        isOpen: countryTableOptionsMenuOpen,
+                        menuDisabled: (effectiveCountryTableCarrierQuestionId ? savingById[effectiveCountryTableCarrierQuestionId] === true : false),
+                      });
+                      if (!resolvedQuestionId) {
+                        console.warn('[B8 DEBUG] options menu ignored: missing countryTableCarrierQuestionId');
+                        return;
+                      }
+                      setOpenQuestionOptionsId((current) => {
+                        const nextOpen = current === resolvedQuestionId ? null : resolvedQuestionId;
+                        if (nextOpen !== resolvedQuestionId) {
+                          setPendingSensitiveConfirmById((prev) => ({ ...prev, [resolvedQuestionId]: false }));
+                        }
+                        return nextOpen;
+                      });
+                    })();
+                  }}
+                  className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700 disabled:opacity-50 disabled:hover:bg-white disabled:hover:text-gray-500"
+                  aria-label="Table options"
+                  title="Table options"
+                >
+                  <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
+                    <span className="h-1 w-1 rounded-full bg-current" />
+                    <span className="h-1 w-1 rounded-full bg-current" />
+                    <span className="h-1 w-1 rounded-full bg-current" />
+                  </span>
+                </button>
+
+                {countryTableOptionsMenuOpen && !showCountryTableSensitiveConfirm ? (
+                  <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void (async () => {
+                          const resolvedQuestionId = effectiveCountryTableCarrierQuestionId || (await resolveB8CountryTableCarrierQuestionId());
+                          console.log('[B8 DEBUG] options menu action click', {
+                            countryTableCarrierQuestionId,
+                            effectiveCountryTableCarrierQuestionId,
+                            resolvedQuestionId,
+                            countryTableIsSensitive,
+                            countryTableIsNa,
+                          });
+                          if (!resolvedQuestionId) {
+                            console.warn('[B8 DEBUG] options action ignored: missing countryTableCarrierQuestionId');
+                            return;
+                          }
+                          if (!countryTableIsSensitive && countryTableIsNa) {
+                            setPendingSensitiveConfirmById((prev) => ({ ...prev, [resolvedQuestionId]: true }));
+                            return;
+                          }
+                          if (countryTableIsSensitive) {
+                            await setB8CountryEmploymentTableState(resolvedQuestionId, false, false);
+                            return;
+                          }
+                          await setB8CountryEmploymentTableState(resolvedQuestionId, false, true);
+                        })();
+                      }}
+                      className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
+                    >
+                      {countryTableIsSensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          </div>
+
+          {b8CountryLoading ? (
+            <div className="px-1 py-2 text-xs text-gray-500">Loading country allocation...</div>
+          ) : countryTableCarrierState === 'omitted' ? (
+            <div className="px-1 py-2">
+              <div className="h-8 flex items-center rounded border border-amber-200 bg-amber-50 px-2.5 text-xs font-medium text-amber-700">
+                {countryTableOmittedDisplayText}
+              </div>
+            </div>
+          ) : countryTableCarrierState === 'na' ? (
+            <div className="px-1 py-2">
+              <div className="h-8 flex items-center rounded border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700">
+                {countryTableNaDisplayText}
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="overflow-x-auto">
+                <table className="w-full table-fixed border-separate border-spacing-0 text-left text-xs text-gray-900">
+                  <colgroup>
+                    <col className="w-[46%]" />
+                    <col className="w-[34%]" />
+                    <col className="w-[20%]" />
+                  </colgroup>
+                  <thead>
+                    <tr>
+                      <th className="px-3 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Country</th>
+                      <th className="px-3 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Number of employees</th>
+                      <th className="px-3 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200" aria-hidden="true" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {b8CountryRows.map((row) => {
+                      const rowErrorKey = `b8country:${row.id}`;
+                      const usedCountriesInOtherRows = new Set(
+                        b8CountryRows
+                          .filter((candidate) => candidate.id !== row.id)
+                          .map((candidate) => String(candidate.countryCode ?? '').trim().toUpperCase())
+                          .filter(Boolean),
+                      );
+                      const availableCountries = b8CountryOptions.filter((option) => (
+                        option.code === row.countryCode || !usedCountriesInOtherRows.has(option.code)
+                      ));
+                      const isOpen = b8OpenCountryRowId === row.id;
+                      const hasTypedSinceOpen = b8TypedCountryRowId === row.id;
+
+                      return (
+                        <tr key={row.id}>
+                          <td className="relative px-3 py-2 border-b border-gray-200 align-top">
+                            <div className="space-y-1">
+                              {(() => {
+                                const query = String(b8CountryInputByRowId[row.id] ?? '').trim().toLowerCase();
+                                const filtered = !hasTypedSinceOpen
+                                  ? availableCountries
+                                  : availableCountries.filter((option) => option.searchText.includes(query));
+                                const dropdownId = `b8-country-dropdown-${row.id}`;
+
+                                return (
+                                  <>
+                                    <input
+                                      id={`b8-country-input-${row.id}`}
+                                      type="text"
+                                      ref={(el) => {
+                                        b8CountryInputRefs.current[row.id] = el;
+                                      }}
+                                      value={b8CountryInputByRowId[row.id] ?? ''}
+                                      onChange={(e) => {
+                                        const next = e.target.value;
+                                        setB8CountryInputByRowId((prev) => ({ ...prev, [row.id]: next }));
+                                        setB8TypedCountryRowId(row.id);
+                                        setB8OpenCountryRowId(row.id);
+                                      }}
+                                      onFocus={(e) => {
+                                        setB8TypedCountryRowId(null);
+                                        setB8OpenCountryRowId(row.id);
+                                        e.currentTarget.select();
+                                      }}
+                                      onBlur={(e) => {
+                                        const typedValue = String(e.target.value ?? '').trim();
+                                        const resolvedCode = resolveB8CountryInputToCode(e.target.value);
+
+                                        if (typedValue && !resolvedCode) {
+                                          setErrorById((prev) => ({
+                                            ...prev,
+                                            [rowErrorKey]: 'Select a country from the list (name or code).',
+                                          }));
+                                          const currentLabel = row.countryCode ? `${getB8CountryLabel(row.countryCode)} (${row.countryCode})` : '';
+                                          setB8CountryInputByRowId((prev) => ({ ...prev, [row.id]: currentLabel }));
+                                          setB8TypedCountryRowId((cur) => (cur === row.id ? null : cur));
+                                          window.setTimeout(() => {
+                                            setB8OpenCountryRowId((cur) => (cur === row.id ? null : cur));
+                                          }, 80);
+                                          return;
+                                        }
+
+                                        if (resolvedCode && usedCountriesInOtherRows.has(resolvedCode)) {
+                                          setErrorById((prev) => ({ ...prev, [rowErrorKey]: 'This country is already added.' }));
+                                          const currentLabel = row.countryCode ? `${getB8CountryLabel(row.countryCode)} (${row.countryCode})` : '';
+                                          setB8CountryInputByRowId((prev) => ({ ...prev, [row.id]: currentLabel }));
+                                          setB8TypedCountryRowId((cur) => (cur === row.id ? null : cur));
+                                          window.setTimeout(() => {
+                                            setB8OpenCountryRowId((cur) => (cur === row.id ? null : cur));
+                                          }, 80);
+                                          return;
+                                        }
+
+                                        const updatedRow: B8CountryRow = { ...row, countryCode: resolvedCode };
+                                        setB8CountryRows((prev) => prev.map((candidate) => (
+                                          candidate.id === row.id ? updatedRow : candidate
+                                        )));
+                                        setB8CountryInputByRowId((prev) => ({
+                                          ...prev,
+                                          [row.id]: resolvedCode ? `${getB8CountryLabel(resolvedCode)} (${resolvedCode})` : '',
+                                        }));
+                                        setB8TypedCountryRowId((cur) => (cur === row.id ? null : cur));
+                                        window.setTimeout(() => {
+                                          setB8OpenCountryRowId((cur) => (cur === row.id ? null : cur));
+                                        }, 80);
+                                        void persistB8CountryRow(updatedRow);
+                                      }}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Escape') {
+                                          setB8TypedCountryRowId((cur) => (cur === row.id ? null : cur));
+                                          setB8OpenCountryRowId((cur) => (cur === row.id ? null : cur));
+                                        }
+                                      }}
+                                      aria-expanded={isOpen}
+                                      aria-controls={dropdownId}
+                                      autoComplete="off"
+                                      className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 pr-7 py-1 text-xs text-gray-900"
+                                      placeholder="Search country name or code"
+                                      disabled={countryTableLocked}
+                                    />
+                                    {availableCountries.length > 0 ? (
+                                      <button
+                                        type="button"
+                                        aria-label="Open country options"
+                                        onMouseDown={(e) => {
+                                          e.preventDefault();
+                                          setB8TypedCountryRowId(null);
+                                          setB8OpenCountryRowId(row.id);
+                                          const el = document.getElementById(`b8-country-input-${row.id}`) as HTMLInputElement | null;
+                                          el?.focus();
+                                          el?.select();
+                                        }}
+                                        className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-500"
+                                        disabled={countryTableLocked}
+                                      >
+                                        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                                          <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                                        </svg>
+                                      </button>
+                                    ) : null}
+                                    {isOpen && !countryTableLocked && availableCountries.length > 0 ? (
+                                      b8CountryDropdownPos
+                                        ? createPortal(
+                                            <div
+                                              id={dropdownId}
+                                              role="listbox"
+                                              className="absolute z-40 overflow-y-auto rounded border border-gray-200 bg-white shadow-lg"
+                                              style={{
+                                                top: `${b8CountryDropdownPos.top}px`,
+                                                left: `${b8CountryDropdownPos.left}px`,
+                                                width: `${b8CountryDropdownPos.width}px`,
+                                                maxHeight: `${b8CountryDropdownPos.maxHeight}px`,
+                                              }}
+                                            >
+                                              {!hasTypedSinceOpen ? (
+                                                <div className="border-b border-gray-100 px-2.5 py-1 text-[11px] text-gray-500">
+                                                  Start typing to search by country name or country code.
+                                                </div>
+                                              ) : null}
+                                              {filtered.length > 0 ? filtered.map((option) => (
+                                                <button
+                                                  key={`${row.id}-${option.code}`}
+                                                  type="button"
+                                                  role="option"
+                                                  onMouseDown={(e) => {
+                                                    e.preventDefault();
+                                                    setErrorById((prev) => ({ ...prev, [rowErrorKey]: null }));
+                                                    setB8CountryInputByRowId((prev) => ({
+                                                      ...prev,
+                                                      [row.id]: `${option.label} (${option.code})`,
+                                                    }));
+                                                    const updatedRow: B8CountryRow = { ...row, countryCode: option.code };
+                                                    setB8CountryRows((prev) => prev.map((candidate) => (
+                                                      candidate.id === row.id ? updatedRow : candidate
+                                                    )));
+                                                    setB8TypedCountryRowId(null);
+                                                    void persistB8CountryRow(updatedRow);
+                                                    setB8OpenCountryRowId(null);
+                                                  }}
+                                                  className="block w-full px-2.5 py-1.5 text-left text-xs text-gray-900 hover:bg-blue-50"
+                                                >
+                                                  {option.displayValue}
+                                                </button>
+                                              )) : (
+                                                <div className="px-2.5 py-1.5 text-xs text-gray-500">No matching countries</div>
+                                              )}
+                                            </div>,
+                                            document.body,
+                                          )
+                                        : null
+                                    ) : null}
+                                  </>
+                                );
+                              })()}
+                            </div>
+                          </td>
+
+                          <td className="px-3 py-2 border-b border-gray-200 align-top">
+                            <input
+                              type="number"
+                              min={0}
+                              step="1"
+                              value={row.employees}
+                              onChange={(e) => {
+                                const next = e.target.value;
+                                setB8CountryRows((prev) => prev.map((candidate) => (
+                                  candidate.id === row.id ? { ...candidate, employees: next } : candidate
+                                )));
+                              }}
+                              onBlur={(e) => {
+                                const updatedRow: B8CountryRow = { ...row, employees: e.target.value };
+                                setB8CountryRows((prev) => prev.map((candidate) => (
+                                  candidate.id === row.id ? updatedRow : candidate
+                                )));
+                                void persistB8CountryRow(updatedRow);
+                              }}
+                              className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                              placeholder="0"
+                              disabled={countryTableLocked}
+                            />
+                            {errorById[rowErrorKey] ? (
+                              <div className="mt-1 text-[11px] text-red-600">{errorById[rowErrorKey]}</div>
+                            ) : null}
+                          </td>
+
+                          <td className="px-3 py-2 border-b border-gray-200 align-top">
+                            <div className="flex h-8 items-center justify-end gap-1">
+                              {b8CountryRows.length > 1 ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void deleteB8CountryRow(row.id);
+                                  }}
+                                  className="cursor-pointer whitespace-nowrap rounded border border-red-200 px-1.5 py-1 text-xs font-medium leading-none text-red-600 transition-colors duration-150 hover:bg-red-50"
+                                  disabled={countryTableLocked}
+                                >
+                                  Delete row
+                                </button>
+                              ) : null}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="px-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    addB8CountryRow();
+                  }}
+                  className="rounded border border-gray-300 px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                  disabled={countryTableLocked}
+                >
+                  + Add country
+                </button>
+              </div>
+
+              <div className="px-3 pt-1 text-xs text-gray-600">
+                Allocated employees: {allocatedEmployees.toLocaleString()}
+              </div>
+              <div className="px-3 text-xs text-gray-600">
+                Total employees reported in B1: {totalEmployeesNumeric === null ? '—' : totalEmployeesNumeric.toLocaleString()}
+              </div>
+
+              {allocationState === 'match' ? (
+                <div className="px-3 pt-1 text-xs font-medium text-emerald-700">
+                  Country allocation matches the total number of employees reported in Section B1.
+                </div>
+              ) : allocationState === 'under' ? (
+                <div className="px-3 pt-1 text-xs font-medium text-amber-700">
+                  {allocationDelta?.toLocaleString()} employees still need to be allocated.
+                </div>
+              ) : allocationState === 'over' ? (
+                <div className="px-3 pt-1 text-xs font-medium text-amber-700">
+                  Country allocation exceeds the total number of employees in Section B1 by {Math.abs(allocationDelta ?? 0).toLocaleString()} employees.
+                </div>
+              ) : (
+                <div className="px-3 pt-1 text-xs font-medium text-gray-600">
+                  Enter total employees in Section B1 to evaluate allocation status.
+                </div>
+              )}
+
+              {totalState === 'na' ? (
+                <div className="px-3 pt-1 text-xs font-medium text-amber-700">
+                  Section B1 total employees is marked as Not applicable. Consider marking this country allocation as Not applicable as well, or update Section B1.
+                </div>
+              ) : totalState === 'omitted' ? (
+                <div className="px-3 pt-1 text-xs font-medium text-amber-700">
+                  Section B1 total employees is omitted as sensitive/confidential information. Consider marking this country allocation as Omitted as well, or update Section B1.
+                </div>
+              ) : null}
+
+              {errorById.b8country_table ? (
+                <div className="px-3 pt-1 text-xs text-red-600">{errorById.b8country_table}</div>
+              ) : null}
+            </>
+          )}
+        </div>
+
+        {remainingB8Questions.length > 0 ? (
+          <ul className="space-y-2">
+            {remainingB8Questions.map((q: any, idx: number) => renderQuestionCard(
+              q,
+              idx,
+              Math.max(sectionCompleteness.total, remainingB8Questions.length),
+              'full',
+              { noLeftAccent: true, hideProgressCounter: true, showProgressPlaceholder: true },
+            ))}
+          </ul>
+        ) : null}
+      </div>
+    );
+  };
 
   const renderB7CustomBlock = (allB7QuestionsInput: any[], allSectionQuestionsInput?: any[]) => {
     const seenB7QuestionIds = new Set<string>();
@@ -8166,7 +10429,16 @@ export default function VsmeSectionClient() {
           </div>
         ) : (
           <>
-            {normalizedSectionCode.startsWith('B7') ? (
+            {normalizedSectionCode === 'B8' ? (
+              renderB8CustomBlock(
+                sectionRenderModel
+                  ? [
+                    ...(sectionRenderModel.fullQuestions ?? []),
+                    ...sectionRenderModel.groups.flatMap((group: any) => group.questions),
+                  ]
+                  : orderedQuestions,
+              )
+            ) : normalizedSectionCode.startsWith('B7') ? (
               renderB7CustomBlock(
                 sectionRenderModel
                   ? [
@@ -10760,6 +13032,13 @@ export default function VsmeSectionClient() {
                         ) : null}
                       </div>
                     );
+                  }
+
+                  if (normalizedSectionCode === 'B8') {
+                    return renderB8CustomBlock([
+                      ...visibleGroups.flatMap((g) => g.visibleQuestions as any[]),
+                      ...(standaloneQuestions as any[]),
+                    ]);
                   }
 
                   if (normalizedSectionCode.startsWith('B7')) {
