@@ -210,6 +210,9 @@ const B7_TOTAL_HAZARDOUS_VOLUME_DATAPOINT_ID = 'TOTALHAZARDOUSWASTEGENERATEDVOLU
 const B7_TOTAL_NONHAZARDOUS_VOLUME_DATAPOINT_ID = 'TOTALNONHAZARDOUSWASTEGENERATEDVOLUME';
 const B7_TOTAL_VOLUME_DATAPOINT_ID = 'TOTALWASTEGENERATEDVOLUME';
 const B1_TOTAL_EMPLOYEES_DATAPOINT_ID = 'NUMBEROFEMPLOYEES';
+const B1_EMPLOYEE_BASIS_METRIC_DATAPOINT_ID = 'TYPEOFNUMBEROFEMPLOYEES';
+const B1_EMPLOYEE_BASIS_METHOD_DATAPOINT_ID = 'EMPLOYEECOUNTINGMETHODOLOGY';
+const B8_EMPLOYEE_TURNOVER_RATE_DATAPOINT_ID = 'EMPLOYEETURNOVERRATE';
 const B8_PERMANENT_CONTRACT_EMPLOYEES_DATAPOINT_ID = 'NUMBEROFPERMANENTCONTRACTEMPLOYEES';
 const B8_TEMPORARY_CONTRACT_EMPLOYEES_DATAPOINT_ID = 'NUMBEROFTEMPORARYCONTRACTEMPLOYEES';
 const B8_MALE_EMPLOYEES_DATAPOINT_ID = 'NUMBEROFMALEEMPLOYEES';
@@ -327,6 +330,12 @@ type B8CountryOption = {
   label: string;
   displayValue: string;
   searchText: string;
+};
+
+type B8TurnoverDraft = {
+  left: string;
+  beginning: string;
+  end: string;
 };
 
 type B7WasteDraftRow = {
@@ -924,6 +933,7 @@ export default function VsmeSectionClient() {
   const [b8OpenCountryRowId, setB8OpenCountryRowId] = useState<string | null>(null);
   const [b8TypedCountryRowId, setB8TypedCountryRowId] = useState<string | null>(null);
   const [b8CountryCarrierResolvedQuestionId, setB8CountryCarrierResolvedQuestionId] = useState<string>('');
+  const [b8TurnoverDraftByQuestionId, setB8TurnoverDraftByQuestionId] = useState<Record<string, B8TurnoverDraft>>({});
   const b8CountryInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const [b8CountryDropdownPos, setB8CountryDropdownPos] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
   const [openSiteFieldOptionsKey, setOpenSiteFieldOptionsKey] = useState<string | null>(null);
@@ -1018,7 +1028,47 @@ export default function VsmeSectionClient() {
     setB8OpenCountryRowId(null);
     setB8TypedCountryRowId(null);
     setB8CountryDropdownPos(null);
+    setB8TurnoverDraftByQuestionId({});
   }, [normalizedSectionCode, reportId]);
+
+  useEffect(() => {
+    if (normalizedSectionCode !== 'B8') return;
+
+    const turnoverQuestion = (allQuestions as any[]).find((q: any) => (
+      (
+        normalizeDatapointId((q as any)?.vsme_datapoint_id) === B8_EMPLOYEE_TURNOVER_RATE_DATAPOINT_ID
+        || normalizeDatapointId((q as any)?.code) === B8_EMPLOYEE_TURNOVER_RATE_DATAPOINT_ID
+      )
+      && String((q as any)?.section_code ?? '').toUpperCase() === 'B8'
+    )) ?? (allQuestions as any[]).find((q: any) => (
+      normalizeDatapointId((q as any)?.vsme_datapoint_id) === B8_EMPLOYEE_TURNOVER_RATE_DATAPOINT_ID
+      || normalizeDatapointId((q as any)?.code) === B8_EMPLOYEE_TURNOVER_RATE_DATAPOINT_ID
+    ));
+
+    const questionId = String((turnoverQuestion as any)?.question_id ?? '').trim();
+    if (!questionId) return;
+
+    const inputs = (turnoverQuestion as any)?.value_jsonb?.inputs as Record<string, unknown> | undefined;
+    if (!inputs || typeof inputs !== 'object') return;
+
+    const toDraft = (value: unknown) => {
+      if (value === null || value === undefined || value === '') return '';
+      const parsed = Number(value);
+      return Number.isFinite(parsed) ? String(parsed) : '';
+    };
+
+    setB8TurnoverDraftByQuestionId((prev) => {
+      if (prev[questionId]) return prev;
+      return {
+        ...prev,
+        [questionId]: {
+          left: toDraft((inputs as any)?.left),
+          beginning: toDraft((inputs as any)?.beginning),
+          end: toDraft((inputs as any)?.end),
+        },
+      };
+    });
+  }, [allQuestions, normalizedSectionCode]);
 
   const b8CountryOptions = useMemo<B8CountryOption[]>(() => {
     const formatter = typeof Intl !== 'undefined' && (Intl as any).DisplayNames
@@ -6565,6 +6615,17 @@ export default function VsmeSectionClient() {
       (q: any) => matchesB8Datapoint(q, B8_COUNTRY_TABLE_CARRIER_DATAPOINT_ID),
     ) ?? null;
 
+    const turnoverQuestion = allB8Questions.find(
+      (q: any) => matchesB8Datapoint(q, B8_EMPLOYEE_TURNOVER_RATE_DATAPOINT_ID),
+    ) ?? (allQuestions as any[]).find(
+      (q: any) => (
+        matchesB8Datapoint(q, B8_EMPLOYEE_TURNOVER_RATE_DATAPOINT_ID)
+        && String((q as any)?.section_code ?? '').toUpperCase() === 'B8'
+      ),
+    ) ?? (allQuestions as any[]).find(
+      (q: any) => matchesB8Datapoint(q, B8_EMPLOYEE_TURNOVER_RATE_DATAPOINT_ID),
+    ) ?? null;
+
     const b1TotalEmployeesQuestion = (allQuestions as any[]).find(
       (q: any) => (
         matchesB8Datapoint(q, B1_TOTAL_EMPLOYEES_DATAPOINT_ID)
@@ -6572,6 +6633,24 @@ export default function VsmeSectionClient() {
       ),
     ) ?? (allQuestions as any[]).find(
       (q: any) => matchesB8Datapoint(q, B1_TOTAL_EMPLOYEES_DATAPOINT_ID),
+    ) ?? null;
+
+    const b1EmployeeBasisMetricQuestion = (allQuestions as any[]).find(
+      (q: any) => (
+        matchesB8Datapoint(q, B1_EMPLOYEE_BASIS_METRIC_DATAPOINT_ID)
+        && String((q as any)?.section_code ?? '').toUpperCase() === 'B1'
+      ),
+    ) ?? (allQuestions as any[]).find(
+      (q: any) => matchesB8Datapoint(q, B1_EMPLOYEE_BASIS_METRIC_DATAPOINT_ID),
+    ) ?? null;
+
+    const b1EmployeeBasisMethodQuestion = (allQuestions as any[]).find(
+      (q: any) => (
+        matchesB8Datapoint(q, B1_EMPLOYEE_BASIS_METHOD_DATAPOINT_ID)
+        && String((q as any)?.section_code ?? '').toUpperCase() === 'B1'
+      ),
+    ) ?? (allQuestions as any[]).find(
+      (q: any) => matchesB8Datapoint(q, B1_EMPLOYEE_BASIS_METHOD_DATAPOINT_ID),
     ) ?? null;
 
     const b8CandidateQuestionsForDebug = (allQuestions as any[]).filter(
@@ -6594,6 +6673,9 @@ export default function VsmeSectionClient() {
     const otherGenderQuestionId = resolveB8QuestionId(otherGenderQuestion);
     const nonReportedGenderQuestionId = resolveB8QuestionId(nonReportedGenderQuestion);
     const countryTableCarrierQuestionId = resolveB8QuestionId(countryTableCarrierQuestion);
+    const turnoverQuestionId = resolveB8QuestionId(turnoverQuestion);
+    const b1EmployeeBasisMetricQuestionId = resolveB8QuestionId(b1EmployeeBasisMetricQuestion);
+    const b1EmployeeBasisMethodQuestionId = resolveB8QuestionId(b1EmployeeBasisMethodQuestion);
 
     console.log('[B8 DEBUG] carrier resolution snapshot', {
       targetDatapoint: B8_COUNTRY_TABLE_CARRIER_DATAPOINT_ID,
@@ -6651,6 +6733,9 @@ export default function VsmeSectionClient() {
     const otherGenderLocal = otherGenderQuestionId ? (answersById[otherGenderQuestionId] ?? {}) : {};
     const nonReportedGenderLocal = nonReportedGenderQuestionId ? (answersById[nonReportedGenderQuestionId] ?? {}) : {};
     const countryTableCarrierLocal = effectiveCountryTableCarrierQuestionId ? (answersById[effectiveCountryTableCarrierQuestionId] ?? {}) : {};
+    const turnoverLocal = turnoverQuestionId ? (answersById[turnoverQuestionId] ?? {}) : {};
+    const b1EmployeeBasisMetricLocal = b1EmployeeBasisMetricQuestionId ? (answersById[b1EmployeeBasisMetricQuestionId] ?? {}) : {};
+    const b1EmployeeBasisMethodLocal = b1EmployeeBasisMethodQuestionId ? (answersById[b1EmployeeBasisMethodQuestionId] ?? {}) : {};
 
     const parseLocalNumeric = (rawValue: unknown): number | null => {
       const raw = String(rawValue ?? '').trim();
@@ -6669,12 +6754,11 @@ export default function VsmeSectionClient() {
     };
 
     const permanentState = resolveAnswerState(permanentQuestion, permanentLocal);
-    const temporaryState = resolveAnswerState(temporaryQuestion, temporaryLocal);
     const maleState = resolveAnswerState(maleQuestion, maleLocal);
     const femaleState = resolveAnswerState(femaleQuestion, femaleLocal);
     const otherGenderState = resolveAnswerState(otherGenderQuestion, otherGenderLocal);
-    const nonReportedGenderState = resolveAnswerState(nonReportedGenderQuestion, nonReportedGenderLocal);
     const countryTableCarrierState = resolveAnswerState(countryTableCarrierQuestion, countryTableCarrierLocal);
+    const turnoverState = resolveAnswerState(turnoverQuestion, turnoverLocal);
     const totalState = resolveAnswerState(b1TotalEmployeesQuestion);
     const countryTableNaDisplayText = 'Marked as Not applicable (answer preserved).';
     const countryTableOmittedDisplayText = 'Omitted due to sensitive/confidential information.';
@@ -6718,17 +6802,86 @@ export default function VsmeSectionClient() {
     const showCountryTableSensitiveConfirm = effectiveCountryTableCarrierQuestionId
       ? pendingSensitiveConfirmById[effectiveCountryTableCarrierQuestionId] === true
       : false;
+    const turnoverIsNa = turnoverLocal?.na === true;
+    const turnoverIsSensitive = turnoverLocal?.omitted_sensitive === true;
+    const turnoverOptionsMenuOpen = turnoverQuestionId ? (openQuestionOptionsId === turnoverQuestionId) : false;
+    const showTurnoverSensitiveConfirm = turnoverQuestionId ? (pendingSensitiveConfirmById[turnoverQuestionId] === true) : false;
     const countryTableLocked = false;
-    const temporaryHelperText = temporaryState === 'na'
-      ? 'Temporary employees are marked as Not applicable because one of the required inputs is marked as Not applicable, including Section B1 total employees.'
-      : temporaryState === 'omitted'
-        ? 'Temporary employees are omitted because one of the required inputs is omitted as sensitive/confidential information, including Section B1 total employees.'
-        : 'The total number of employees is taken from Section B1. Temporary employees are calculated automatically.';
-    const nonReportedGenderHelperText = nonReportedGenderState === 'na'
-      ? 'Employees not reported by gender are marked as Not applicable because one of the required inputs is marked as Not applicable, including Section B1 total employees.'
-      : nonReportedGenderState === 'omitted'
-        ? 'Employees not reported by gender are omitted because one of the required inputs is omitted as sensitive/confidential information, including Section B1 total employees.'
-        : 'The total number of employees is taken from Section B1. Employees not reported by gender are calculated automatically.';
+    const getEmployeeBasisMetricDisplay = () => {
+      const raw = String(getResolvedAnswerField(b1EmployeeBasisMetricQuestion, b1EmployeeBasisMetricLocal, 'value_text') ?? '').trim();
+      const normalized = normalizeDatapointId(raw);
+      if (normalized.includes('HEADCOUNT')) return 'Headcount';
+      if (normalized.includes('FTE') || normalized.includes('FULLTIMEEQUIVALENT')) return 'FTE';
+      return raw || '—';
+    };
+    const getEmployeeBasisMethodDisplay = () => {
+      const raw = String(getResolvedAnswerField(b1EmployeeBasisMethodQuestion, b1EmployeeBasisMethodLocal, 'value_text') ?? '').trim();
+      const normalized = normalizeDatapointId(raw);
+      if (normalized.includes('AVERAGE')) return 'Average during reporting period';
+      if (normalized.includes('ENDOFPERIOD') || normalized.includes('ATTHEENDOFTHEPERIOD') || normalized.includes('ATTHEENDOFREPORTINGPERIOD') || normalized.includes('ENDOFREPORTINGPERIOD')) {
+        return 'End of reporting period';
+      }
+      return raw || '—';
+    };
+    const getEmployeeBasisMethodType = (): 'average' | 'end' | null => {
+      const raw = String(getResolvedAnswerField(b1EmployeeBasisMethodQuestion, b1EmployeeBasisMethodLocal, 'value_text') ?? '').trim();
+      const normalized = normalizeDatapointId(raw);
+      if (normalized.includes('AVERAGE') || normalized.includes('AVG')) return 'average';
+      if (
+        normalized.includes('ENDOFPERIOD')
+        || normalized.includes('ATTHEENDOFTHEPERIOD')
+        || normalized.includes('ATTHEENDOFREPORTINGPERIOD')
+        || normalized.includes('ENDOFREPORTINGPERIOD')
+        || normalized.includes('EOP')
+        || normalized.includes('END')
+      ) {
+        return 'end';
+      }
+      return null;
+    };
+    const employeeBasisMetricDisplay = getEmployeeBasisMetricDisplay();
+    const employeeBasisMethodDisplay = getEmployeeBasisMethodDisplay();
+    const employeeBasisMethodType = getEmployeeBasisMethodType();
+    const contractTypeHelperText = 'Temporary contract employees are calculated automatically based on the employee count reported in Section B1.';
+    const contractTypeNaHelperText = 'If this value is shown as Not applicable, review the employee count in Section B1 and check whether it has been provided, or whether it is marked as Not applicable or Omitted.';
+    const genderHelperText = 'Employees with gender not reported are calculated automatically based on the employee count reported in Section B1.';
+    const genderNaHelperText = 'If this value is shown as Not applicable, review the employee count in Section B1 and check whether it has been provided, or whether it is marked as Not applicable or Omitted.';
+    const turnoverDraftFromPersisted = (() => {
+      const inputs = (turnoverQuestion as any)?.value_jsonb?.inputs as Record<string, unknown> | undefined;
+      const toDraftValue = (value: unknown) => {
+        if (value === null || value === undefined || value === '') return '';
+        const parsed = Number(value);
+        return Number.isFinite(parsed) ? String(parsed) : '';
+      };
+      return {
+        beginning: toDraftValue((inputs as any)?.beginning),
+        end: toDraftValue((inputs as any)?.end),
+        left: toDraftValue((inputs as any)?.left),
+      };
+    })();
+    const turnoverDraft = turnoverQuestionId
+      ? (b8TurnoverDraftByQuestionId[turnoverQuestionId] ?? turnoverDraftFromPersisted)
+      : { beginning: '', end: '', left: '' };
+    const turnoverBeginning = parseB8TurnoverDraftNumber(turnoverDraft.beginning);
+    const turnoverEnd = parseB8TurnoverDraftNumber(turnoverDraft.end);
+    const turnoverLeft = parseB8TurnoverDraftNumber(turnoverDraft.left);
+    const turnoverHasAllInputs = turnoverBeginning !== null && turnoverEnd !== null && turnoverLeft !== null;
+    const turnoverAverageEmployees = turnoverHasAllInputs ? ((turnoverBeginning + turnoverEnd) / 2) : null;
+    const turnoverRate = turnoverAverageEmployees !== null && turnoverAverageEmployees > 0
+      ? ((turnoverLeft as number) / turnoverAverageEmployees) * 100
+      : null;
+    const turnoverConsistencyComparableValue = employeeBasisMethodType === 'end'
+      ? turnoverEnd
+      : employeeBasisMethodType === 'average'
+        ? turnoverAverageEmployees
+        : null;
+    const showTurnoverConsistencyCheck = totalEmployeesNumeric !== null
+      && turnoverBeginning !== null
+      && turnoverEnd !== null;
+    const turnoverConsistencyMatches = showTurnoverConsistencyCheck
+      && turnoverConsistencyComparableValue !== null
+      ? Math.abs((totalEmployeesNumeric as number) - (turnoverConsistencyComparableValue as number)) < 1e-9
+      : null;
 
     const allocatedEmployees = b8CountryRows.reduce((sum, row) => {
       const parsed = Number(String(row.employees ?? '').trim());
@@ -6922,6 +7075,7 @@ export default function VsmeSectionClient() {
       const isCountryAxis = matchesB8Datapoint(q, B8_COUNTRY_AXIS_DATAPOINT_ID);
       const isCountryEmployees = matchesB8Datapoint(q, B8_COUNTRY_EMPLOYEES_DATAPOINT_ID);
       const isCountryTableCarrier = matchesB8Datapoint(q, B8_COUNTRY_TABLE_CARRIER_DATAPOINT_ID);
+      const isTurnover = matchesB8Datapoint(q, B8_EMPLOYEE_TURNOVER_RATE_DATAPOINT_ID);
       return (
         !isPermanent
         && !isTemporary
@@ -6932,11 +7086,25 @@ export default function VsmeSectionClient() {
         && !isCountryAxis
         && !isCountryEmployees
         && !isCountryTableCarrier
+        && !isTurnover
       );
     });
 
+    const b1SectionHref = `/${locale}/reports/${reportId}/sections/B1`;
+
     return (
       <div className="mx-auto max-w-[640px] space-y-4">
+        <div className="rounded border border-slate-200 bg-slate-50 px-3 py-2">
+          <div className="text-sm font-semibold text-slate-800">Employee basis used in this section</div>
+          <div className="mt-1 text-xs text-slate-600">Answers in Section B8 should use the same employee basis as selected in Section B1.</div>
+          <div className="mt-2 text-xs text-slate-700">
+            <span className="font-semibold">Selected basis in Section B1</span>{' '}
+            (<Link href={b1SectionHref} className="underline hover:text-slate-800">Change</Link>)
+          </div>
+          <div className="mt-1 text-xs text-slate-700"><span className="font-semibold">Metric:</span> {employeeBasisMetricDisplay}</div>
+          <div className="text-xs text-slate-700"><span className="font-semibold">Counting method:</span> {employeeBasisMethodDisplay}</div>
+        </div>
+
         <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
           <div className="border-b border-gray-100 px-1 pb-2 text-base font-semibold text-gray-900">Employment by contract type</div>
 
@@ -7131,7 +7299,8 @@ export default function VsmeSectionClient() {
           ) : null}
 
           <div className="px-1 pt-1 text-xs text-gray-500">
-            {temporaryHelperText}
+            <div>{contractTypeHelperText}</div>
+            <div className="mt-1">{contractTypeNaHelperText}</div>
           </div>
         </div>
 
@@ -7206,7 +7375,8 @@ export default function VsmeSectionClient() {
           ) : null}
 
           <div className="px-1 pt-1 text-xs text-gray-500">
-            {nonReportedGenderHelperText}
+            <div>{genderHelperText}</div>
+            <div className="mt-1">{genderNaHelperText}</div>
           </div>
         </div>
 
@@ -7215,7 +7385,7 @@ export default function VsmeSectionClient() {
 
           <div className="px-1 flex items-start justify-between gap-4">
             <p className="max-w-xl text-xs text-gray-500">
-              Allocate employees across the countries where they are employed. Use the same employee count basis as reported in Section B1.
+              Allocate employees across the countries where they are employed. Use the employee basis shown above.
             </p>
 
             <div
@@ -7693,6 +7863,264 @@ export default function VsmeSectionClient() {
             </>
           )}
         </div>
+
+        {turnoverQuestion && turnoverQuestionId ? (
+          <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
+            <div className="border-b border-gray-100 px-1 pb-2 flex items-center justify-between gap-4">
+              <div className="text-base font-semibold text-gray-900">Employee turnover rate</div>
+
+              <div className="relative flex shrink-0 items-center gap-2" data-question-options-root>
+                {showTurnoverSensitiveConfirm ? (
+                  <div className="absolute right-0 top-9 z-30 w-[260px] rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
+                    <div className="text-xs text-gray-700">Marking this question as sensitive/confidential will remove 'Not applicable'. Continue?</div>
+                    <div className="mt-2 flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void toggleSensitive(turnoverQuestionId, true, { clearNaOnMark: true });
+                        }}
+                        className="rounded bg-gray-900 px-2 py-1 text-xs text-white hover:bg-gray-800"
+                      >
+                        Confirm
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPendingSensitiveConfirmById((prev) => ({ ...prev, [turnoverQuestionId]: false }));
+                        }}
+                        className="rounded border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+
+                <label className={`inline-flex select-none items-center gap-2 whitespace-nowrap ${turnoverIsSensitive ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
+                  <span className={`text-xs font-normal text-gray-500 ${turnoverIsSensitive ? 'cursor-not-allowed' : 'cursor-pointer'}`}>Not applicable</span>
+                  <div className={`relative ${turnoverIsSensitive ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
+                    <input
+                      type="checkbox"
+                      checked={turnoverIsNa}
+                      onChange={(e) => {
+                        void toggleNA(turnoverQuestionId, e.target.checked);
+                      }}
+                      disabled={turnoverIsSensitive}
+                      className="peer sr-only"
+                    />
+                    <div className="h-4 w-8 rounded-full bg-gray-300 transition-colors peer-checked:bg-blue-600 peer-disabled:opacity-50" />
+                    <div className="absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white shadow transition-transform peer-checked:translate-x-4 peer-disabled:opacity-50" />
+                  </div>
+                </label>
+
+                <div className="relative shrink-0" data-question-options-root>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenQuestionOptionsId((current) => {
+                        const nextOpen = current === turnoverQuestionId ? null : turnoverQuestionId;
+                        if (nextOpen !== turnoverQuestionId) {
+                          setPendingSensitiveConfirmById((prev) => ({ ...prev, [turnoverQuestionId]: false }));
+                        }
+                        return nextOpen;
+                      });
+                    }}
+                    className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
+                    aria-label="Question options"
+                    title="Question options"
+                  >
+                    <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
+                      <span className="h-1 w-1 rounded-full bg-current" />
+                      <span className="h-1 w-1 rounded-full bg-current" />
+                      <span className="h-1 w-1 rounded-full bg-current" />
+                    </span>
+                  </button>
+
+                  {turnoverOptionsMenuOpen && !showTurnoverSensitiveConfirm ? (
+                    <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!turnoverIsSensitive && turnoverIsNa) {
+                            setPendingSensitiveConfirmById((prev) => ({ ...prev, [turnoverQuestionId]: true }));
+                            return;
+                          }
+                          void toggleSensitive(turnoverQuestionId, !turnoverIsSensitive);
+                        }}
+                        className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
+                      >
+                        {turnoverIsSensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+
+            <div className="px-1 text-xs text-gray-500">
+              Provide the inputs below to calculate the employee turnover rate automatically.
+            </div>
+
+            {turnoverState === 'omitted' ? (
+              <div className="px-1 py-2">
+                <div className="h-8 flex w-full items-center rounded border border-amber-200 bg-amber-50 px-2.5 text-xs font-medium text-amber-700">
+                  {legacyOmittedDisplayText}
+                </div>
+              </div>
+            ) : turnoverState === 'na' ? (
+              <div className="px-1 py-2">
+                <div className="h-8 flex w-full items-center rounded border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700">
+                  {legacyNaDisplayText}
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="overflow-x-auto">
+                  <table className="w-full table-fixed border-separate border-spacing-0 text-left text-xs text-gray-900">
+                    <colgroup>
+                      <col className="w-[68%]" />
+                      <col className="w-[32%]" />
+                    </colgroup>
+                    <tbody>
+                      <tr>
+                        <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Employees at the beginning of the reporting period</td>
+                        <td className="px-3 py-2 border-b border-gray-200">
+                          <input
+                            type="number"
+                            min={0}
+                            step="1"
+                            value={turnoverDraft.beginning}
+                            onChange={(e) => {
+                              const next = e.target.value;
+                              if (next.trim().startsWith('-')) return;
+                              setB8TurnoverDraftByQuestionId((prev) => ({
+                                ...prev,
+                                [turnoverQuestionId]: {
+                                  ...(prev[turnoverQuestionId] ?? turnoverDraftFromPersisted),
+                                  beginning: next,
+                                },
+                              }));
+                              setErrorById((prev) => ({ ...prev, [turnoverQuestionId]: null }));
+                            }}
+                            onBlur={() => {
+                              void persistB8TurnoverDerivedAnswer(turnoverQuestion, turnoverQuestionId);
+                            }}
+                            className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                            placeholder="0"
+                          />
+                        </td>
+                      </tr>
+
+                      <tr>
+                        <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Employees at the end of the reporting period</td>
+                        <td className="px-3 py-2 border-b border-gray-200">
+                          <input
+                            type="number"
+                            min={0}
+                            step="1"
+                            value={turnoverDraft.end}
+                            onChange={(e) => {
+                              const next = e.target.value;
+                              if (next.trim().startsWith('-')) return;
+                              setB8TurnoverDraftByQuestionId((prev) => ({
+                                ...prev,
+                                [turnoverQuestionId]: {
+                                  ...(prev[turnoverQuestionId] ?? turnoverDraftFromPersisted),
+                                  end: next,
+                                },
+                              }));
+                              setErrorById((prev) => ({ ...prev, [turnoverQuestionId]: null }));
+                            }}
+                            onBlur={() => {
+                              void persistB8TurnoverDerivedAnswer(turnoverQuestion, turnoverQuestionId);
+                            }}
+                            className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                            placeholder="0"
+                          />
+                        </td>
+                      </tr>
+
+                      <tr>
+                        <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Employees who left during the reporting period</td>
+                        <td className="px-3 py-2 border-b border-gray-200">
+                          <input
+                            type="number"
+                            min={0}
+                            step="1"
+                            value={turnoverDraft.left}
+                            onChange={(e) => {
+                              const next = e.target.value;
+                              if (next.trim().startsWith('-')) return;
+                              setB8TurnoverDraftByQuestionId((prev) => ({
+                                ...prev,
+                                [turnoverQuestionId]: {
+                                  ...(prev[turnoverQuestionId] ?? turnoverDraftFromPersisted),
+                                  left: next,
+                                },
+                              }));
+                              setErrorById((prev) => ({ ...prev, [turnoverQuestionId]: null }));
+                            }}
+                            onBlur={() => {
+                              void persistB8TurnoverDerivedAnswer(turnoverQuestion, turnoverQuestionId);
+                            }}
+                            className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                            placeholder="0"
+                          />
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="mx-1 rounded border border-gray-200 bg-gray-50/80 px-3 py-2">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-gray-600">Derived values</div>
+                  <div className="mt-1 grid grid-cols-[3fr_1fr] items-center gap-x-2 gap-y-1 text-xs text-gray-700">
+                    <div>Average employees</div>
+                    <div className="text-right tabular-nums">{turnoverAverageEmployees === null ? '—' : turnoverAverageEmployees.toLocaleString(undefined, { maximumFractionDigits: 2 })}</div>
+                    <div>Employee turnover rate (%)</div>
+                    <div className="text-right font-semibold text-gray-900 tabular-nums">{turnoverRate === null ? '—' : turnoverRate.toLocaleString(undefined, { maximumFractionDigits: 2 })}</div>
+                    {showTurnoverConsistencyCheck ? (
+                      <div className="col-span-2 mt-1 border-t border-gray-200 pt-1">
+                        {turnoverConsistencyComparableValue === null ? (
+                          <div className="text-xs font-medium text-gray-600">Consistency check: B1 counting method could not be determined.</div>
+                        ) : turnoverConsistencyMatches ? (
+                          <div className="text-xs text-emerald-700">
+                            <div className="font-medium">Consistency check</div>
+                            <div className="mt-0.5 font-medium">✓ Section B8 is consistent with Section B1.</div>
+                            <div className="mt-0.5">Section B1 employee count matches the employee count used in Section B8.</div>
+                          </div>
+                        ) : (
+                          <div className="text-xs text-amber-700">
+                            <div className="font-medium">Consistency check</div>
+                            <div className="mt-0.5 font-medium">⚠ Review: Section B8 is not consistent with Section B1.</div>
+                            <div className="mt-0.5 text-amber-700/90">
+                              <div>Section B1 employee count: {totalEmployeesNumeric === null ? '—' : totalEmployeesNumeric.toLocaleString(undefined, { maximumFractionDigits: 2 })}</div>
+                              <div>Section B8 employee count: {turnoverConsistencyComparableValue === null ? '—' : turnoverConsistencyComparableValue.toLocaleString(undefined, { maximumFractionDigits: 2 })}</div>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+
+                {!turnoverHasAllInputs ? (
+                  <div className="px-1 pt-1 text-xs font-medium text-gray-600">Enter all three helper inputs to calculate the turnover rate.</div>
+                ) : turnoverAverageEmployees !== null && turnoverAverageEmployees <= 0 ? (
+                  <div className="px-1 pt-1 text-xs font-medium text-amber-700">Turnover cannot be calculated when beginning and end employees sum to 0.</div>
+                ) : null}
+
+                <div className="px-1 pt-1 text-xs text-gray-500">
+                  Turnover is calculated from the average number of employees during the reporting period. Use the same employee metric selected in B1 where applicable.
+                </div>
+
+                {errorById[turnoverQuestionId] ? (
+                  <div className="px-1 pt-1 text-xs text-red-600">{errorById[turnoverQuestionId]}</div>
+                ) : null}
+              </>
+            )}
+          </div>
+        ) : null}
 
         {remainingB8Questions.length > 0 ? (
           <ul className="space-y-2">
@@ -9305,6 +9733,93 @@ export default function VsmeSectionClient() {
   };
   // ...existing code...
 
+  const parseB8TurnoverDraftNumber = useCallback((rawValue: unknown): number | null => {
+    const raw = String(rawValue ?? '').trim();
+    if (!raw) return null;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 0) return null;
+    return parsed;
+  }, []);
+
+  const persistB8TurnoverDerivedAnswer = useCallback(async (question: any, questionId: string) => {
+    if (!reportId || !questionId) return;
+
+    const draft = b8TurnoverDraftByQuestionId[questionId] ?? { left: '', beginning: '', end: '' };
+    const left = parseB8TurnoverDraftNumber(draft.left);
+    const beginning = parseB8TurnoverDraftNumber(draft.beginning);
+    const end = parseB8TurnoverDraftNumber(draft.end);
+
+    if (left === null || beginning === null || end === null) {
+      setErrorById((prev) => ({ ...prev, [questionId]: null }));
+      return;
+    }
+
+    const averageEmployees = (beginning + end) / 2;
+    const turnoverRate = averageEmployees > 0 ? ((left / averageEmployees) * 100) : null;
+
+    const existingJson = (((question as any)?.value_jsonb ?? {}) as Record<string, any>) || {};
+    const nextValueJsonb: Record<string, any> = {
+      ...existingJson,
+      source: 'system',
+      derived: true,
+      inputs: {
+        beginning,
+        end,
+        left,
+      },
+    };
+    delete nextValueJsonb.na;
+    delete nextValueJsonb.omitted_sensitive;
+
+    setSavingById((prev) => ({ ...prev, [questionId]: true }));
+    setErrorById((prev) => ({ ...prev, [questionId]: null }));
+
+    try {
+      await persistFlatDisclosureAnswer({
+        report_id: reportId,
+        question_id: questionId,
+        value_text: null,
+        value_date: null,
+        value_boolean: null,
+        value_numeric: turnoverRate,
+        value_jsonb: nextValueJsonb,
+      });
+
+      setAnswersById((prev) => ({
+        ...prev,
+        [questionId]: {
+          ...(prev[questionId] ?? {}),
+          value_numeric: turnoverRate === null ? '' : String(turnoverRate),
+          na: false,
+          omitted_sensitive: false,
+          source: 'system',
+        },
+      }));
+
+      setAllQuestions((prev) => prev.map((entry: any) => {
+        if (String(entry?.question_id ?? '') !== questionId) return entry;
+        return {
+          ...entry,
+          value_numeric: turnoverRate,
+          value_text: null,
+          value_date: null,
+          value_boolean: null,
+          value_jsonb: nextValueJsonb,
+        };
+      }));
+
+      await refreshCta();
+      setSavedAtById((prev) => ({ ...prev, [questionId]: Date.now() }));
+    } catch (persistError: any) {
+      setErrorById((prev) => ({
+        ...prev,
+        [questionId]: persistError?.message ?? 'Failed to save derived turnover rate.',
+      }));
+    } finally {
+      setSavingById((prev) => ({ ...prev, [questionId]: false }));
+    }
+  }, [b8TurnoverDraftByQuestionId, parseB8TurnoverDraftNumber, persistFlatDisclosureAnswer, refreshCta, reportId]);
+
   const renderQuestionCard = (
     q: any,
     idx: number,
@@ -9352,6 +9867,8 @@ export default function VsmeSectionClient() {
     const dateInputClass = 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded';
     const questionId = String(q.question_id ?? '');
     const questionCode = String(q.code ?? '').trim().toUpperCase();
+    const normalizedQuestionDatapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id);
+    const normalizedQuestionCode = normalizeDatapointId((q as any)?.code);
     const t = String(q.answer_type ?? '').toLowerCase();
     const inputVariant = String(q?.config_jsonb?.input_variant ?? '').trim().toLowerCase();
     const isTextarea = inputVariant === 'textarea';
@@ -9370,7 +9887,14 @@ export default function VsmeSectionClient() {
     const rawAllowed = (q.config_jsonb?.allowed_values ?? []) as string[];
     const isB7CircularParentQuestion = (
       normalizedSectionCode === 'B7'
-      && normalizeDatapointId(q?.vsme_datapoint_id) === 'UNDERTAKINGAPPLIESCIRCULARECONOMYPRINCIPLES'
+      && normalizedQuestionDatapointId === 'UNDERTAKINGAPPLIESCIRCULARECONOMYPRINCIPLES'
+    );
+    const isB8TurnoverQuestion = (
+      normalizedSectionCode === 'B8'
+      && (
+        normalizedQuestionDatapointId === B8_EMPLOYEE_TURNOVER_RATE_DATAPOINT_ID
+        || normalizedQuestionCode === B8_EMPLOYEE_TURNOVER_RATE_DATAPOINT_ID
+      )
     );
     const allowed = isB7CircularParentQuestion
       ? rawAllowed.filter((value) => {
@@ -9545,6 +10069,134 @@ export default function VsmeSectionClient() {
         ) : null}
       </div>
     ) : null;
+
+    const b8TurnoverDraftFromPersisted = (() => {
+      const inputs = (q as any)?.value_jsonb?.inputs as Record<string, unknown> | undefined;
+      const toDraftValue = (value: unknown) => {
+        if (value === null || value === undefined || value === '') return '';
+        const parsed = Number(value);
+        return Number.isFinite(parsed) ? String(parsed) : '';
+      };
+      return {
+        left: toDraftValue((inputs as any)?.left),
+        beginning: toDraftValue((inputs as any)?.beginning),
+        end: toDraftValue((inputs as any)?.end),
+      };
+    })();
+    const b8TurnoverDraft = isB8TurnoverQuestion
+      ? (b8TurnoverDraftByQuestionId[questionId] ?? b8TurnoverDraftFromPersisted)
+      : { left: '', beginning: '', end: '' };
+    const b8TurnoverLeft = parseB8TurnoverDraftNumber(b8TurnoverDraft.left);
+    const b8TurnoverBeginning = parseB8TurnoverDraftNumber(b8TurnoverDraft.beginning);
+    const b8TurnoverEnd = parseB8TurnoverDraftNumber(b8TurnoverDraft.end);
+    const b8TurnoverHasAllInputs = b8TurnoverLeft !== null && b8TurnoverBeginning !== null && b8TurnoverEnd !== null;
+    const b8TurnoverAverage = b8TurnoverHasAllInputs ? ((b8TurnoverBeginning + b8TurnoverEnd) / 2) : null;
+    const b8TurnoverRate = (b8TurnoverAverage !== null && b8TurnoverAverage > 0)
+      ? ((b8TurnoverLeft as number) / b8TurnoverAverage) * 100
+      : null;
+
+    const renderB8TurnoverDerivedInputs = () => (
+      <div className="space-y-2">
+        <div className="grid gap-2">
+          <label className="text-xs font-medium text-gray-700">Employees who left during the reporting period</label>
+          <input
+            type="number"
+            min={0}
+            step="1"
+            value={b8TurnoverDraft.left}
+            onChange={(e) => {
+              const next = e.target.value;
+              if (next.trim().startsWith('-')) return;
+              setB8TurnoverDraftByQuestionId((prev) => ({
+                ...prev,
+                [questionId]: {
+                  ...(prev[questionId] ?? b8TurnoverDraftFromPersisted),
+                  left: next,
+                },
+              }));
+              setErrorById((prev) => ({ ...prev, [questionId]: null }));
+            }}
+            onBlur={() => {
+              void persistB8TurnoverDerivedAnswer(q, questionId);
+            }}
+            className={numberInputClass}
+            placeholder="0"
+            disabled={isReadOnly}
+          />
+        </div>
+
+        <div className="grid gap-2">
+          <label className="text-xs font-medium text-gray-700">Employees at the beginning of the reporting period</label>
+          <input
+            type="number"
+            min={0}
+            step="1"
+            value={b8TurnoverDraft.beginning}
+            onChange={(e) => {
+              const next = e.target.value;
+              if (next.trim().startsWith('-')) return;
+              setB8TurnoverDraftByQuestionId((prev) => ({
+                ...prev,
+                [questionId]: {
+                  ...(prev[questionId] ?? b8TurnoverDraftFromPersisted),
+                  beginning: next,
+                },
+              }));
+              setErrorById((prev) => ({ ...prev, [questionId]: null }));
+            }}
+            onBlur={() => {
+              void persistB8TurnoverDerivedAnswer(q, questionId);
+            }}
+            className={numberInputClass}
+            placeholder="0"
+            disabled={isReadOnly}
+          />
+        </div>
+
+        <div className="grid gap-2">
+          <label className="text-xs font-medium text-gray-700">Employees at the end of the reporting period</label>
+          <input
+            type="number"
+            min={0}
+            step="1"
+            value={b8TurnoverDraft.end}
+            onChange={(e) => {
+              const next = e.target.value;
+              if (next.trim().startsWith('-')) return;
+              setB8TurnoverDraftByQuestionId((prev) => ({
+                ...prev,
+                [questionId]: {
+                  ...(prev[questionId] ?? b8TurnoverDraftFromPersisted),
+                  end: next,
+                },
+              }));
+              setErrorById((prev) => ({ ...prev, [questionId]: null }));
+            }}
+            onBlur={() => {
+              void persistB8TurnoverDerivedAnswer(q, questionId);
+            }}
+            className={numberInputClass}
+            placeholder="0"
+            disabled={isReadOnly}
+          />
+        </div>
+
+        <div className="rounded border border-gray-200 bg-gray-50 px-2.5 py-2 text-xs text-gray-700">
+          <div><span className="font-semibold">Average employees:</span> {b8TurnoverAverage === null ? '—' : b8TurnoverAverage.toLocaleString(undefined, { maximumFractionDigits: 2 })}</div>
+          <div className="mt-1"><span className="font-semibold">Employee turnover rate (%):</span> {b8TurnoverRate === null ? '—' : b8TurnoverRate.toLocaleString(undefined, { maximumFractionDigits: 2 })}</div>
+        </div>
+
+        {!b8TurnoverHasAllInputs ? (
+          <div className="text-xs font-medium text-gray-600">Enter all three helper inputs to calculate the turnover rate.</div>
+        ) : b8TurnoverAverage !== null && b8TurnoverAverage <= 0 ? (
+          <div className="text-xs font-medium text-amber-700">Turnover cannot be calculated when beginning and end employees sum to 0.</div>
+        ) : null}
+
+        <div className="text-xs text-gray-500">
+          Turnover is calculated using the average number of employees during the reporting period. Use the same employee metric selected in B1 where applicable.
+        </div>
+      </div>
+    );
 
     if (inlineRow) {
       const updateInlineAnswer = (patch: Partial<LocalAnswer>) => {
@@ -9898,33 +10550,39 @@ export default function VsmeSectionClient() {
             )}
 
             {(t === 'number' || t === 'integer' || t === 'numeric') && (
-              <div className={`${inputBlockSpacingClass} flex items-center gap-4 ${naInInputRow ? 'flex-wrap' : ''}`.trim()}>
-                <div className="min-w-0 flex flex-1 items-center gap-3">
-                  <input
-                    type="number"
-                    value={a.value_numeric ?? ''}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      if (
-                        normalizedSectionCode === 'B3' &&
-                        String(q?.code ?? '').trim().toUpperCase() === 'TOTALENERGYCONSUMPTION'
-                      ) {
-                        setB3TotalEnergyUserInteracted(true);
-                      }
-                      setAnswersById((prev) => ({
-                        ...prev,
-                        [questionId]: { ...(prev[questionId] ?? {}), value_numeric: v },
-                      }));
-                    }}
-                    onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
-                    className={[numberInputClass, autoGeneratedReadonlyFieldClass].join(' ').trim()}
-                    placeholder={getPlaceholder(q, a)}
-                    disabled={isReadOnly}
-                  />
-                  {displayUnit ? <span className={numericUnitClassName}>{displayUnit}</span> : null}
+              isB8TurnoverQuestion ? (
+                <div className={inputBlockSpacingClass}>
+                  {renderB8TurnoverDerivedInputs()}
                 </div>
-                {naInInputRow && !isSensitive ? <div className="shrink-0 flex items-center">{answerStateToggle}</div> : null}
-              </div>
+              ) : (
+                <div className={`${inputBlockSpacingClass} flex items-center gap-4 ${naInInputRow ? 'flex-wrap' : ''}`.trim()}>
+                  <div className="min-w-0 flex flex-1 items-center gap-3">
+                    <input
+                      type="number"
+                      value={a.value_numeric ?? ''}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        if (
+                          normalizedSectionCode === 'B3' &&
+                          String(q?.code ?? '').trim().toUpperCase() === 'TOTALENERGYCONSUMPTION'
+                        ) {
+                          setB3TotalEnergyUserInteracted(true);
+                        }
+                        setAnswersById((prev) => ({
+                          ...prev,
+                          [questionId]: { ...(prev[questionId] ?? {}), value_numeric: v },
+                        }));
+                      }}
+                      onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
+                      className={[numberInputClass, autoGeneratedReadonlyFieldClass].join(' ').trim()}
+                      placeholder={getPlaceholder(q, a)}
+                      disabled={isReadOnly}
+                    />
+                    {displayUnit ? <span className={numericUnitClassName}>{displayUnit}</span> : null}
+                  </div>
+                  {naInInputRow && !isSensitive ? <div className="shrink-0 flex items-center">{answerStateToggle}</div> : null}
+                </div>
+              )
             )}
 
             {t === 'date' && (
@@ -10110,30 +10768,36 @@ export default function VsmeSectionClient() {
             )}
 
             {(t === 'number' || t === 'integer' || t === 'numeric') && (
-              <div className={`${inputBlockSpacingClass} flex items-center gap-2`}>
-                <input
-                  type="number"
-                  value={a.value_numeric ?? ''}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    if (
-                      normalizedSectionCode === 'B3' &&
-                      String(q?.code ?? '').trim().toUpperCase() === 'TOTALENERGYCONSUMPTION'
-                    ) {
-                      setB3TotalEnergyUserInteracted(true);
-                    }
-                    setAnswersById((prev) => ({
-                      ...prev,
-                      [questionId]: { ...(prev[questionId] ?? {}), value_numeric: v },
-                    }));
-                  }}
-                  onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
-                  className={numberInputClass}
-                  placeholder={getPlaceholder(q, a)}
-                  disabled={isReadOnly}
-                />
-                {displayUnit ? <span className={isB1CompanySizeCard ? 'text-[10px] font-normal text-gray-400 shrink-0' : 'text-xs text-gray-500 shrink-0'}>{displayUnit}</span> : null}
-              </div>
+              isB8TurnoverQuestion ? (
+                <div className={inputBlockSpacingClass}>
+                  {renderB8TurnoverDerivedInputs()}
+                </div>
+              ) : (
+                <div className={`${inputBlockSpacingClass} flex items-center gap-2`}>
+                  <input
+                    type="number"
+                    value={a.value_numeric ?? ''}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      if (
+                        normalizedSectionCode === 'B3' &&
+                        String(q?.code ?? '').trim().toUpperCase() === 'TOTALENERGYCONSUMPTION'
+                      ) {
+                        setB3TotalEnergyUserInteracted(true);
+                      }
+                      setAnswersById((prev) => ({
+                        ...prev,
+                        [questionId]: { ...(prev[questionId] ?? {}), value_numeric: v },
+                      }));
+                    }}
+                    onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
+                    className={numberInputClass}
+                    placeholder={getPlaceholder(q, a)}
+                    disabled={isReadOnly}
+                  />
+                  {displayUnit ? <span className={isB1CompanySizeCard ? 'text-[10px] font-normal text-gray-400 shrink-0' : 'text-xs text-gray-500 shrink-0'}>{displayUnit}</span> : null}
+                </div>
+              )
             )}
 
             {t === 'date' && (
