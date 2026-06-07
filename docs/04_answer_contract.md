@@ -1958,6 +1958,219 @@ do not participate in completion independently.
 
 Completion authority remains the persisted EmployeeTurnoverRate disclosure answer.
 
+## B9 Accident Rate
+
+B9 Accident Rate uses a hybrid derived-datapoint pattern.
+
+Official datapoint:
+
+- RateOfRecordableWorkRelatedAccidentsInTheReportingPeriod
+
+The UI collects:
+
+- NumberOfRecordableWorkRelatedAccidents
+- Hours/FTE calculation parameter
+
+Hours/FTE is not a disclosure datapoint.
+
+It is:
+
+- a calculation parameter
+- persisted only as metadata
+- defaulted to 2000
+
+---
+
+### Persistence Contract
+
+The official accident rate is persisted in:
+
+value_numeric
+
+Example:
+
+value_numeric = 7.0175
+
+Calculation metadata is persisted in:
+
+value_jsonb
+
+Example:
+
+{
+  "source": "system",
+  "derived": true,
+  "hours_per_fte": 1900,
+  "b1_workforce_value": 120,
+  "total_hours_worked": 228000
+}
+
+---
+
+### Derived Formula
+
+Total hours worked:
+
+B1 workforce × Hours/FTE
+
+Accident rate:
+
+(Accidents / Total hours worked) × 200000
+
+The persisted disclosure value is the accident rate.
+
+Total hours worked is not a disclosure datapoint.
+
+---
+
+### N/A and Omitted
+
+Accident Rate follows normal derived datapoint semantics.
+
+When marked N/A:
+
+{
+  "na": true,
+  "source": "system",
+  "derived": true,
+  ...
+}
+
+When marked Omitted:
+
+{
+  "omitted_sensitive": true,
+  "source": "system",
+  "derived": true,
+  ...
+}
+
+Calculation metadata must be preserved when N/A or Omitted is applied.
+
+Removing N/A or Omitted must trigger recalculation.
+
+## B10 Pay Gap
+
+B10 Pay Gap uses a hybrid derived-datapoint pattern.
+
+Official datapoint:
+
+- PercentageGapInPayBetweenFemaleAndMaleEmployees
+
+The UI collects helper inputs:
+
+- male_hourly_pay
+- female_hourly_pay
+
+These values are calculation parameters only.
+
+---
+
+### Persistence Contract
+
+The official pay gap value is persisted in:
+
+value_numeric
+
+Example:
+
+value_numeric = -33.3333
+
+Calculation metadata is persisted in:
+
+value_jsonb
+
+Example:
+
+{
+  "source": "system",
+  "derived": true,
+  "male_hourly_pay": 15,
+  "female_hourly_pay": 20
+}
+
+---
+
+### Derived Formula
+
+Pay gap (%):
+
+((Male hourly pay − Female hourly pay) / Male hourly pay) × 100
+
+The persisted disclosure value is the pay gap percentage.
+
+The hourly pay inputs are not disclosure datapoints.
+
+---
+
+### N/A and Omitted
+
+Pay Gap follows normal derived datapoint semantics.
+
+Calculation metadata must be preserved when N/A or Omitted is applied.
+
+Removing N/A or Omitted must allow recalculation.
+## B10 Collective Bargaining Coverage
+
+B10 Collective Bargaining Coverage uses a hybrid derived-datapoint pattern.
+
+Official datapoint:
+
+- PercentageOfEmployeesCoveredByCollectiveBargainingAgreements
+
+The UI collects:
+
+- covered_employees
+
+The denominator comes from Section B1 workforce.
+
+---
+
+### Persistence Contract
+
+The official coverage value is persisted in:
+
+value_numeric
+
+Example:
+
+value_numeric = 8.3333
+
+Calculation metadata is persisted in:
+
+value_jsonb
+
+Example:
+
+{
+  "source": "system",
+  "derived": true,
+  "covered_employees": 10,
+  "b1_workforce_value": 120
+}
+
+---
+
+### Derived Formula
+
+Coverage (%):
+
+(Covered employees / B1 workforce) × 100
+
+The persisted disclosure value is the coverage percentage.
+
+Covered employees is not a disclosure datapoint.
+
+---
+
+### N/A and Omitted
+
+Collective Bargaining Coverage follows normal derived datapoint semantics.
+
+Calculation metadata must be preserved when N/A or Omitted is applied.
+
+Removing N/A or Omitted must allow recalculation.
+
 ---
 
 # END OF CONTRACT

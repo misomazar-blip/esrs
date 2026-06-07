@@ -1495,4 +1495,100 @@ get_vsme_ctas_for_report_v2()
 
 UI must not attempt to normalize completion totals to visible field counts.
 
+38) B9 Accident Rate uses estimated hours worked
+
+The B9 accident-rate calculation currently uses estimated annual hours worked.
+
+Current model:
+
+Total hours worked =
+B1 workforce × Hours/FTE parameter
+
+Hours/FTE defaults to:
+
+2000
+
+Users may adjust the Hours/FTE parameter to better reflect their reporting practice.
+
+Known limitation:
+
+The platform does not currently collect actual hours worked.
+
+As a result, the accident-rate calculation is based on an estimated workforce-hours model rather than recorded worked-hours data.
+
+Current rationale:
+
+- simpler data collection
+- alignment with SME reporting expectations
+- lower reporting burden
+
+Future improvement may introduce:
+
+- actual hours worked datapoints
+- more granular workforce-hours reporting
+- automatic workforce-hours calculation models
+
+Until then:
+
+the estimated-hours model remains authoritative.
+
+39) B10 Overall Training Hours datapoint not implemented
+
+The EFRAG spreadsheet template presents an overall average annual training-hours metric.
+
+Current platform implementation stores training hours by gender category:
+
+- AverageNumberOfAnnualTrainingHoursPerMaleEmployee
+- AverageNumberOfAnnualTrainingHoursPerFemaleEmployee
+- AverageNumberOfAnnualTrainingHoursPerOtherGenderEmployee
+- AverageNumberOfAnnualTrainingHoursPerNonReportedGenderEmployee
+
+Known limitation:
+
+The platform currently does not calculate, persist or export a company-wide overall average training-hours value.
+
+Reason:
+
+No dedicated VSME datapoint currently exists in the active catalog for this aggregated metric.
+
+Current rationale:
+
+- avoid introducing synthetic datapoints
+- preserve catalog-driven architecture
+- keep completion and export logic aligned to official datapoints
+
+Future improvement may introduce:
+
+- a dedicated overall training-hours datapoint
+- derived aggregation logic
+- export support for company-wide average training hours
+
+Until then:
+
+only gender-level training-hours datapoints are persisted and exported.
+40) B11 governance catalog cleanup
+
+Historical catalog versions incorrectly assigned the following datapoints to B11:
+
+- GenderDiversityRatioInGovernanceBody
+- TotalRevenuesDerivedFromFossilFuelCoalOilAndGasSector
+- UndertakingsAreExcludedFromAnyEuReferenceBenchmarksThatAreAlignedWithTheParisAgreement
+
+These assignments were corrected.
+
+Current mapping:
+
+- GenderDiversityRatioInGovernanceBody → C9
+- TotalRevenuesDerivedFromFossilFuelCoalOilAndGasSector → C8
+- UndertakingsAreExcludedFromAnyEuReferenceBenchmarksThatAreAlignedWithTheParisAgreement → C8
+
+Current B11 scope contains only:
+
+- TotalNumberOfConvictionsForTheViolationOfAntiCorruptionAndAntiBriberyLaws
+- TotalAmountOfFinesForTheViolationOfAnticorruptionAndAntibriberyLaws
+
+Current CTA completion total for B11 = 2.
+
+This reassignment is intentional and must not be reverted unless the VSME catalog mapping is explicitly redesigned.
+
 END OF DOCUMENT

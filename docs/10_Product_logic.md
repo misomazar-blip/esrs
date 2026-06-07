@@ -2420,4 +2420,366 @@ exports
 
 Its purpose is to help users identify potentially inconsistent workforce reporting across sections.
 
+25.8 B9 Workforce Health & Safety Product Pattern
+
+B9 Workforce Health & Safety collects basic health and safety indicators for the reporting period.
+
+Current datapoints:
+
+* Number of recordable work-related accidents
+* Number of fatalities as a result of work-related injuries and work-related ill health
+* Rate of recordable work-related accidents in the reporting period
+
+Accident Count
+
+Users provide the number of recordable work-related accidents.
+
+This is a normal integer disclosure datapoint.
+
+It supports:
+
+* Answered
+* N/A
+* Omitted
+* Missing
+
+Fatalities
+
+Users provide the number of fatalities as a result of work-related injuries and work-related ill health.
+
+This is a normal integer disclosure datapoint.
+
+It supports:
+
+* Answered
+* N/A
+* Omitted
+* Missing
+
+Hours/FTE Parameter
+
+The UI collects:
+
+* Number of hours worked by one full-time employee in the reporting period
+
+This is a calculation parameter only.
+
+It is not:
+
+* a disclosure_question
+* a completion datapoint
+* an exported datapoint
+
+Default value:
+
+2000
+
+The value is persisted inside the derived accident-rate datapoint metadata.
+
+Example:
+
+{
+"source": "system",
+"derived": true,
+"hours_per_fte": 1900,
+"b1_workforce_value": 120,
+"total_hours_worked": 228000
+}
+
+Derived Accident Rate
+
+The official derived datapoint is:
+
+RateOfRecordableWorkRelatedAccidentsInTheReportingPeriod
+
+Formula:
+
+Accident rate =
+(Number of recordable accidents / Total hours worked) × 200,000
+
+Total hours worked =
+B1 workforce × Hours/FTE
+
+EFRAG basis:
+
+200,000 hours =
+100 FTE × 2,000 hours/FTE/year
+
+The derived accident rate is persisted in disclosure_answer.value_numeric.
+
+NA / Omit Behavior
+
+The accident rate has no separate user-facing NA or Omit toggle.
+
+Its effective state is derived from source values.
+
+Rate becomes N/A when:
+
+* recordable accidents are marked N/A
+* B1 workforce source is N/A
+
+Rate becomes Omitted when:
+
+* recordable accidents are Omitted
+* B1 workforce source is Omitted
+
+Priority:
+
+Omitted > N/A > Calculated > Missing
+
+If required inputs are missing or NULL, the derived rate becomes Missing.
+
+The previous calculated value must not remain active when required inputs are unavailable.
+
+Expected helper message:
+
+The accident rate cannot be calculated because one or more required source values are unavailable (Section B1 workforce data or recordable accidents).
+
+25.9 B10 Workforce Remuneration, Training and Collective Bargaining Product Pattern
+
+B10 covers workforce remuneration, training hours and collective bargaining disclosures.
+
+Current B10 disclosures:
+
+* Pay gap between female and male employees
+* Annual training hours by gender
+* Collective bargaining coverage
+* Minimum wage compliance
+
+EmployeeTurnoverRate is not part of B10.
+
+Employee turnover is implemented in B8.
+
+25.9.1 Pay Gap
+
+The official datapoint is:
+
+PercentageGapInPayBetweenFemaleAndMaleEmployees
+
+To improve usability, the UI collects calculation parameters:
+
+* Average hourly pay level of male employees
+* Average hourly pay level of female employees
+
+These inputs are calculation parameters only.
+
+They are not:
+
+* standalone disclosure questions
+* completion datapoints
+* exported datapoints
+
+Formula:
+
+Pay gap (%) =
+((Male hourly pay − Female hourly pay) / Male hourly pay) × 100
+
+The calculated pay gap is stored in:
+
+PercentageGapInPayBetweenFemaleAndMaleEmployees.value_numeric
+
+Calculation inputs are stored in value_jsonb.
+
+Example:
+
+{
+"source": "system",
+"derived": true,
+"male_hourly_pay": 15,
+"female_hourly_pay": 20
+}
+
+The Pay Gap card shows:
+
+* calculation inputs
+* calculated pay gap
+* methodology
+
+If NA or Omit is active:
+
+* calculation inputs are hidden
+* calculated result is hidden
+* methodology is hidden
+* state message is shown
+
+Expected messages:
+
+Marked as Not applicable (answer preserved).
+
+Omitted due to sensitive/confidential information.
+
+25.9.2 Training Hours by Gender
+
+Training hours are reported by gender category.
+
+Current datapoints:
+
+* AverageNumberOfAnnualTrainingHoursPerMaleEmployee
+* AverageNumberOfAnnualTrainingHoursPerFemaleEmployee
+* AverageNumberOfAnnualTrainingHoursPerOtherGenderEmployee
+* AverageNumberOfAnnualTrainingHoursPerNonReportedGenderEmployee
+
+The UI renders these as a compact table.
+
+Rows:
+
+* Male
+* Female
+* Other
+* Not reported
+
+Each row supports:
+
+* numeric input
+* unit from RPC, expected hours
+* row-level N/A
+* row-level Omit
+
+Training-hour gender categories follow the workforce breakdown reported in Section B8.
+
+No overall average annual training-hours datapoint is currently represented in the platform catalog.
+
+Therefore, the platform does not currently calculate, store or export an overall company-wide average training-hours value.
+
+25.9.3 Collective Bargaining Coverage
+
+The official datapoint is:
+
+PercentageOfEmployeesCoveredByCollectiveBargainingAgreements
+
+To improve usability, the UI collects:
+
+* Number of employees covered by collective bargaining agreements
+
+This input is a calculation parameter only.
+
+It is not:
+
+* a standalone disclosure question
+* a completion datapoint
+* an exported datapoint
+
+The denominator comes from Section B1 workforce.
+
+Formula:
+
+Coverage (%) =
+(Employees covered by collective bargaining agreements / Total workforce provided in Section B1) × 100
+
+The calculated percentage is stored in:
+
+PercentageOfEmployeesCoveredByCollectiveBargainingAgreements.value_numeric
+
+Calculation inputs are stored in value_jsonb.
+
+Example:
+
+{
+"source": "system",
+"derived": true,
+"covered_employees": 10,
+"b1_workforce_value": 120
+}
+
+If B1 workforce is missing, NULL, N/A or Omitted, the coverage rate cannot be calculated.
+
+If the number of covered employees is missing, the derived coverage value becomes Missing.
+
+If covered employees exceed B1 workforce, the UI may show a calm non-blocking warning.
+
+If NA or Omit is active:
+
+* calculation inputs are hidden
+* calculated result is hidden
+* methodology is hidden
+* state message is shown
+
+25.9.4 Minimum Wage Compliance
+
+The official datapoint is:
+
+EmployeesReceivePayEqualOrAboveMinimumWageDeterminedByNationalLawOrCollectiveAgreement
+
+This is a standalone select disclosure.
+
+Allowed values:
+
+* Yes
+* No
+
+Not applicable is not a dropdown value.
+
+N/A is handled only through the normal N/A toggle.
+
+Omitted is handled through the normal Omit action.
+
+25.9.5 B10 Catalog Alignment
+
+B10 datapoint catalog alignment:
+
+* PercentageGapInPayBetweenFemaleAndMaleEmployees belongs to B10.
+* PercentageOfEmployeesCoveredByCollectiveBargainingAgreements belongs to B10.
+* Minimum wage compliance belongs to B10.
+* All four training-hour gender datapoints belong to B10.
+* EmployeeTurnoverRate belongs to B8.
+
+25.10 B11 Convictions and Fines Product Pattern
+
+B11 covers convictions and fines related to violations of anti-corruption and anti-bribery laws.
+
+Current datapoints:
+
+* TotalNumberOfConvictionsForTheViolationOfAntiCorruptionAndAntiBriberyLaws
+* TotalAmountOfFinesForTheViolationOfAnticorruptionAndAntibriberyLaws
+
+Implementation
+
+B11 uses standard question-card rendering.
+
+There is:
+
+* no gate question
+* no wrapper card
+* no repeatable table
+* no parent-child logic
+* no derived datapoints
+
+Users report the values directly.
+
+Convictions
+
+Users provide the total number of convictions related to violations of anti-corruption and anti-bribery laws during the reporting period.
+
+If no convictions occurred, the expected value is:
+
+* 0
+
+Fines
+
+Users provide the total amount of fines related to violations of anti-corruption and anti-bribery laws during the reporting period.
+
+If no fines occurred, the expected value is:
+
+* 0
+
+Units
+
+Current units:
+
+* TotalNumberOfConvictionsForTheViolationOfAntiCorruptionAndAntiBriberyLaws → count
+* TotalAmountOfFinesForTheViolationOfAnticorruptionAndAntibriberyLaws → report currency (currently EUR in the catalog)
+
+NA / Omit Behavior
+
+Both datapoints support normal answer-state behavior:
+
+* Answered
+* N/A
+* Omitted
+* Missing
+
+Completion semantics follow standard CTA v2 rules.
+
+B11 completion total = 2.
+
 END OF DOCUMENT

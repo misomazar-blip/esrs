@@ -12867,7 +12867,7 @@ export default function VsmeSectionClient() {
                 sectionQuestions as any[],
               )
             ) : isBSection && b1GroupedRenderModel?.hasMetadata && sectionRenderModel ? (
-              <div className={(normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2') ? 'mx-auto max-w-[640px] space-y-4' : 'space-y-8'}>
+              <div className={(normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2') ? 'mx-auto max-w-[640px] space-y-4' : (normalizedSectionCode === 'B11' ? 'mx-auto max-w-[640px] space-y-8' : 'space-y-8')}>
                 {(() => {
                   const renderGroup = (group: any, startIndex: number, total: number) => {
                     const isPairGroup = group.kind === 'pair';
@@ -16319,7 +16319,7 @@ export default function VsmeSectionClient() {
                   </div>
                 ) : null}
 
-                <ul className="space-y-2">
+                <ul className={normalizedSectionCode === 'B11' ? 'mx-auto max-w-[640px] space-y-2' : 'space-y-2'}>
                   {(() => {
                     const hiddenQuestionIds = b3ComputedTotalsModel.hiddenQuestionIds;
                     const visibleQuestions = sectionQuestions.filter((q: any) => {

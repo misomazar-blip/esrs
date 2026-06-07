@@ -1509,3 +1509,261 @@ Rules:
 - warning state must remain calm and non-destructive
 
 The table may differ in column content but must not introduce a separate visual language.
+
+28. B9 Workforce Health & Safety Visual Pattern
+
+B9 introduces a derived-rate disclosure pattern.
+
+The section contains:
+
+- Recordable accidents
+- Fatalities
+- Accident rate
+
+28.1 Hours/FTE Parameter Pattern
+
+The Hours/FTE field is a calculation parameter.
+
+Rules:
+
+- visually behaves like a normal numeric field
+- displayed inside the Accident Rate card
+- not treated as a standalone disclosure card
+- no question numbering
+- no N/A control
+- no Omitted control
+
+The field should visually read as a helper input supporting the derived calculation.
+
+28.2 Derived Accident Rate Pattern
+
+The accident rate follows the canonical Derived Value Pattern.
+
+The card contains:
+
+- calculation parameter
+- derived result
+- methodology block
+
+Rules:
+
+- derived value remains visually aligned with the normal input row
+- methodology remains utility-level information
+- derived value must not look like a KPI widget
+- advanced actions belong in the card header
+- N/A toggle belongs beside the derived value row
+
+When N/A or Omitted is active:
+
+- helper inputs are hidden
+- derived value is hidden
+- methodology is hidden
+- only the state message remains visible
+
+The card must continue using the canonical group-card shell.
+
+29. B10 Workforce Remuneration Visual Pattern
+
+B10 introduces two derived calculation cards and one compact gender table.
+
+The section contains:
+
+- Pay Gap
+- Training Hours
+- Collective Bargaining Coverage
+- Minimum Wage Compliance
+
+29.1 Derived Calculation Card Pattern
+
+Used by:
+
+- Pay Gap
+- Collective Bargaining Coverage
+
+Rules:
+
+- use canonical group-card shell
+- blue left accent identical to other group cards
+- helper inputs displayed above the result
+- derived result displayed directly below inputs
+- methodology block displayed directly below the result
+- no separate "Derived Values" headline
+
+The visual hierarchy should be:
+
+helper inputs
+derived result
+methodology
+
+29.2 Pay Gap Card Pattern
+
+The Pay Gap card contains:
+
+- Male hourly pay input
+- Female hourly pay input
+- Derived pay-gap result
+- Methodology
+
+Rules:
+
+- helper inputs and derived result should share the same visual alignment
+- derived result should align vertically with the input field rhythm
+- methodology remains utility-tier information
+
+When N/A or Omitted is active:
+
+- inputs are hidden
+- derived result is hidden
+- methodology is hidden
+- only the state message remains visible
+
+Expected messages:
+
+Marked as Not applicable (answer preserved).
+
+Omitted due to sensitive/confidential information.
+
+29.3 Training Hours Table Pattern
+
+Training Hours uses a compact gender-based table.
+
+Rows:
+
+- Male
+- Female
+- Other
+- Not reported
+
+Rules:
+
+- gender rows remain visually aligned
+- units are sourced from the datapoint catalog
+- row-level N/A and Omitted remain utility-tier controls
+- spacing must prevent unit labels from colliding with N/A controls
+
+Helper text should explain that values represent average annual training hours per employee for each gender category.
+
+29.4 Collective Bargaining Coverage Pattern
+
+The Collective Bargaining card follows the same derived-card pattern as Pay Gap.
+
+The card contains:
+
+- Covered employees input
+- Derived coverage percentage
+- Methodology
+
+The derived result must align with the same visual rhythm used in the Pay Gap card.
+
+When N/A or Omitted is active:
+
+- inputs are hidden
+- derived result is hidden
+- methodology is hidden
+- only the state message remains visible
+
+29.5 Minimum Wage Question Pattern
+
+Minimum Wage Compliance remains a standalone disclosure question.
+
+Rules:
+
+- uses canonical standalone question-card pattern
+- blue left accent remains present
+- answer options limited to Yes / No
+- N/A handled through the standard N/A toggle
+- Omitted handled through the standard advanced actions menu
+
+30. B11 Convictions & Fines Visual Pattern
+
+B11 uses the standard standalone-question pattern.
+
+The section intentionally remains visually simple.
+
+Current disclosures:
+
+- Total amount of fines for violations of anti-corruption and anti-bribery laws
+- Total number of convictions for violations of anti-corruption and anti-bribery laws
+
+30.1 Layout Pattern
+
+Rules:
+
+- use standard standalone question cards
+- use the canonical blue left accent
+- no wrapper card
+- no composite card
+- no repeatable table
+- no derived-value presentation
+- no parent-child interaction pattern
+
+The section should visually behave like two independent disclosures.
+
+30.2 Width Alignment
+
+Question cards should use the same content-width family as:
+
+- sticky section header
+- report content column
+- navigation footer
+
+The cards should not stretch unnecessarily across the full available page width.
+
+Goal:
+
+improve readability
+reduce empty whitespace
+maintain consistency with the rest of the reporting experience
+
+30.3 Input Pattern
+
+Fines:
+
+- numeric input
+- currency unit displayed from datapoint metadata
+
+Convictions:
+
+- numeric input
+- count unit displayed from datapoint metadata
+
+Unit labels remain utility-tier information and must not compete with the question title.
+
+30.4 State Behavior
+
+B11 follows the canonical answer-state model:
+
+- Answered
+- N/A
+- Omitted
+- Missing
+
+When N/A or Omitted is active:
+
+- input is hidden according to the standard state pattern
+- preserved values remain stored
+- state messaging follows the canonical answer-state visual language
+
+No B11-specific state styling may be introduced.
+
+30.5 Consistency Rule
+
+B11 must reuse the same:
+
+- typography hierarchy
+- spacing rhythm
+- standalone question-card shell
+- utility text hierarchy
+- N/A placement
+- advanced actions menu behavior
+
+already established in:
+
+- B1
+- B2
+- B9
+- B10
+
+B11 must not introduce a separate governance-specific visual language.
+
+Question numbering may be visually suppressed using the existing neutral decorative placeholder pattern rather than a visible question index.
