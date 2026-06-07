@@ -2339,4 +2339,85 @@ Missing is the only incomplete state.
 
 Derived totals are persisted report datapoints and participate in report snapshot generation according to normal derived-datapoint rules.
 
+25.7 B8 Workforce Product Pattern
+Employee Basis
+
+B8 workforce disclosures must use the same employee basis selected in Section B1.
+
+The selected basis is displayed through a read-only banner showing:
+
+Employee metric (Headcount or FTE)
+Counting method (End of reporting period or Average during reporting period)
+
+The banner is informational and does not automatically populate workforce disclosures.
+
+Contract Type
+
+Workforce is split between:
+
+Permanent contract employees
+Temporary contract employees
+
+Users provide the number of permanent contract employees.
+
+Temporary contract employees are calculated automatically using the employee count reported in Section B1.
+
+If the employee count in B1 is unavailable, derived values are displayed as Not applicable.
+
+Gender
+
+Workforce is split into:
+
+Male
+Female
+Other
+Not reported
+
+Users provide Male, Female and Other counts.
+
+Not reported is calculated automatically using the employee count reported in Section B1.
+
+If the employee count in B1 is unavailable, derived values are displayed as Not applicable.
+
+Country of Employment
+
+Country of employment is collected through a repeatable table.
+
+Rules:
+
+Multiple countries may be reported.
+Duplicate countries are not allowed.
+Country values use canonical country codes.
+Users may continue completing the table even if B1 employee count is unavailable.
+Employee Turnover Rate
+
+The official VSME disclosure is EmployeeTurnoverRate.
+
+To improve usability, the UI collects:
+
+Employees at the beginning of the reporting period
+Employees at the end of the reporting period
+Employees who left during the reporting period
+
+The platform calculates:
+
+Average employees
+Employee turnover rate
+
+The calculated turnover rate is stored as the official disclosure value.
+
+Average employees is displayed for transparency and consistency checks but is not itself a reported disclosure.
+
+Consistency Check
+
+The turnover card includes a non-blocking consistency check against workforce data reported in Section B1.
+
+The consistency check is informational only and does not affect:
+
+completion status
+validations
+exports
+
+Its purpose is to help users identify potentially inconsistent workforce reporting across sections.
+
 END OF DOCUMENT

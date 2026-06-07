@@ -58,6 +58,8 @@ INSERT INTO vsme_datapoint(id, module, level, label_en, value_type, unit) VALUES
 ('NumberOfOtherGenderEmployees', 'B8', 'core', 'Other', 'number', NULL),
 ('NumberOfPermanentContractEmployees', 'B8', 'core', 'Permanent contract', 'number', NULL),
 ('NumberOfRecordableWorkRelatedAccidentsInTheReportingPeriod', 'B9', 'core', 'Number of recordable work-related accidents in the reporting period', 'number', NULL),
+('NumberOfHoursWorkedByOneFullTimeEmployeeInReportingPeriod', 'B9', 'core', 'Number of hours worked by one full-time employee in the reporting period', 'number', NULL),
+('RateOfRecordableWorkRelatedAccidentsInTheReportingPeriod', 'B9', 'core', 'Rate of recordable work-related accidents in the reporting period', 'number', NULL),
 ('OtherUndertakingsLegalForm', 'B1', 'core', 'Other undertaking''s legal form specification', 'string', NULL),
 ('PostalCodeOfSite', 'B1', 'core', 'Postal code', 'string', NULL),
 ('PotentialAdverseEffectsOfClimateRisksThatMayAffectItsFinancialPerformanceOrBusinessOperationsInTheShortMediumOrLongTermIndicatingWhetherItAssessesTheRisksToBeHighMediumOrLow', 'C4', 'comprehensive', 'Potential adverse effects of climate risks that may affect its financial performance or business operations in the short- medium- or long-term indicating whether it assesses the risks to be high medium or low May (optional)', 'string', NULL),

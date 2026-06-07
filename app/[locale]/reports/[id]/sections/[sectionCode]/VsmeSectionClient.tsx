@@ -223,6 +223,18 @@ const B8_COUNTRY_AXIS_DATAPOINT_ID = 'COUNTRYOFEMPLOYMENTCONTRACTAXIS';
 const B8_COUNTRY_EMPLOYEES_DATAPOINT_ID = 'NUMBEROFEMPLOYEESFORCOUNTRYOFEMPLOYMENTCONTRACT';
 const B8_COUNTRY_TABLE_CARRIER_DATAPOINT_ID = 'NUMBEROFEMPLOYEESFORCOUNTRYOFEMPLOYMENTCONTRACTTABLE';
 const B8_COUNTRY_EMPLOYMENT_GROUP_CODE = 'B8_COUNTRY_EMPLOYMENT_TABLE';
+const B9_RECORDABLE_ACCIDENTS_DATAPOINT_ID = 'NUMBEROFRECORDABLEWORKRELATEDACCIDENTSINTHEREPORTINGPERIOD';
+const B9_FATALITIES_DATAPOINT_ID = 'NUMBEROFFATALITIESASARESULTOFWORKRELATEDINJURIESANDWORKRELATEDILLHEALTH';
+const B9_HOURS_PER_FTE_DATAPOINT_ID = 'NUMBEROFHOURSWORKEDBYONEFULLTIMEEMPLOYEEINREPORTINGPERIOD';
+const B9_ACCIDENT_RATE_DATAPOINT_ID = 'RATEOFRECORDABLEWORKRELATEDACCIDENTSINTHEREPORTINGPERIOD';
+const B9_HOURS_PER_FTE_DEFAULT = 2000;
+const B10_MINIMUM_WAGE_DATAPOINT_ID = 'EMPLOYEESRECEIVEPAYEQUALORABOVEMINIMUMWAGEDETERMINEDBYNATIONALLAWORCOLLECTIVEAGREEMENT';
+const B10_PAY_GAP_DATAPOINT_ID = 'PERCENTAGEGAPINPAYBETWEENFEMALEANDMALEEMPLOYEES';
+const B10_COLLECTIVE_BARGAINING_DATAPOINT_ID = 'PERCENTAGEOFEMPLOYEESCOVEREDBYCOLLECTIVEBARGAININGAGREEMENTS';
+const B10_TRAINING_MALE_DATAPOINT_ID = 'AVERAGENUMBEROFANNUALTRAININGHOURSPERMALEEMPLOYEE';
+const B10_TRAINING_FEMALE_DATAPOINT_ID = 'AVERAGENUMBEROFANNUALTRAININGHOURSPERFEMALEEMPLOYEE';
+const B10_TRAINING_OTHER_GENDER_DATAPOINT_ID = 'AVERAGENUMBEROFANNUALTRAININGHOURSPEROTHERGENDEREMPLOYEE';
+const B10_TRAINING_NON_REPORTED_GENDER_DATAPOINT_ID = 'AVERAGENUMBEROFANNUALTRAININGHOURSPERNONREPORTEDGENDEREMPLOYEE';
 const B8_CONTRACT_RECALC_TRIGGER_DATAPOINT_IDS = new Set([
   B1_TOTAL_EMPLOYEES_DATAPOINT_ID,
   B8_PERMANENT_CONTRACT_EMPLOYEES_DATAPOINT_ID,
@@ -232,6 +244,13 @@ const B8_GENDER_RECALC_TRIGGER_DATAPOINT_IDS = new Set([
   B8_MALE_EMPLOYEES_DATAPOINT_ID,
   B8_FEMALE_EMPLOYEES_DATAPOINT_ID,
   B8_OTHER_GENDER_EMPLOYEES_DATAPOINT_ID,
+]);
+const B9_ACCIDENT_RATE_RECALC_TRIGGER_DATAPOINT_IDS = new Set([
+  B1_TOTAL_EMPLOYEES_DATAPOINT_ID,
+  B1_EMPLOYEE_BASIS_METRIC_DATAPOINT_ID,
+  B1_EMPLOYEE_BASIS_METHOD_DATAPOINT_ID,
+  B9_RECORDABLE_ACCIDENTS_DATAPOINT_ID,
+  B9_HOURS_PER_FTE_DATAPOINT_ID,
 ]);
 const B7_DERIVED_TOTAL_DATAPOINT_IDS = [
   B7_TOTAL_HAZARDOUS_MASS_DATAPOINT_ID,
@@ -336,6 +355,15 @@ type B8TurnoverDraft = {
   left: string;
   beginning: string;
   end: string;
+};
+
+type B10PayGapDraft = {
+  male: string;
+  female: string;
+};
+
+type B10CollectiveCoverageDraft = {
+  coveredEmployees: string;
 };
 
 type B7WasteDraftRow = {
@@ -480,6 +508,7 @@ export default function VsmeSectionClient() {
   const isB1Section = normalizedSectionCode === 'B1';
   const isB2Section = normalizedSectionCode === 'B2';
   const isBSection = normalizedSectionCode.startsWith('B');
+  const isB9Section = normalizedSectionCode === 'B9';
 
   const currentGroup: SectionGroup = useMemo(() => {
     return resolveSectionGroup(normalizedSectionCode);
@@ -858,6 +887,220 @@ export default function VsmeSectionClient() {
     refreshB8GenderAnswers,
   ]);
 
+  const isB9AccidentRateRecalcTriggerQuestion = useCallback((question: any) => {
+    const datapointId = normalizeDatapointId(question?.vsme_datapoint_id);
+    const questionCode = normalizeDatapointId(question?.code);
+    return (
+      B9_ACCIDENT_RATE_RECALC_TRIGGER_DATAPOINT_IDS.has(datapointId)
+      || B9_ACCIDENT_RATE_RECALC_TRIGGER_DATAPOINT_IDS.has(questionCode)
+    );
+  }, []);
+
+  const persistB9AccidentRateFromInputs = useCallback(async (options?: { hoursPerFteOverride?: number }) => {
+    if (!reportId) return;
+
+    const findQuestionByDatapoint = (targetDatapointId: string, sectionCodeFilter?: string) => {
+      const bySection = (allQuestions as any[]).find((q: any) => (
+        (
+          normalizeDatapointId((q as any)?.vsme_datapoint_id) === targetDatapointId
+          || normalizeDatapointId((q as any)?.code) === targetDatapointId
+        )
+        && (!sectionCodeFilter || String((q as any)?.section_code ?? '').toUpperCase() === sectionCodeFilter)
+      ));
+
+      if (bySection) return bySection;
+
+      return (allQuestions as any[]).find((q: any) => (
+        normalizeDatapointId((q as any)?.vsme_datapoint_id) === targetDatapointId
+        || normalizeDatapointId((q as any)?.code) === targetDatapointId
+      ));
+    };
+
+    const accidentsQuestion = findQuestionByDatapoint(B9_RECORDABLE_ACCIDENTS_DATAPOINT_ID, 'B9');
+    const b1WorkforceQuestion = findQuestionByDatapoint(B1_TOTAL_EMPLOYEES_DATAPOINT_ID, 'B1');
+    const rateQuestion = findQuestionByDatapoint(B9_ACCIDENT_RATE_DATAPOINT_ID, 'B9');
+
+    const accidentsQuestionId = String((accidentsQuestion as any)?.question_id ?? '').trim();
+    const b1WorkforceQuestionId = String((b1WorkforceQuestion as any)?.question_id ?? '').trim();
+    const rateQuestionId = String((rateQuestion as any)?.question_id ?? '').trim();
+
+    if (!rateQuestionId) return;
+
+    const targetIds = [accidentsQuestionId, b1WorkforceQuestionId, rateQuestionId].filter(Boolean);
+    const supabase = createSupabaseBrowserClient();
+    const { data: rows, error: rowsError } = await supabase
+      .from('disclosure_answer')
+      .select('question_id, value_text, value_numeric, value_date, value_boolean, value_jsonb')
+      .eq('report_id', reportId)
+      .is('repeatable_instance_id', null)
+      .in('question_id', targetIds);
+
+    if (rowsError) {
+      console.error('B9 accident rate load failed', rowsError);
+      return;
+    }
+
+    const answerRowByQuestionId = new Map<string, any>();
+    for (const row of (rows ?? []) as any[]) {
+      const qid = String((row as any)?.question_id ?? '').trim();
+      if (!qid) continue;
+      answerRowByQuestionId.set(qid, row);
+    }
+
+    const toLocalFromRow = (qid: string): Partial<LocalAnswer> => {
+      const row = answerRowByQuestionId.get(qid);
+      if (!row) {
+        return {
+          value_text: '',
+          value_numeric: '',
+          value_date: '',
+          value_boolean: null,
+          na: false,
+          omitted_sensitive: false,
+          source: undefined,
+        };
+      }
+      return {
+        value_text: typeof row?.value_text === 'string' ? row.value_text : '',
+        value_numeric: row?.value_numeric != null ? String(row.value_numeric) : '',
+        value_date: typeof row?.value_date === 'string' ? row.value_date : '',
+        value_boolean: typeof row?.value_boolean === 'boolean' ? row.value_boolean : null,
+        na: row?.value_jsonb?.na === true,
+        omitted_sensitive: row?.value_jsonb?.omitted_sensitive === true,
+        source: (row?.value_jsonb?.source === 'company_profile' || row?.value_jsonb?.source === 'user' || row?.value_jsonb?.source === 'system')
+          ? row.value_jsonb.source
+          : undefined,
+      };
+    };
+
+    const accidentsLocal = accidentsQuestionId ? toLocalFromRow(accidentsQuestionId) : {};
+    const b1WorkforceLocal = b1WorkforceQuestionId ? toLocalFromRow(b1WorkforceQuestionId) : {};
+    const rateLocal = toLocalFromRow(rateQuestionId);
+
+    const accidentsState = resolveAnswerState(accidentsQuestion, accidentsLocal);
+    const b1WorkforceState = resolveAnswerState(b1WorkforceQuestion, b1WorkforceLocal);
+
+    const parseNumeric = (localAnswer: Partial<LocalAnswer>) => {
+      const localValue = String(localAnswer?.value_numeric ?? '').trim();
+      if (localValue && Number.isFinite(Number(localValue))) return Number(localValue);
+      return null;
+    };
+
+    const rateRow = answerRowByQuestionId.get(rateQuestionId);
+    const currentRateJson = ((rateRow?.value_jsonb ?? (rateQuestion as any)?.value_jsonb ?? {}) as Record<string, any>) || {};
+    const overrideHours = options?.hoursPerFteOverride;
+    const metadataHoursRaw = Number(currentRateJson.hours_per_fte);
+    const fallbackHours = Number.isFinite(metadataHoursRaw) && metadataHoursRaw > 0
+      ? metadataHoursRaw
+      : B9_HOURS_PER_FTE_DEFAULT;
+    const hoursPerFte = Number.isFinite(Number(overrideHours)) && Number(overrideHours) > 0
+      ? Number(overrideHours)
+      : fallbackHours;
+
+    const workforceNumeric = parseNumeric(b1WorkforceLocal);
+    const accidentsNumeric = parseNumeric(accidentsLocal);
+    const totalHoursWorked = workforceNumeric !== null && hoursPerFte > 0
+      ? workforceNumeric * hoursPerFte
+      : null;
+
+    const isOmitted = accidentsState === 'omitted' || b1WorkforceState === 'omitted';
+    const isNa = !isOmitted && (accidentsState === 'na' || b1WorkforceState === 'na');
+    const canComputeRate = !isOmitted && !isNa && totalHoursWorked !== null && totalHoursWorked > 0 && accidentsNumeric !== null;
+    const rateValueNumeric = canComputeRate
+      ? (accidentsNumeric / totalHoursWorked) * 200000
+      : null;
+
+    const nextRateJson: Record<string, any> = {
+      ...currentRateJson,
+      source: 'system',
+      derived: true,
+      hours_per_fte: hoursPerFte,
+      b1_workforce_value: workforceNumeric,
+      total_hours_worked: totalHoursWorked,
+    };
+
+    if (isOmitted) {
+      nextRateJson.omitted_sensitive = true;
+      delete nextRateJson.na;
+    } else if (isNa) {
+      nextRateJson.na = true;
+      delete nextRateJson.omitted_sensitive;
+    } else {
+      delete nextRateJson.na;
+      delete nextRateJson.omitted_sensitive;
+    }
+
+    const writePayload = {
+      value_numeric: rateValueNumeric,
+      value_text: null,
+      value_date: null,
+      value_boolean: null,
+      value_jsonb: nextRateJson,
+    };
+
+    const { data: updatedRateRows, error: updateRateError } = await supabase
+      .from('disclosure_answer')
+      .update(writePayload)
+      .eq('report_id', reportId)
+      .eq('question_id', rateQuestionId)
+      .is('repeatable_instance_id', null)
+      .select('id');
+
+    if (updateRateError) {
+      console.error('B9 accident rate persist update failed', updateRateError);
+      return;
+    }
+
+    const updatedExistingRate = Array.isArray(updatedRateRows) && updatedRateRows.length > 0;
+    if (!updatedExistingRate) {
+      const { error: insertRateError } = await supabase.from('disclosure_answer').insert({
+        report_id: reportId,
+        question_id: rateQuestionId,
+        repeatable_instance_id: null,
+        ...writePayload,
+      });
+
+      if (insertRateError) {
+        console.error('B9 accident rate persist insert failed', insertRateError);
+        return;
+      }
+    }
+
+    setAnswersById((prev) => ({
+      ...prev,
+      [rateQuestionId]: {
+        ...(prev[rateQuestionId] ?? {}),
+        value_text: '',
+        value_date: '',
+        value_boolean: null,
+        value_numeric: rateValueNumeric === null ? '' : String(rateValueNumeric),
+        na: isNa,
+        omitted_sensitive: isOmitted,
+        source: 'system',
+      },
+    }));
+
+    setAllQuestions((prev) => prev.map((q: any) => {
+      if (String((q as any)?.question_id ?? '') !== rateQuestionId) return q;
+      return {
+        ...q,
+        value_text: '',
+        value_date: '',
+        value_boolean: null,
+        value_numeric: rateValueNumeric,
+        value_jsonb: nextRateJson,
+      };
+    }));
+
+    await refreshCta();
+  }, [allQuestions, refreshCta, reportId]);
+
+  const maybeRecalculateB9AccidentRate = useCallback(async (question: any) => {
+    if (!isB9AccidentRateRecalcTriggerQuestion(question)) return;
+
+    await persistB9AccidentRateFromInputs();
+  }, [isB9AccidentRateRecalcTriggerQuestion, persistB9AccidentRateFromInputs]);
+
   const persistFlatDisclosureAnswer = useCallback(async (payload: Record<string, any>) => {
     const supabase = createSupabaseBrowserClient();
     const { report_id, question_id, repeatable_instance_id: _ignoredRepeatableInstanceId, ...writePayload } = payload;
@@ -934,6 +1177,8 @@ export default function VsmeSectionClient() {
   const [b8TypedCountryRowId, setB8TypedCountryRowId] = useState<string | null>(null);
   const [b8CountryCarrierResolvedQuestionId, setB8CountryCarrierResolvedQuestionId] = useState<string>('');
   const [b8TurnoverDraftByQuestionId, setB8TurnoverDraftByQuestionId] = useState<Record<string, B8TurnoverDraft>>({});
+  const [b10PayGapDraftByQuestionId, setB10PayGapDraftByQuestionId] = useState<Record<string, B10PayGapDraft>>({});
+  const [b10CollectiveCoverageDraftByQuestionId, setB10CollectiveCoverageDraftByQuestionId] = useState<Record<string, B10CollectiveCoverageDraft>>({});
   const b8CountryInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const [b8CountryDropdownPos, setB8CountryDropdownPos] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
   const [openSiteFieldOptionsKey, setOpenSiteFieldOptionsKey] = useState<string | null>(null);
@@ -973,6 +1218,7 @@ export default function VsmeSectionClient() {
   const b7CreateMaterialRowPromiseByRowIdRef = useRef<Record<string, Promise<string | null> | null>>({});
   const b8CountryRowsHydratedRef = useRef(false);
   const sitePrefillDoneRef = useRef(false);
+  const [b9HoursPerFteDraft, setB9HoursPerFteDraft] = useState<string>('');
   const [reportCurrency, setReportCurrency] = useState<string | null>(null);
   const [scrolledPastThreshold, setScrolledPastThreshold] = useState(false);
   const [footerNavVisible, setFooterNavVisible] = useState(false);
@@ -1029,6 +1275,12 @@ export default function VsmeSectionClient() {
     setB8TypedCountryRowId(null);
     setB8CountryDropdownPos(null);
     setB8TurnoverDraftByQuestionId({});
+    setB10PayGapDraftByQuestionId({});
+    setB10CollectiveCoverageDraftByQuestionId({});
+  }, [normalizedSectionCode, reportId]);
+
+  useEffect(() => {
+    setB9HoursPerFteDraft('');
   }, [normalizedSectionCode, reportId]);
 
   useEffect(() => {
@@ -1068,6 +1320,62 @@ export default function VsmeSectionClient() {
         },
       };
     });
+  }, [allQuestions, normalizedSectionCode]);
+
+  useEffect(() => {
+    if (normalizedSectionCode !== 'B10') return;
+
+    const payGapQuestion = (allQuestions as any[]).find((q: any) => (
+      (
+        normalizeDatapointId((q as any)?.vsme_datapoint_id) === B10_PAY_GAP_DATAPOINT_ID
+        || normalizeDatapointId((q as any)?.code) === B10_PAY_GAP_DATAPOINT_ID
+      )
+      && String((q as any)?.section_code ?? '').toUpperCase() === 'B10'
+    )) ?? null;
+
+    const questionId = String((payGapQuestion as any)?.question_id ?? '').trim();
+    const collectiveQuestion = (allQuestions as any[]).find((q: any) => (
+      (
+        normalizeDatapointId((q as any)?.vsme_datapoint_id) === B10_COLLECTIVE_BARGAINING_DATAPOINT_ID
+        || normalizeDatapointId((q as any)?.code) === B10_COLLECTIVE_BARGAINING_DATAPOINT_ID
+      )
+      && String((q as any)?.section_code ?? '').toUpperCase() === 'B10'
+    )) ?? null;
+
+    const collectiveQuestionId = String((collectiveQuestion as any)?.question_id ?? '').trim();
+
+    const toDraft = (value: unknown) => {
+      if (value === null || value === undefined || value === '') return '';
+      const parsed = Number(value);
+      return Number.isFinite(parsed) ? String(parsed) : '';
+    };
+
+    if (questionId) {
+      const valueJsonb = ((payGapQuestion as any)?.value_jsonb ?? {}) as Record<string, unknown>;
+      setB10PayGapDraftByQuestionId((prev) => {
+        if (prev[questionId]) return prev;
+        return {
+          ...prev,
+          [questionId]: {
+            male: toDraft((valueJsonb as any)?.male_hourly_pay),
+            female: toDraft((valueJsonb as any)?.female_hourly_pay),
+          },
+        };
+      });
+    }
+
+    if (collectiveQuestionId) {
+      const valueJsonb = ((collectiveQuestion as any)?.value_jsonb ?? {}) as Record<string, unknown>;
+      setB10CollectiveCoverageDraftByQuestionId((prev) => {
+        if (prev[collectiveQuestionId]) return prev;
+        return {
+          ...prev,
+          [collectiveQuestionId]: {
+            coveredEmployees: toDraft((valueJsonb as any)?.covered_employees),
+          },
+        };
+      });
+    }
   }, [allQuestions, normalizedSectionCode]);
 
   const b8CountryOptions = useMemo<B8CountryOption[]>(() => {
@@ -4404,6 +4712,13 @@ export default function VsmeSectionClient() {
 
   useEffect(() => {
     const debugPrefix = '[SitesPrefillDebug]';
+    const debugEnabled = false;
+    const debugInfo = (...args: any[]) => {
+      if (debugEnabled) console.info(...args);
+    };
+    const debugError = (...args: any[]) => {
+      if (debugEnabled) console.error(...args);
+    };
     const firstInstanceId = siteInstances[0]?.id ?? null;
     const siteQuestionsSnapshot = siteQuestions.map((question: any) => ({
       question_id: String(question?.question_id ?? '').trim(),
@@ -4418,7 +4733,7 @@ export default function VsmeSectionClient() {
         }))
       : [];
 
-    console.info(`${debugPrefix} effect entered`, {
+    debugInfo(`${debugPrefix} effect entered`, {
       reportId,
       normalizedSectionCode,
       siteInstancesLength: siteInstances.length,
@@ -4433,7 +4748,7 @@ export default function VsmeSectionClient() {
     });
 
     if (!isB1Section || !reportId) {
-      console.info(`${debugPrefix} effect early return`, {
+      debugInfo(`${debugPrefix} effect early return`, {
         reason: 'not_b1_or_missing_report_id',
         isB1Section,
         reportId,
@@ -4441,21 +4756,21 @@ export default function VsmeSectionClient() {
       return;
     }
     if (sitePrefillDoneRef.current) {
-      console.info(`${debugPrefix} effect early return`, {
+      debugInfo(`${debugPrefix} effect early return`, {
         reason: 'prefill_already_done',
         sitePrefillDoneRefCurrent: sitePrefillDoneRef.current,
       });
       return;
     }
     if (loadingSiteInstances) {
-      console.info(`${debugPrefix} effect early return`, {
+      debugInfo(`${debugPrefix} effect early return`, {
         reason: 'site_instances_still_loading',
       });
       return;
     }
 
     if (loadingHeader) {
-      console.info(`${debugPrefix} effect early return`, {
+      debugInfo(`${debugPrefix} effect early return`, {
         reason: 'report_header_still_loading',
       });
       return;
@@ -4468,7 +4783,7 @@ export default function VsmeSectionClient() {
       hasOwn(reportInfo, 'companyCountry');
 
     if (!hasCompanyProfileSnapshot) {
-      console.info(`${debugPrefix} effect early return`, {
+      debugInfo(`${debugPrefix} effect early return`, {
         reason: 'report_info_not_ready',
       });
       return;
@@ -4483,7 +4798,7 @@ export default function VsmeSectionClient() {
     );
 
     if (missingRequiredSiteDatapoints.length > 0) {
-      console.info(`${debugPrefix} effect early return`, {
+      debugInfo(`${debugPrefix} effect early return`, {
         reason: 'required_site_questions_not_ready',
         missingRequiredSiteDatapoints,
       });
@@ -4491,7 +4806,7 @@ export default function VsmeSectionClient() {
     }
 
     if (siteInstances.length === 0) {
-      console.info(`${debugPrefix} effect early return`, {
+      debugInfo(`${debugPrefix} effect early return`, {
         reason: 'no_site_instances',
       });
       return;
@@ -4519,7 +4834,7 @@ export default function VsmeSectionClient() {
       COUNTRYOFSITE: companyCountry,
     };
 
-    console.info(`${debugPrefix} computed company prefill map`, {
+    debugInfo(`${debugPrefix} computed company prefill map`, {
       AddressOfSite: companyPrefillByDatapoint.ADDRESSOFSITE,
       CityOfSite: companyPrefillByDatapoint.CITYOFSITE,
       PostalCodeOfSite: companyPrefillByDatapoint.POSTALCODEOFSITE,
@@ -4530,7 +4845,7 @@ export default function VsmeSectionClient() {
 
     const instanceId = siteInstances[0]?.id;
     if (!instanceId) {
-      console.info(`${debugPrefix} effect early return`, {
+      debugInfo(`${debugPrefix} effect early return`, {
         reason: 'first_site_instance_missing_id',
       });
       sitePrefillDoneRef.current = true;
@@ -4538,7 +4853,7 @@ export default function VsmeSectionClient() {
     }
 
     const currentAnswers = siteAnswersByInstance[instanceId] ?? {};
-    console.info(`${debugPrefix} first-site current answers`, {
+    debugInfo(`${debugPrefix} first-site current answers`, {
       instanceId,
       answers: Object.entries(currentAnswers).map(([questionId, answer]) => ({
         question_id: questionId,
@@ -4585,7 +4900,7 @@ export default function VsmeSectionClient() {
           })
           .filter((row): row is { questionId: string; datapointId: string; answerType: string; value: string } => row !== null);
 
-    console.info(`${debugPrefix} final prefill candidates`, {
+    debugInfo(`${debugPrefix} final prefill candidates`, {
       instanceId,
       candidates: prefillTargets.map((target) => ({
         question_id: target.questionId,
@@ -4596,7 +4911,7 @@ export default function VsmeSectionClient() {
     });
 
     if (prefillTargets.length === 0) {
-      console.info(`${debugPrefix} effect early return`, {
+      debugInfo(`${debugPrefix} effect early return`, {
         reason: hasAnyUserManagedField ? 'has_user_managed_field' : 'no_prefill_candidates_after_filtering',
       });
       sitePrefillDoneRef.current = true;
@@ -4611,7 +4926,7 @@ export default function VsmeSectionClient() {
 
       for (const target of prefillTargets) {
         if (cancelled) {
-          console.info(`${debugPrefix} async prefill aborted`, {
+          debugInfo(`${debugPrefix} async prefill aborted`, {
             reason: 'effect_cancelled_before_rpc',
           });
           return;
@@ -4636,14 +4951,14 @@ export default function VsmeSectionClient() {
           payload.p_value_text = target.value;
         }
 
-        console.info(`${debugPrefix} rpc prefill save start`, {
+        debugInfo(`${debugPrefix} rpc prefill save start`, {
           datapoint_id: target.datapointId,
           payload,
         });
 
         const { error: rpcError } = await supabase.rpc('save_repeatable_site_answer', payload);
         if (rpcError) {
-          console.error(`${debugPrefix} rpc prefill save failed`, {
+          debugError(`${debugPrefix} rpc prefill save failed`, {
             datapoint_id: target.datapointId,
             payload,
             error: rpcError,
@@ -4651,7 +4966,7 @@ export default function VsmeSectionClient() {
           continue;
         }
 
-        console.info(`${debugPrefix} rpc prefill save success`, {
+        debugInfo(`${debugPrefix} rpc prefill save success`, {
           datapoint_id: target.datapointId,
           payload,
         });
@@ -4660,7 +4975,7 @@ export default function VsmeSectionClient() {
       }
 
       if (cancelled || successfulQuestionIds.size === 0) {
-        console.info(`${debugPrefix} effect early return`, {
+        debugInfo(`${debugPrefix} effect early return`, {
           reason: cancelled ? 'effect_cancelled_after_rpc_loop' : 'no_successful_rpc_writes',
           successfulCount: successfulQuestionIds.size,
         });
@@ -4782,7 +5097,7 @@ export default function VsmeSectionClient() {
           }, {} as Record<string, LocalAnswer>),
       };
 
-      console.info(`${debugPrefix} first-site snapshot after local update`, {
+      debugInfo(`${debugPrefix} first-site snapshot after local update`, {
         instanceId,
         answers: Object.entries(updatedInstance).map(([questionId, answer]) => ({
           question_id: questionId,
@@ -5618,6 +5933,7 @@ export default function VsmeSectionClient() {
         }),
       );
       await maybeRecalculateB8TemporaryContracts(currentQuestion);
+      await maybeRecalculateB9AccidentRate(currentQuestion);
       await refreshCta();
       setSavingById((prev) => ({ ...prev, [questionId]: false }));
       setSavedAtById((prev) => ({ ...prev, [questionId]: Date.now() }));
@@ -5875,6 +6191,7 @@ export default function VsmeSectionClient() {
       await persistFlatDisclosureAnswer(payload);
       await triggerB3DerivedRecompute(currentQuestion);
       await maybeRecalculateB8TemporaryContracts(currentQuestion);
+      await maybeRecalculateB9AccidentRate(currentQuestion);
 
       setAnswersById((prev) => {
         const current = prev[questionId] ?? {};
@@ -5986,6 +6303,7 @@ export default function VsmeSectionClient() {
       }
     if (error) console.error('toggle NA on failed', error);
     else {
+      await maybeRecalculateB9AccidentRate(currentQuestion);
       setCta((prev) => applyOptimisticCtaSectionTransition(prev, currentQuestion, previousState, nextState));
       setAnswersById((prev) => ({
         ...prev,
@@ -6006,6 +6324,7 @@ export default function VsmeSectionClient() {
       );
       await triggerB3DerivedRecompute(currentQuestion);
       await maybeRecalculateB8TemporaryContracts(currentQuestion);
+      await maybeRecalculateB9AccidentRate(currentQuestion);
       await refreshCta();
     }
       
@@ -6303,6 +6622,7 @@ export default function VsmeSectionClient() {
       await syncOmittedSensitiveSummary();
       await triggerB3DerivedRecompute(currentQuestion, { includeDerivedTargets: !nextSensitive });
       await maybeRecalculateB8TemporaryContracts(currentQuestion);
+      await maybeRecalculateB9AccidentRate(currentQuestion);
       await refreshCta();
 
       setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
@@ -9820,6 +10140,1420 @@ export default function VsmeSectionClient() {
     }
   }, [b8TurnoverDraftByQuestionId, parseB8TurnoverDraftNumber, persistFlatDisclosureAnswer, refreshCta, reportId]);
 
+  const parseB10PayGapDraftNumber = useCallback((rawValue: unknown): number | null => {
+    const raw = String(rawValue ?? '').trim();
+    if (!raw) return null;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 0) return null;
+    return parsed;
+  }, []);
+
+  const persistB10PayGapDerivedAnswer = useCallback(async (question: any, questionId: string) => {
+    if (!reportId || !questionId) return;
+
+    const draft = b10PayGapDraftByQuestionId[questionId] ?? { male: '', female: '' };
+    const maleHourlyPay = parseB10PayGapDraftNumber(draft.male);
+    const femaleHourlyPay = parseB10PayGapDraftNumber(draft.female);
+
+    const currentLocal = (answersById[questionId] ?? {}) as LocalAnswer;
+    const state = resolveAnswerState(question, currentLocal);
+    const isOmitted = state === 'omitted';
+    const isNa = !isOmitted && state === 'na';
+
+    const existingJson = (((question as any)?.value_jsonb ?? {}) as Record<string, any>) || {};
+    const nextValueJsonb: Record<string, any> = {
+      ...existingJson,
+      source: 'system',
+      derived: true,
+      male_hourly_pay: maleHourlyPay,
+      female_hourly_pay: femaleHourlyPay,
+    };
+
+    if (isOmitted) {
+      nextValueJsonb.omitted_sensitive = true;
+      delete nextValueJsonb.na;
+    } else if (isNa) {
+      nextValueJsonb.na = true;
+      delete nextValueJsonb.omitted_sensitive;
+    } else {
+      delete nextValueJsonb.na;
+      delete nextValueJsonb.omitted_sensitive;
+    }
+
+    const canCalculate = !isOmitted
+      && !isNa
+      && maleHourlyPay !== null
+      && femaleHourlyPay !== null
+      && maleHourlyPay > 0;
+
+    const payGapNumeric = canCalculate
+      ? ((maleHourlyPay - femaleHourlyPay) / maleHourlyPay) * 100
+      : null;
+
+    setSavingById((prev) => ({ ...prev, [questionId]: true }));
+    setErrorById((prev) => ({ ...prev, [questionId]: null }));
+
+    try {
+      await persistFlatDisclosureAnswer({
+        report_id: reportId,
+        question_id: questionId,
+        value_text: null,
+        value_date: null,
+        value_boolean: null,
+        value_numeric: payGapNumeric,
+        value_jsonb: nextValueJsonb,
+      });
+
+      setAnswersById((prev) => ({
+        ...prev,
+        [questionId]: {
+          ...(prev[questionId] ?? {}),
+          value_numeric: payGapNumeric === null ? '' : String(payGapNumeric),
+          na: isNa,
+          omitted_sensitive: isOmitted,
+          source: 'system',
+        },
+      }));
+
+      setAllQuestions((prev) => prev.map((entry: any) => {
+        if (String(entry?.question_id ?? '') !== questionId) return entry;
+        return {
+          ...entry,
+          value_numeric: payGapNumeric,
+          value_text: null,
+          value_date: null,
+          value_boolean: null,
+          value_jsonb: nextValueJsonb,
+        };
+      }));
+
+      await refreshCta();
+      setSavedAtById((prev) => ({ ...prev, [questionId]: Date.now() }));
+    } catch (persistError: any) {
+      setErrorById((prev) => ({
+        ...prev,
+        [questionId]: persistError?.message ?? 'Failed to save derived pay gap.',
+      }));
+    } finally {
+      setSavingById((prev) => ({ ...prev, [questionId]: false }));
+    }
+  }, [answersById, b10PayGapDraftByQuestionId, parseB10PayGapDraftNumber, persistFlatDisclosureAnswer, refreshCta, reportId]);
+
+  const parseB10CollectiveCoverageDraftNumber = useCallback((rawValue: unknown): number | null => {
+    const raw = String(rawValue ?? '').trim();
+    if (!raw) return null;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 0) return null;
+    return parsed;
+  }, []);
+
+  const persistB10CollectiveCoverageDerivedAnswer = useCallback(async (question: any, questionId: string) => {
+    if (!reportId || !questionId) return;
+
+    const findQuestionByDatapoint = (targetDatapointId: string, sectionCodeFilter?: string) => {
+      const bySection = (allQuestions as any[]).find((q: any) => (
+        (
+          normalizeDatapointId((q as any)?.vsme_datapoint_id) === targetDatapointId
+          || normalizeDatapointId((q as any)?.code) === targetDatapointId
+        )
+        && (!sectionCodeFilter || String((q as any)?.section_code ?? '').toUpperCase() === sectionCodeFilter)
+      ));
+      if (bySection) return bySection;
+      return (allQuestions as any[]).find((q: any) => (
+        normalizeDatapointId((q as any)?.vsme_datapoint_id) === targetDatapointId
+        || normalizeDatapointId((q as any)?.code) === targetDatapointId
+      ));
+    };
+
+    const b1WorkforceQuestion = findQuestionByDatapoint(B1_TOTAL_EMPLOYEES_DATAPOINT_ID, 'B1');
+    const b1WorkforceQuestionId = String((b1WorkforceQuestion as any)?.question_id ?? '').trim();
+
+    const draft = b10CollectiveCoverageDraftByQuestionId[questionId] ?? { coveredEmployees: '' };
+    const coveredEmployees = parseB10CollectiveCoverageDraftNumber(draft.coveredEmployees);
+
+    const currentLocal = (answersById[questionId] ?? {}) as LocalAnswer;
+    const state = resolveAnswerState(question, currentLocal);
+    const isOmitted = state === 'omitted';
+    const isNa = !isOmitted && state === 'na';
+
+    const b1WorkforceLocal = b1WorkforceQuestionId ? ((answersById[b1WorkforceQuestionId] ?? {}) as LocalAnswer) : {};
+    const b1WorkforceState = resolveAnswerState(b1WorkforceQuestion, b1WorkforceLocal);
+    const b1ResolvedNumeric = getResolvedAnswerField(b1WorkforceQuestion, b1WorkforceLocal, 'value_numeric');
+    const b1Numeric = String(b1ResolvedNumeric ?? '').trim();
+    const b1WorkforceNumeric = b1Numeric && Number.isFinite(Number(b1Numeric)) ? Number(b1Numeric) : null;
+
+    const existingJson = (((question as any)?.value_jsonb ?? {}) as Record<string, any>) || {};
+    const nextValueJsonb: Record<string, any> = {
+      ...existingJson,
+      source: 'system',
+      derived: true,
+      covered_employees: coveredEmployees,
+      b1_workforce_value: b1WorkforceNumeric,
+    };
+
+    if (isOmitted) {
+      nextValueJsonb.omitted_sensitive = true;
+      delete nextValueJsonb.na;
+    } else if (isNa) {
+      nextValueJsonb.na = true;
+      delete nextValueJsonb.omitted_sensitive;
+    } else {
+      delete nextValueJsonb.na;
+      delete nextValueJsonb.omitted_sensitive;
+    }
+
+    const canCalculate = !isOmitted
+      && !isNa
+      && coveredEmployees !== null
+      && b1WorkforceState === 'answered'
+      && b1WorkforceNumeric !== null
+      && b1WorkforceNumeric > 0;
+
+    const coverageRateNumeric = canCalculate
+      ? ((coveredEmployees as number) / (b1WorkforceNumeric as number)) * 100
+      : null;
+
+    setSavingById((prev) => ({ ...prev, [questionId]: true }));
+    setErrorById((prev) => ({ ...prev, [questionId]: null }));
+
+    try {
+      await persistFlatDisclosureAnswer({
+        report_id: reportId,
+        question_id: questionId,
+        value_text: null,
+        value_date: null,
+        value_boolean: null,
+        value_numeric: coverageRateNumeric,
+        value_jsonb: nextValueJsonb,
+      });
+
+      setAnswersById((prev) => ({
+        ...prev,
+        [questionId]: {
+          ...(prev[questionId] ?? {}),
+          value_numeric: coverageRateNumeric === null ? '' : String(coverageRateNumeric),
+          na: isNa,
+          omitted_sensitive: isOmitted,
+          source: 'system',
+        },
+      }));
+
+      setAllQuestions((prev) => prev.map((entry: any) => {
+        if (String(entry?.question_id ?? '') !== questionId) return entry;
+        return {
+          ...entry,
+          value_numeric: coverageRateNumeric,
+          value_text: null,
+          value_date: null,
+          value_boolean: null,
+          value_jsonb: nextValueJsonb,
+        };
+      }));
+
+      await refreshCta();
+      setSavedAtById((prev) => ({ ...prev, [questionId]: Date.now() }));
+    } catch (persistError: any) {
+      setErrorById((prev) => ({
+        ...prev,
+        [questionId]: persistError?.message ?? 'Failed to save derived collective bargaining coverage.',
+      }));
+    } finally {
+      setSavingById((prev) => ({ ...prev, [questionId]: false }));
+    }
+  }, [allQuestions, answersById, b10CollectiveCoverageDraftByQuestionId, parseB10CollectiveCoverageDraftNumber, persistFlatDisclosureAnswer, refreshCta, reportId]);
+
+  const renderB9CustomBlock = (allB9QuestionsInput: any[]) => {
+    const resolveB9QuestionId = (q: any) => String(
+      (q as any)?.question_id
+      ?? (q as any)?.id
+      ?? (q as any)?.disclosure_question_id
+      ?? '',
+    ).trim();
+
+    const matchesB9Datapoint = (q: any, target: string) => {
+      const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id);
+      const questionCode = normalizeDatapointId((q as any)?.code);
+      return datapointId === target || questionCode === target;
+    };
+
+    const seenQuestionIds = new Set<string>();
+    const allB9Questions = allB9QuestionsInput.filter((q: any) => {
+      const questionId = resolveB9QuestionId(q);
+      if (!questionId || seenQuestionIds.has(questionId)) return false;
+      seenQuestionIds.add(questionId);
+      return true;
+    });
+
+    const findB9ByQuestionText = (snippet: string) => {
+      const target = String(snippet ?? '').trim().toLowerCase();
+      if (!target) return null;
+
+      return allB9Questions.find((q: any) => (
+        String((q as any)?.question_text ?? (q as any)?.title ?? '').toLowerCase().includes(target)
+      )) ?? null;
+    };
+
+    const accidentsQuestion =
+      allB9Questions.find((q: any) => matchesB9Datapoint(q, B9_RECORDABLE_ACCIDENTS_DATAPOINT_ID))
+      ?? (allQuestions as any[]).find((q: any) => matchesB9Datapoint(q, B9_RECORDABLE_ACCIDENTS_DATAPOINT_ID))
+      ?? findB9ByQuestionText('recordable work-related accidents')
+      ?? null;
+
+    const fatalitiesQuestion =
+      allB9Questions.find((q: any) => matchesB9Datapoint(q, B9_FATALITIES_DATAPOINT_ID))
+      ?? (allQuestions as any[]).find((q: any) => matchesB9Datapoint(q, B9_FATALITIES_DATAPOINT_ID))
+      ?? findB9ByQuestionText('fatalities as a result of work-related injuries')
+      ?? null;
+
+    const rateQuestion =
+      allB9Questions.find((q: any) => matchesB9Datapoint(q, B9_ACCIDENT_RATE_DATAPOINT_ID))
+      ?? (allQuestions as any[]).find((q: any) => matchesB9Datapoint(q, B9_ACCIDENT_RATE_DATAPOINT_ID))
+      ?? null;
+
+    const b1TotalEmployeesQuestion = (allQuestions as any[]).find((q: any) => (
+      matchesB9Datapoint(q, B1_TOTAL_EMPLOYEES_DATAPOINT_ID)
+      && String((q as any)?.section_code ?? '').toUpperCase() === 'B1'
+    )) ?? (allQuestions as any[]).find((q: any) => matchesB9Datapoint(q, B1_TOTAL_EMPLOYEES_DATAPOINT_ID)) ?? null;
+
+    const b1EmployeeBasisMetricQuestion = (allQuestions as any[]).find((q: any) => (
+      matchesB9Datapoint(q, B1_EMPLOYEE_BASIS_METRIC_DATAPOINT_ID)
+      && String((q as any)?.section_code ?? '').toUpperCase() === 'B1'
+    )) ?? (allQuestions as any[]).find((q: any) => matchesB9Datapoint(q, B1_EMPLOYEE_BASIS_METRIC_DATAPOINT_ID)) ?? null;
+
+    const b1EmployeeBasisMethodQuestion = (allQuestions as any[]).find((q: any) => (
+      matchesB9Datapoint(q, B1_EMPLOYEE_BASIS_METHOD_DATAPOINT_ID)
+      && String((q as any)?.section_code ?? '').toUpperCase() === 'B1'
+    )) ?? (allQuestions as any[]).find((q: any) => matchesB9Datapoint(q, B1_EMPLOYEE_BASIS_METHOD_DATAPOINT_ID)) ?? null;
+
+    const accidentsQuestionId = resolveB9QuestionId(accidentsQuestion);
+    const fatalitiesQuestionId = resolveB9QuestionId(fatalitiesQuestion);
+    const rateQuestionId = resolveB9QuestionId(rateQuestion);
+    const b1TotalEmployeesQuestionId = resolveB9QuestionId(b1TotalEmployeesQuestion);
+    const b1EmployeeBasisMetricQuestionId = resolveB9QuestionId(b1EmployeeBasisMetricQuestion);
+    const b1EmployeeBasisMethodQuestionId = resolveB9QuestionId(b1EmployeeBasisMethodQuestion);
+
+    const accidentsLocal = accidentsQuestionId ? (answersById[accidentsQuestionId] ?? {}) : {};
+    const fatalitiesLocal = fatalitiesQuestionId ? (answersById[fatalitiesQuestionId] ?? {}) : {};
+    const rateLocal = rateQuestionId ? (answersById[rateQuestionId] ?? {}) : {};
+    const b1TotalLocal = b1TotalEmployeesQuestionId ? (answersById[b1TotalEmployeesQuestionId] ?? {}) : {};
+    const b1MetricLocal = b1EmployeeBasisMetricQuestionId ? (answersById[b1EmployeeBasisMetricQuestionId] ?? {}) : {};
+    const b1MethodLocal = b1EmployeeBasisMethodQuestionId ? (answersById[b1EmployeeBasisMethodQuestionId] ?? {}) : {};
+
+    const accidentsState = resolveAnswerState(accidentsQuestion, accidentsLocal);
+    const fatalitiesState = resolveAnswerState(fatalitiesQuestion, fatalitiesLocal);
+    const rateState = resolveAnswerState(rateQuestion, rateLocal);
+    const b1TotalState = resolveAnswerState(b1TotalEmployeesQuestion, b1TotalLocal);
+
+    const parseQuestionNumericValue = (question: any, localAnswer?: LocalAnswer) => {
+      const localValue = String(localAnswer?.value_numeric ?? '').trim();
+      if (localValue) {
+        const parsed = Number(localValue);
+        if (Number.isFinite(parsed)) return parsed;
+      }
+      const questionValue = question?.value_numeric;
+      if (questionValue === null || questionValue === undefined || questionValue === '') return null;
+      const parsed = Number(questionValue);
+      return Number.isFinite(parsed) ? parsed : null;
+    };
+
+    const workforceNumeric = parseQuestionNumericValue(b1TotalEmployeesQuestion, b1TotalLocal);
+    const accidentsNumeric = parseQuestionNumericValue(accidentsQuestion, accidentsLocal);
+    const rateJson = (((rateQuestion as any)?.value_jsonb ?? {}) as Record<string, any>) || {};
+    const metadataHoursRaw = Number(rateJson.hours_per_fte);
+    const metadataHoursNumeric = Number.isFinite(metadataHoursRaw) && metadataHoursRaw > 0
+      ? metadataHoursRaw
+      : B9_HOURS_PER_FTE_DEFAULT;
+    const draftHoursRaw = String(b9HoursPerFteDraft ?? '').trim();
+    const draftHoursNumeric = draftHoursRaw.length > 0 && Number.isFinite(Number(draftHoursRaw))
+      ? Number(draftHoursRaw)
+      : null;
+    const hoursNumeric = draftHoursNumeric ?? metadataHoursNumeric;
+    const hoursDisplayValue = draftHoursRaw.length > 0 ? draftHoursRaw : String(metadataHoursNumeric);
+    const totalHoursNumeric = workforceNumeric !== null && hoursNumeric !== null ? workforceNumeric * hoursNumeric : null;
+    const rateNumeric = totalHoursNumeric !== null && totalHoursNumeric > 0 && accidentsNumeric !== null
+      ? (accidentsNumeric / totalHoursNumeric) * 200000
+      : null;
+
+    const getBasisMetricDisplay = () => {
+      const raw = String(getResolvedAnswerField(b1EmployeeBasisMetricQuestion, b1MetricLocal, 'value_text') ?? '').trim();
+      const normalized = normalizeDatapointId(raw);
+      if (normalized.includes('HEADCOUNT')) return 'Headcount';
+      if (normalized.includes('FTE') || normalized.includes('FULLTIMEEQUIVALENT')) return 'FTE';
+      return raw || '—';
+    };
+
+    const getBasisMethodDisplay = () => {
+      const raw = String(getResolvedAnswerField(b1EmployeeBasisMethodQuestion, b1MethodLocal, 'value_text') ?? '').trim();
+      const normalized = normalizeDatapointId(raw);
+      if (normalized.includes('AVERAGE')) return 'Average during reporting period';
+      if (normalized.includes('ENDOFPERIOD') || normalized.includes('ATTHEENDOFTHEPERIOD') || normalized.includes('ATTHEENDOFREPORTINGPERIOD') || normalized.includes('ENDOFREPORTINGPERIOD')) {
+        return 'End of reporting period';
+      }
+      return raw || '—';
+    };
+
+    const basisMetricDisplay = getBasisMetricDisplay();
+    const basisMethodDisplay = getBasisMethodDisplay();
+
+    const rateStatusMessage = (() => {
+      if (accidentsState === 'omitted' || b1TotalState === 'omitted') {
+        return 'The accident rate cannot be calculated because one or more required source values are unavailable (Section B1 workforce data or recordable accidents).';
+      }
+      if (accidentsState === 'na' || b1TotalState === 'na') {
+        return 'The accident rate cannot be calculated because one or more required source values are unavailable (Section B1 workforce data or recordable accidents).';
+      }
+      if (workforceNumeric === null) {
+        return 'Enter the B1 workforce figure to calculate the rate.';
+      }
+      if (accidentsNumeric === null) {
+        return 'Enter the number of recordable work-related accidents to calculate the rate.';
+      }
+      if (hoursNumeric === null || hoursNumeric <= 0) {
+        return 'Hours worked per full-time employee must be greater than 0.';
+      }
+      return null;
+    })();
+
+    const renderStatePill = (message: string, tone: 'amber' | 'slate') => (
+      <div className={[
+        'flex h-8 w-full items-center overflow-hidden whitespace-nowrap text-ellipsis rounded border px-2.5 text-xs font-medium',
+        tone === 'amber'
+          ? 'border-amber-200 bg-amber-50 text-amber-700'
+          : 'border-slate-200 bg-slate-50 text-slate-700',
+      ].join(' ')}>
+        {message}
+      </div>
+    );
+
+    const getB9UnitLabel = (question: any, fallback: string, options?: { suppressCount?: boolean }) => {
+      const rawUnit = String(question?.unit ?? '').trim().toUpperCase();
+      if (!rawUnit) {
+        if (options?.suppressCount === true && String(fallback).trim().toUpperCase() === 'COUNT') return '';
+        return fallback;
+      }
+      if (options?.suppressCount === true && rawUnit === 'COUNT') return '';
+      const resolved = CURRENCY_UNITS.includes(rawUnit as (typeof CURRENCY_UNITS)[number])
+        ? (reportCurrency ?? rawUnit)
+        : rawUnit;
+      return resolved.toUpperCase() === 'MWH' ? 'MWh' : resolved;
+    };
+
+    const renderB9ActionsCell = (
+      questionId: string,
+      isNa: boolean,
+      isSensitive: boolean,
+      options?: { showNa?: boolean; showMenu?: boolean },
+    ) => {
+      const showNa = options?.showNa !== false;
+      const showMenu = options?.showMenu === true;
+      const showSensitiveConfirm = pendingSensitiveConfirmById[questionId] === true;
+
+      if (!showNa && !showMenu) {
+        return <td className="px-3 py-2 border-b border-gray-200" />;
+      }
+
+      return (
+        <td className="pl-5 pr-3 py-2 border-b border-gray-200 align-middle">
+          <div className="relative flex h-8 w-full items-center justify-end gap-4" data-question-options-root>
+            {showSensitiveConfirm ? (
+              <div className="absolute right-0 top-9 z-30 w-[260px] rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
+                <div className="text-xs text-gray-700">Marking this question as sensitive/confidential will remove 'Not applicable'. Continue?</div>
+                <div className="mt-2 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => { void toggleSensitive(questionId, true, { clearNaOnMark: true }); }}
+                    className="rounded bg-gray-900 px-2 py-1 text-xs text-white hover:bg-gray-800"
+                  >
+                    Confirm
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }))}
+                    className="rounded border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            {showNa ? (
+              <label className={[
+                'inline-flex select-none items-center gap-2 whitespace-nowrap',
+                isSensitive ? 'cursor-not-allowed opacity-70' : 'cursor-pointer',
+              ].join(' ')}>
+                <span className="text-xs font-normal text-gray-500">Not applicable</span>
+                <div className={['relative', isSensitive ? 'cursor-not-allowed' : 'cursor-pointer'].join(' ')}>
+                  <input
+                    type="checkbox"
+                    checked={isNa}
+                    onChange={(e) => { void toggleNA(questionId, e.target.checked); }}
+                    disabled={isSensitive}
+                    className="peer sr-only"
+                  />
+                  <div className="h-4 w-8 rounded-full bg-gray-300 transition-colors peer-checked:bg-blue-600 peer-disabled:opacity-50" />
+                  <div className="absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white shadow transition-transform peer-checked:translate-x-4 peer-disabled:opacity-50" />
+                </div>
+              </label>
+            ) : null}
+
+            {showMenu ? (
+              <div className="relative shrink-0" data-question-options-root>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenQuestionOptionsId((current) => {
+                      const nextOpen = current === questionId ? null : questionId;
+                      if (nextOpen !== questionId) {
+                        setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
+                      }
+                      return nextOpen;
+                    });
+                  }}
+                  className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
+                  aria-label="Row options"
+                  title="Row options"
+                >
+                  <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
+                    <span className="h-1 w-1 rounded-full bg-current" />
+                    <span className="h-1 w-1 rounded-full bg-current" />
+                    <span className="h-1 w-1 rounded-full bg-current" />
+                  </span>
+                </button>
+
+                {openQuestionOptionsId === questionId && !showSensitiveConfirm ? (
+                  <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!isSensitive && isNa) {
+                          setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
+                          return;
+                        }
+                        void toggleSensitive(questionId, !isSensitive, { clearNaOnMark: true });
+                      }}
+                      className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
+                    >
+                      {isSensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        </td>
+      );
+    };
+
+    const renderB9InputRow = (
+      question: any,
+      questionId: string,
+      label: string,
+      helper: string,
+      options?: {
+        showNa?: boolean;
+        showMenu?: boolean;
+        fallbackValue?: string;
+        fallbackUnit?: string;
+        suppressCountUnit?: boolean;
+        forceEditableInput?: boolean;
+      },
+    ) => {
+      const effectiveQuestionId = String(questionId || resolveB9QuestionId(question) || '').trim();
+      const localAnswer = effectiveQuestionId ? ((answersById[effectiveQuestionId] ?? {}) as LocalAnswer) : {};
+      const state = resolveAnswerState(question, localAnswer);
+      const isNa = localAnswer.na === true;
+      const isSensitive = localAnswer.omitted_sensitive === true;
+      const resolvedNumeric = getResolvedAnswerField(question, localAnswer, 'value_numeric');
+      const displayValue = String(resolvedNumeric ?? '').trim();
+      const fallbackValue = String(options?.fallbackValue ?? '').trim();
+      const renderedValue = displayValue || fallbackValue;
+      const unitLabel = getB9UnitLabel(question, String(options?.fallbackUnit ?? '').trim(), {
+        suppressCount: options?.suppressCountUnit === true,
+      });
+      const showStatePill = options?.forceEditableInput !== true && (state === 'omitted' || state === 'na');
+
+      return (
+        <tr key={effectiveQuestionId || label} className="align-middle">
+          <td className="px-3 py-2 border-b border-gray-200">
+            <div className="text-sm font-medium text-gray-800">{label}</div>
+            <div className="mt-1 text-xs leading-5 text-gray-500">{helper}</div>
+          </td>
+          <td className="px-3 py-2 border-b border-gray-200">
+            {showStatePill && state === 'omitted' ? (
+              <div className="w-[120px] min-w-[120px]">{renderStatePill('Omitted', 'amber')}</div>
+            ) : showStatePill && state === 'na' ? (
+              <div className="w-[120px] min-w-[120px]">{renderStatePill('Not applicable', 'slate')}</div>
+            ) : (
+              <div className="flex min-w-0 items-center gap-2">
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={0}
+                  step="1"
+                  value={renderedValue}
+                  onChange={(e) => {
+                    const nextValue = e.target.value;
+                    if (!effectiveQuestionId) return;
+                    setAnswersById((prev) => ({
+                      ...prev,
+                      [effectiveQuestionId]: {
+                        ...(prev[effectiveQuestionId] ?? {}),
+                        value_numeric: nextValue,
+                      },
+                    }));
+                  }}
+                  onBlur={(e) => {
+                    if (!effectiveQuestionId) return;
+                    const nextValue = String(e.target.value ?? '').trim();
+                    void saveAnswer(effectiveQuestionId, 'number', nextValue || fallbackValue || '');
+                  }}
+                  className="h-8 w-[120px] min-w-[120px] rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                  placeholder={fallbackValue || '0'}
+                />
+                {unitLabel ? <span className="shrink-0 text-xs text-gray-500">{unitLabel}</span> : null}
+              </div>
+            )}
+          </td>
+          {renderB9ActionsCell(effectiveQuestionId, isNa, isSensitive, { showNa: options?.showNa !== false, showMenu: options?.showMenu === true })}
+        </tr>
+      );
+    };
+
+    const saveB9HoursPerFte = async (rawValue: string) => {
+      const trimmed = String(rawValue ?? '').trim();
+      const parsed = Number(trimmed);
+      const nextHours = Number.isFinite(parsed) && parsed > 0
+        ? parsed
+        : B9_HOURS_PER_FTE_DEFAULT;
+
+      setB9HoursPerFteDraft(String(nextHours));
+      await persistB9AccidentRateFromInputs({ hoursPerFteOverride: nextHours });
+    };
+
+    const renderB9DerivedPanel = () => {
+      const rateValue = rateNumeric === null ? '—' : rateNumeric.toLocaleString(undefined, { maximumFractionDigits: 2 });
+      const basisSummary = `${basisMetricDisplay} · ${basisMethodDisplay}`;
+      const workforceLabel = workforceNumeric === null ? '—' : workforceNumeric.toLocaleString();
+      const totalHoursLabel = totalHoursNumeric === null ? '—' : totalHoursNumeric.toLocaleString();
+      const sourceHoursLabel = hoursNumeric === null ? '—' : hoursNumeric.toLocaleString();
+      const totalHoursDisplay = totalHoursNumeric === null ? '—' : `${totalHoursLabel} hours`;
+      const rateDisplay = (accidentsState === 'omitted' || b1TotalState === 'omitted')
+        ? 'Omitted'
+        : (accidentsState === 'na' || b1TotalState === 'na')
+          ? 'Not applicable'
+          : rateNumeric === null
+            ? '—'
+            : `${rateValue} accidents / 100 FTE / year`;
+
+      return (
+        <div className="space-y-2 px-1 pt-2">
+          <div className="rounded border border-gray-200 bg-gray-50/70 px-3 py-2">
+            <div className="text-[11px] font-bold uppercase tracking-wide text-gray-600">Derived values</div>
+
+            <div className="mt-2 space-y-1.5">
+              <div className="grid grid-cols-[minmax(0,1fr)_220px] items-center gap-2 text-xs text-gray-700">
+                <span>Estimated total hours worked</span>
+                <span className="whitespace-nowrap text-right tabular-nums font-medium text-gray-900">{totalHoursDisplay}</span>
+              </div>
+
+              <div className="grid grid-cols-[minmax(0,1fr)_220px] items-center gap-2 text-xs text-gray-800">
+                <span className="font-semibold">Accident rate</span>
+                <span className="whitespace-nowrap text-right tabular-nums font-semibold text-gray-900">{rateDisplay}</span>
+              </div>
+
+              {rateStatusMessage ? (
+                <div className="pt-0.5 text-xs leading-5 text-slate-600">{rateStatusMessage}</div>
+              ) : null}
+            </div>
+
+            <div className="my-2 border-t border-gray-200" />
+
+            <div className="text-xs font-semibold text-gray-700">Calculation basis</div>
+            <div className="mt-1 space-y-1 text-xs leading-5 text-gray-600">
+              <div>✓ Workforce metric: {basisSummary}</div>
+              <div>✓ Estimated hours: {workforceLabel} × {sourceHoursLabel} = {totalHoursLabel}</div>
+              <div>✓ Rate: (Accidents / Total hours worked) × 200,000</div>
+              <div>✓ 200,000 hours = 100 FTE × 2,000 hours/FTE/year</div>
+            </div>
+          </div>
+
+        </div>
+      );
+    };
+
+    return (
+      <div className="mx-auto max-w-[860px] space-y-4">
+        <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
+          <div className="border-b border-gray-100 px-1 pb-2 text-base font-semibold text-gray-900">Workforce health & safety</div>
+
+          <div className="overflow-x-auto px-1">
+            <table className="w-full table-fixed border-separate border-spacing-0 text-left text-xs text-gray-900">
+              <colgroup>
+                <col className="w-[48%]" />
+                <col className="w-[28%]" />
+                <col className="w-[24%]" />
+              </colgroup>
+              <tbody>
+                {renderB9InputRow(
+                  accidentsQuestion,
+                  accidentsQuestionId,
+                  'Number of recordable work-related accidents',
+                  'Recordable work-related accidents during the reporting period.',
+                  { showNa: true, showMenu: true, fallbackUnit: 'COUNT', suppressCountUnit: true },
+                )}
+
+                {renderB9InputRow(
+                  fatalitiesQuestion,
+                  fatalitiesQuestionId,
+                  'Number of fatalities as a result of work-related injuries and work-related ill health',
+                  'Fatalities resulting from work-related injuries or work-related ill health.',
+                  { showNa: true, showMenu: true, fallbackUnit: 'COUNT', suppressCountUnit: true },
+                )}
+
+                <tr key="b9-hours-per-fte" className="align-middle">
+                  <td className="px-3 py-2 border-b border-gray-200">
+                    <div className="text-sm font-medium text-gray-800">Number of hours worked by one full-time employee in the reporting period</div>
+                    <div className="mt-1 text-xs leading-5 text-gray-500">Default 2,000 hours. Adjust if a different annual working-time basis is used.</div>
+                  </td>
+                  <td className="px-3 py-2 border-b border-gray-200">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min={0}
+                        step="1"
+                        value={hoursDisplayValue}
+                        onChange={(e) => {
+                          setB9HoursPerFteDraft(e.target.value);
+                        }}
+                        onBlur={(e) => {
+                          void saveB9HoursPerFte(e.target.value);
+                        }}
+                        className="h-8 w-[120px] min-w-[120px] rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                        placeholder={String(B9_HOURS_PER_FTE_DEFAULT)}
+                      />
+                      <span className="shrink-0 text-xs text-gray-500">HOURS</span>
+                    </div>
+                  </td>
+                  <td className="px-3 py-2 border-b border-gray-200" />
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          {renderB9DerivedPanel()}
+        </div>
+      </div>
+    );
+  };
+
+  const renderB10CustomBlock = (allB10QuestionsInput: any[]) => {
+    const resolveB10QuestionId = (q: any) => String(
+      (q as any)?.question_id
+      ?? (q as any)?.id
+      ?? (q as any)?.disclosure_question_id
+      ?? '',
+    ).trim();
+
+    const matchesB10Datapoint = (q: any, target: string) => {
+      const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id);
+      const questionCode = normalizeDatapointId((q as any)?.code);
+      return datapointId === target || questionCode === target;
+    };
+
+    const seenQuestionIds = new Set<string>();
+    const allB10Questions = allB10QuestionsInput.filter((q: any) => {
+      const questionId = resolveB10QuestionId(q);
+      if (!questionId || seenQuestionIds.has(questionId)) return false;
+      seenQuestionIds.add(questionId);
+      return String((q as any)?.section_code ?? '').toUpperCase() === 'B10';
+    });
+
+    const minimumWageQuestion = allB10Questions.find((q: any) => matchesB10Datapoint(q, B10_MINIMUM_WAGE_DATAPOINT_ID)) ?? null;
+    const payGapQuestion = allB10Questions.find((q: any) => matchesB10Datapoint(q, B10_PAY_GAP_DATAPOINT_ID)) ?? null;
+    const collectiveBargainingQuestion = allB10Questions.find((q: any) => matchesB10Datapoint(q, B10_COLLECTIVE_BARGAINING_DATAPOINT_ID)) ?? null;
+    const trainingMaleQuestion = allB10Questions.find((q: any) => matchesB10Datapoint(q, B10_TRAINING_MALE_DATAPOINT_ID)) ?? null;
+    const trainingFemaleQuestion = allB10Questions.find((q: any) => matchesB10Datapoint(q, B10_TRAINING_FEMALE_DATAPOINT_ID)) ?? null;
+    const trainingOtherQuestion = allB10Questions.find((q: any) => matchesB10Datapoint(q, B10_TRAINING_OTHER_GENDER_DATAPOINT_ID)) ?? null;
+    const trainingNonReportedQuestion = allB10Questions.find((q: any) => matchesB10Datapoint(q, B10_TRAINING_NON_REPORTED_GENDER_DATAPOINT_ID)) ?? null;
+
+    const payGapQuestionId = resolveB10QuestionId(payGapQuestion);
+    const collectiveBargainingQuestionId = resolveB10QuestionId(collectiveBargainingQuestion);
+    const payGapLocal = payGapQuestionId ? ((answersById[payGapQuestionId] ?? {}) as LocalAnswer) : {};
+    const collectiveBargainingLocal = collectiveBargainingQuestionId ? ((answersById[collectiveBargainingQuestionId] ?? {}) as LocalAnswer) : {};
+    const payGapState = resolveAnswerState(payGapQuestion, payGapLocal);
+    const collectiveBargainingState = resolveAnswerState(collectiveBargainingQuestion, collectiveBargainingLocal);
+    const payGapIsNa = getResolvedAnswerField(payGapQuestion, payGapLocal, 'na') === true;
+    const payGapIsSensitive = getResolvedAnswerField(payGapQuestion, payGapLocal, 'omitted_sensitive') === true;
+    const collectiveBargainingIsNa = getResolvedAnswerField(collectiveBargainingQuestion, collectiveBargainingLocal, 'na') === true;
+    const collectiveBargainingIsSensitive = getResolvedAnswerField(collectiveBargainingQuestion, collectiveBargainingLocal, 'omitted_sensitive') === true;
+    const payGapJson = (((payGapQuestion as any)?.value_jsonb ?? {}) as Record<string, any>) || {};
+    const collectiveBargainingJson = (((collectiveBargainingQuestion as any)?.value_jsonb ?? {}) as Record<string, any>) || {};
+    const payGapDraft = payGapQuestionId
+      ? (b10PayGapDraftByQuestionId[payGapQuestionId] ?? {
+        male: payGapJson.male_hourly_pay != null ? String(payGapJson.male_hourly_pay) : '',
+        female: payGapJson.female_hourly_pay != null ? String(payGapJson.female_hourly_pay) : '',
+      })
+      : { male: '', female: '' };
+    const collectiveBargainingDraft = collectiveBargainingQuestionId
+      ? (b10CollectiveCoverageDraftByQuestionId[collectiveBargainingQuestionId] ?? {
+        coveredEmployees: collectiveBargainingJson.covered_employees != null ? String(collectiveBargainingJson.covered_employees) : '',
+      })
+      : { coveredEmployees: '' };
+
+    const b1WorkforceQuestion = (allQuestions as any[]).find((q: any) => (
+      matchesB10Datapoint(q, B1_TOTAL_EMPLOYEES_DATAPOINT_ID)
+      && String((q as any)?.section_code ?? '').toUpperCase() === 'B1'
+    )) ?? (allQuestions as any[]).find((q: any) => matchesB10Datapoint(q, B1_TOTAL_EMPLOYEES_DATAPOINT_ID)) ?? null;
+    const b1WorkforceQuestionId = resolveB10QuestionId(b1WorkforceQuestion);
+    const b1WorkforceLocal = b1WorkforceQuestionId ? ((answersById[b1WorkforceQuestionId] ?? {}) as LocalAnswer) : {};
+    const b1WorkforceState = resolveAnswerState(b1WorkforceQuestion, b1WorkforceLocal);
+
+    const parseDraftNumber = (raw: string) => {
+      const parsed = Number(String(raw ?? '').trim());
+      return Number.isFinite(parsed) ? parsed : null;
+    };
+
+    const maleHourlyPay = parseDraftNumber(payGapDraft.male);
+    const femaleHourlyPay = parseDraftNumber(payGapDraft.female);
+    const coveredEmployees = parseDraftNumber(collectiveBargainingDraft.coveredEmployees);
+    const workforceResolvedNumeric = getResolvedAnswerField(b1WorkforceQuestion, b1WorkforceLocal, 'value_numeric');
+    const workforceNumericRaw = String(workforceResolvedNumeric ?? '').trim();
+    const workforceNumeric = workforceNumericRaw && Number.isFinite(Number(workforceNumericRaw)) ? Number(workforceNumericRaw) : null;
+    const derivedPayGapNumeric = maleHourlyPay !== null && femaleHourlyPay !== null && maleHourlyPay > 0
+      ? ((maleHourlyPay - femaleHourlyPay) / maleHourlyPay) * 100
+      : null;
+    const derivedCoverageNumeric = coveredEmployees !== null && workforceNumeric !== null && workforceNumeric > 0
+      ? (coveredEmployees / workforceNumeric) * 100
+      : null;
+
+    const longNaDisplayText = 'Marked as Not applicable (answer preserved).';
+    const longOmittedDisplayText = 'Omitted due to sensitive/confidential information.';
+
+    const getUnitLabel = (question: any, fallback?: string) => {
+      const rawUnit = String(question?.unit ?? '').trim();
+      if (!rawUnit) return String(fallback ?? '').trim();
+      const normalizedUnit = rawUnit.toUpperCase();
+      const resolved = CURRENCY_UNITS.includes(normalizedUnit as (typeof CURRENCY_UNITS)[number])
+        ? (reportCurrency ?? normalizedUnit)
+        : rawUnit;
+      return String(resolved).toUpperCase() === 'MWH' ? 'MWh' : String(resolved);
+    };
+
+    const renderActionsCell = (
+      questionId: string,
+      isNa: boolean,
+      isSensitive: boolean,
+      options?: { showNa?: boolean; showMenu?: boolean },
+    ) => {
+      const showNa = options?.showNa !== false;
+      const showMenu = options?.showMenu === true;
+      const showSensitiveConfirm = pendingSensitiveConfirmById[questionId] === true;
+
+      if (!showNa && !showMenu) {
+        return <td className="px-3 py-2 border-b border-gray-200" />;
+      }
+
+      return (
+        <td className="px-3 py-2 border-b border-gray-200 align-middle">
+          <div className="relative flex h-8 items-center justify-end gap-2" data-question-options-root>
+            {showSensitiveConfirm ? (
+              <div className="absolute right-0 top-9 z-30 w-[260px] rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
+                <div className="text-xs text-gray-700">Marking this question as sensitive/confidential will remove 'Not applicable'. Continue?</div>
+                <div className="mt-2 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await toggleSensitive(questionId, true, { clearNaOnMark: true });
+                      if (questionId === payGapQuestionId) {
+                        await persistB10PayGapDerivedAnswer(payGapQuestion, questionId);
+                      }
+                    }}
+                    className="rounded bg-gray-900 px-2 py-1 text-xs text-white hover:bg-gray-800"
+                  >
+                    Confirm
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }))}
+                    className="rounded border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            {showNa ? (
+              <label className={[
+                'inline-flex select-none items-center gap-2 whitespace-nowrap',
+                isSensitive ? 'cursor-not-allowed opacity-70' : 'cursor-pointer',
+              ].join(' ')}>
+                <span className="text-xs font-normal text-gray-500">Not applicable</span>
+                <div className={['relative', isSensitive ? 'cursor-not-allowed' : 'cursor-pointer'].join(' ')}>
+                  <input
+                    type="checkbox"
+                    checked={isNa}
+                    onChange={async (e) => {
+                      await toggleNA(questionId, e.target.checked);
+                      if (questionId === payGapQuestionId) {
+                        await persistB10PayGapDerivedAnswer(payGapQuestion, questionId);
+                      }
+                    }}
+                    disabled={isSensitive}
+                    className="peer sr-only"
+                  />
+                  <div className="h-4 w-8 rounded-full bg-gray-300 transition-colors peer-checked:bg-blue-600 peer-disabled:opacity-50" />
+                  <div className="absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white shadow transition-transform peer-checked:translate-x-4 peer-disabled:opacity-50" />
+                </div>
+              </label>
+            ) : null}
+
+            {showMenu ? (
+              <div className="relative shrink-0" data-question-options-root>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenQuestionOptionsId((current) => {
+                      const nextOpen = current === questionId ? null : questionId;
+                      if (nextOpen !== questionId) {
+                        setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
+                      }
+                      return nextOpen;
+                    });
+                  }}
+                  className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
+                  aria-label="Row options"
+                  title="Row options"
+                >
+                  <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
+                    <span className="h-1 w-1 rounded-full bg-current" />
+                    <span className="h-1 w-1 rounded-full bg-current" />
+                    <span className="h-1 w-1 rounded-full bg-current" />
+                  </span>
+                </button>
+
+                {openQuestionOptionsId === questionId && !showSensitiveConfirm ? (
+                  <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!isSensitive && isNa) {
+                          setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
+                          return;
+                        }
+                        await toggleSensitive(questionId, !isSensitive, { clearNaOnMark: true });
+                        if (questionId === payGapQuestionId) {
+                          await persistB10PayGapDerivedAnswer(payGapQuestion, questionId);
+                        }
+                      }}
+                      className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
+                    >
+                      {isSensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        </td>
+      );
+    };
+
+    const renderPayGapHeaderActions = (
+      questionId: string,
+      isNa: boolean,
+      isSensitive: boolean,
+    ) => {
+      if (!questionId) return null;
+      const showSensitiveConfirm = pendingSensitiveConfirmById[questionId] === true;
+
+      return (
+        <div className="relative flex items-center justify-end gap-2" data-question-options-root>
+          {showSensitiveConfirm ? (
+            <div className="absolute right-0 top-9 z-30 w-[260px] rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
+              <div className="text-xs text-gray-700">Marking this question as sensitive/confidential will remove 'Not applicable'. Continue?</div>
+              <div className="mt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await toggleSensitive(questionId, true, { clearNaOnMark: true });
+                  }}
+                  className="rounded bg-gray-900 px-2 py-1 text-xs text-white hover:bg-gray-800"
+                >
+                  Confirm
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }))}
+                  className="rounded border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          <label className={[
+            'inline-flex select-none items-center gap-2 whitespace-nowrap',
+            isSensitive ? 'cursor-not-allowed opacity-70' : 'cursor-pointer',
+          ].join(' ')}>
+            <span className="text-xs font-normal text-gray-500">Not applicable</span>
+            <div className={['relative', isSensitive ? 'cursor-not-allowed' : 'cursor-pointer'].join(' ')}>
+              <input
+                type="checkbox"
+                checked={isNa}
+                onChange={async (e) => {
+                  await toggleNA(questionId, e.target.checked);
+                }}
+                disabled={isSensitive}
+                className="peer sr-only"
+              />
+              <div className="h-4 w-8 rounded-full bg-gray-300 transition-colors peer-checked:bg-blue-600 peer-disabled:opacity-50" />
+              <div className="absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white shadow transition-transform peer-checked:translate-x-4 peer-disabled:opacity-50" />
+            </div>
+          </label>
+
+          <div className="relative shrink-0" data-question-options-root>
+            <button
+              type="button"
+              onClick={() => {
+                setOpenQuestionOptionsId((current) => {
+                  const nextOpen = current === questionId ? null : questionId;
+                  if (nextOpen !== questionId) {
+                    setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
+                  }
+                  return nextOpen;
+                });
+              }}
+              className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
+              aria-label="Row options"
+              title="Row options"
+            >
+              <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
+                <span className="h-1 w-1 rounded-full bg-current" />
+                <span className="h-1 w-1 rounded-full bg-current" />
+                <span className="h-1 w-1 rounded-full bg-current" />
+              </span>
+            </button>
+
+            {openQuestionOptionsId === questionId && !showSensitiveConfirm ? (
+              <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!isSensitive && isNa) {
+                      setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
+                      return;
+                    }
+                    await toggleSensitive(questionId, !isSensitive, { clearNaOnMark: true });
+                  }}
+                  className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
+                >
+                  {isSensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      );
+    };
+
+    const renderTrainingRow = (question: any, label: string) => {
+      const questionId = resolveB10QuestionId(question);
+      if (!questionId) {
+        return (
+          <tr key={label} className="align-middle">
+            <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">{label}</td>
+            <td className="px-3 py-2 border-b border-gray-200 text-xs text-gray-500">Question not configured</td>
+            <td className="px-3 py-2 border-b border-gray-200" />
+          </tr>
+        );
+      }
+
+      const localAnswer = (answersById[questionId] ?? {}) as LocalAnswer;
+      const state = resolveAnswerState(question, localAnswer);
+      const isNa = localAnswer.na === true;
+      const isSensitive = localAnswer.omitted_sensitive === true;
+      const resolvedNumeric = getResolvedAnswerField(question, localAnswer, 'value_numeric');
+      const displayValue = String(resolvedNumeric ?? '').trim();
+      const unitLabel = getUnitLabel(question);
+
+      return (
+        <tr key={questionId} className="align-middle">
+          <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">{label}</td>
+          <td className="px-3 py-2 border-b border-gray-200">
+            {state === 'omitted' ? (
+              <div className="h-8 w-[120px] min-w-[120px] rounded border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-700">Omitted</div>
+            ) : state === 'na' ? (
+              <div className="h-8 w-[120px] min-w-[120px] rounded border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700">Not applicable</div>
+            ) : (
+              <div className="flex min-w-0 items-center justify-start gap-3 pr-5">
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={0}
+                  step="1"
+                  value={displayValue}
+                  onChange={(e) => {
+                    const nextValue = e.target.value;
+                    setAnswersById((prev) => ({
+                      ...prev,
+                      [questionId]: {
+                        ...(prev[questionId] ?? {}),
+                        value_numeric: nextValue,
+                      },
+                    }));
+                  }}
+                  onBlur={(e) => {
+                    void saveAnswer(questionId, 'number', String(e.target.value ?? '').trim());
+                  }}
+                  className="h-8 w-[112px] min-w-[112px] rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                  placeholder="0"
+                />
+                {unitLabel ? <span className="min-w-[42px] shrink-0 text-left text-xs text-gray-500">{unitLabel}</span> : null}
+              </div>
+            )}
+          </td>
+          {renderActionsCell(questionId, isNa, isSensitive, { showNa: true, showMenu: true })}
+        </tr>
+      );
+    };
+
+    const payGapDisplay = payGapState === 'omitted'
+      ? 'Omitted'
+      : payGapState === 'na'
+        ? 'Not applicable'
+        : derivedPayGapNumeric === null
+          ? '—'
+          : `${derivedPayGapNumeric.toLocaleString(undefined, { maximumFractionDigits: 2 })}%`;
+    const payGapInputsHidden = payGapState === 'omitted' || payGapState === 'na';
+
+    const collectiveCoverageDisplay = collectiveBargainingState === 'omitted'
+      ? 'Omitted'
+      : collectiveBargainingState === 'na'
+        ? 'Not applicable'
+        : derivedCoverageNumeric === null
+          ? '—'
+          : `${derivedCoverageNumeric.toLocaleString(undefined, { maximumFractionDigits: 2 })}%`;
+    const collectiveInputsHidden = collectiveBargainingState === 'omitted' || collectiveBargainingState === 'na';
+
+    const collectiveStatusMessage = (() => {
+      if (collectiveBargainingState === 'omitted' || collectiveBargainingState === 'na') return null;
+      if (coveredEmployees === null) return 'Enter covered employees to calculate collective bargaining coverage.';
+      if (coveredEmployees < 0) return 'Covered employees must be 0 or greater.';
+      if (b1WorkforceState !== 'answered' || workforceNumeric === null || workforceNumeric <= 0) {
+        return 'B1 total workforce must be answered with a value greater than 0 to calculate coverage.';
+      }
+      return null;
+    })();
+
+    const collectiveCoverageWarning = (
+      collectiveBargainingState !== 'omitted'
+      && collectiveBargainingState !== 'na'
+      && coveredEmployees !== null
+      && workforceNumeric !== null
+      && workforceNumeric > 0
+      && coveredEmployees > workforceNumeric
+    )
+      ? 'Covered employees are higher than B1 total workforce. Please review the values.'
+      : null;
+
+    const allB10Total = Math.max(1, allB10Questions.length);
+    const findIndex = (question: any) => {
+      const questionId = resolveB10QuestionId(question);
+      const idx = allB10Questions.findIndex((entry: any) => resolveB10QuestionId(entry) === questionId);
+      return idx >= 0 ? idx : 0;
+    };
+
+    const remainingB10Questions = allB10Questions.filter((q: any) => {
+      const isMinimumWage = matchesB10Datapoint(q, B10_MINIMUM_WAGE_DATAPOINT_ID);
+      const isPayGap = matchesB10Datapoint(q, B10_PAY_GAP_DATAPOINT_ID);
+      const isCollective = matchesB10Datapoint(q, B10_COLLECTIVE_BARGAINING_DATAPOINT_ID);
+      const isTrainingMale = matchesB10Datapoint(q, B10_TRAINING_MALE_DATAPOINT_ID);
+      const isTrainingFemale = matchesB10Datapoint(q, B10_TRAINING_FEMALE_DATAPOINT_ID);
+      const isTrainingOther = matchesB10Datapoint(q, B10_TRAINING_OTHER_GENDER_DATAPOINT_ID);
+      const isTrainingNonReported = matchesB10Datapoint(q, B10_TRAINING_NON_REPORTED_GENDER_DATAPOINT_ID);
+      const isTurnoverArtifact = matchesB10Datapoint(q, B8_EMPLOYEE_TURNOVER_RATE_DATAPOINT_ID);
+      return !isMinimumWage && !isPayGap && !isCollective && !isTrainingMale && !isTrainingFemale && !isTrainingOther && !isTrainingNonReported && !isTurnoverArtifact;
+    });
+
+    return (
+      <div className="mx-auto max-w-[640px] space-y-4">
+        <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
+          <div className="flex items-center justify-between gap-3 border-b border-gray-100 px-1 pb-2">
+            <div className="text-base font-semibold text-gray-900">Pay gap</div>
+            {renderPayGapHeaderActions(payGapQuestionId, payGapIsNa, payGapIsSensitive)}
+          </div>
+
+          {!payGapInputsHidden ? (
+            <div className="px-1 text-xs leading-5 text-gray-500">
+              Enter the average hourly pay for male and female employees. The pay gap is calculated automatically.
+            </div>
+          ) : null}
+
+          {!payGapInputsHidden ? (
+            <div className="overflow-x-auto px-1">
+              <table className="w-full table-fixed border-separate border-spacing-0 text-left text-xs text-gray-900">
+                <colgroup>
+                  <col className="w-[64%]" />
+                  <col className="w-[36%]" />
+                </colgroup>
+                <tbody>
+                  <tr className="align-middle">
+                    <td className="px-3 py-2 border-b border-gray-200">
+                      <div className="text-sm font-medium text-gray-800">Average hourly pay level of male employees</div>
+                    </td>
+                    <td className="px-3 py-2 border-b border-gray-200">
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        min={0}
+                        step="0.01"
+                        value={payGapDraft.male}
+                        onChange={(e) => {
+                          if (!payGapQuestionId) return;
+                          setB10PayGapDraftByQuestionId((prev) => ({
+                            ...prev,
+                            [payGapQuestionId]: {
+                              ...(prev[payGapQuestionId] ?? { male: '', female: '' }),
+                              male: e.target.value,
+                            },
+                          }));
+                        }}
+                        onBlur={async () => {
+                          if (!payGapQuestionId) return;
+                          await persistB10PayGapDerivedAnswer(payGapQuestion, payGapQuestionId);
+                        }}
+                        className="h-8 w-[140px] min-w-[140px] rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                        placeholder="0"
+                      />
+                    </td>
+                  </tr>
+
+                  <tr className="align-middle">
+                    <td className="px-3 py-2 border-b border-gray-200">
+                      <div className="text-sm font-medium text-gray-800">Average hourly pay level of female employees</div>
+                    </td>
+                    <td className="px-3 py-2 border-b border-gray-200">
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        min={0}
+                        step="0.01"
+                        value={payGapDraft.female}
+                        onChange={(e) => {
+                          if (!payGapQuestionId) return;
+                          setB10PayGapDraftByQuestionId((prev) => ({
+                            ...prev,
+                            [payGapQuestionId]: {
+                              ...(prev[payGapQuestionId] ?? { male: '', female: '' }),
+                              female: e.target.value,
+                            },
+                          }));
+                        }}
+                        onBlur={async () => {
+                          if (!payGapQuestionId) return;
+                          await persistB10PayGapDerivedAnswer(payGapQuestion, payGapQuestionId);
+                        }}
+                        className="h-8 w-[140px] min-w-[140px] rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                        placeholder="0"
+                      />
+                    </td>
+                  </tr>
+
+                  <tr className="align-middle">
+                    <td className="px-3 py-2">
+                      <div className="text-sm font-semibold text-gray-800">Pay gap (%)</div>
+                    </td>
+                    <td className="px-3 py-2">
+                      <div className="text-sm font-semibold tabular-nums text-gray-900">{payGapDisplay}</div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          ) : null}
+
+          {payGapInputsHidden ? (
+            <div className="px-1 pt-2">
+              {payGapState === 'omitted' ? (
+                <div className="w-full rounded border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs font-medium leading-5 text-amber-700">Omitted due to sensitive/confidential information.</div>
+              ) : payGapState === 'na' ? (
+                <div className="w-full rounded border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-medium leading-5 text-slate-700">Marked as Not applicable (answer preserved).</div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {!payGapInputsHidden ? (
+            <div className="space-y-2 px-1 pt-2">
+              <div className="rounded border border-gray-200 bg-gray-50/70 px-3 py-2">
+                <div className="text-xs font-semibold text-gray-700">Methodology</div>
+                <div className="mt-1 text-xs leading-5 text-gray-600">Pay gap (%) = ((Male hourly pay − Female hourly pay) / Male hourly pay) × 100</div>
+              </div>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
+          <div className="border-b border-gray-100 px-1 pb-2 text-base font-semibold text-gray-900">Training hours</div>
+
+          <div className="px-1 text-xs leading-5 text-gray-500">
+            Report the average annual training hours per employee (FTE) by gender. Gender categories follow the workforce breakdown reported in Section B8.
+          </div>
+
+          <div className="overflow-x-auto px-1">
+            <table className="w-full table-fixed border-separate border-spacing-0 text-left text-xs text-gray-900">
+              <colgroup>
+                <col className="w-[40%]" />
+                <col className="w-[38%]" />
+                <col className="w-[22%]" />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th className="px-3 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Gender</th>
+                  <th className="px-3 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Training hours per employee (FTE)</th>
+                  <th className="px-3 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200" aria-hidden="true" />
+                </tr>
+              </thead>
+              <tbody>
+                {renderTrainingRow(trainingMaleQuestion, 'Male')}
+                {renderTrainingRow(trainingFemaleQuestion, 'Female')}
+                {renderTrainingRow(trainingOtherQuestion, 'Other')}
+                {renderTrainingRow(trainingNonReportedQuestion, 'Not reported')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
+          <div className="flex items-center justify-between gap-3 border-b border-gray-100 px-1 pb-2">
+            <div className="text-base font-semibold text-gray-900">Collective bargaining coverage</div>
+            {renderPayGapHeaderActions(collectiveBargainingQuestionId, collectiveBargainingIsNa, collectiveBargainingIsSensitive)}
+          </div>
+
+          {!collectiveInputsHidden ? (
+            <div className="px-1 text-xs leading-5 text-gray-500">
+              Enter the number of employees covered by collective bargaining agreements. Use the same workforce basis as reported in Section B1 where applicable.
+            </div>
+          ) : null}
+
+          {!collectiveInputsHidden ? (
+            <div className="overflow-x-auto px-1">
+              <table className="w-full table-fixed border-separate border-spacing-0 text-left text-xs text-gray-900">
+                <colgroup>
+                  <col className="w-[64%]" />
+                  <col className="w-[36%]" />
+                </colgroup>
+                <tbody>
+                  <tr className="align-middle">
+                    <td className="px-3 py-2 border-b border-gray-200">
+                      <div className="text-sm font-medium text-gray-800">Employees covered by collective bargaining agreements</div>
+                    </td>
+                    <td className="px-3 py-2 border-b border-gray-200">
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        min={0}
+                        step="1"
+                        value={collectiveBargainingDraft.coveredEmployees}
+                        onChange={(e) => {
+                          if (!collectiveBargainingQuestionId) return;
+                          setB10CollectiveCoverageDraftByQuestionId((prev) => ({
+                            ...prev,
+                            [collectiveBargainingQuestionId]: {
+                              ...(prev[collectiveBargainingQuestionId] ?? { coveredEmployees: '' }),
+                              coveredEmployees: e.target.value,
+                            },
+                          }));
+                        }}
+                        onBlur={async () => {
+                          if (!collectiveBargainingQuestionId) return;
+                          await persistB10CollectiveCoverageDerivedAnswer(collectiveBargainingQuestion, collectiveBargainingQuestionId);
+                        }}
+                        className="h-8 w-[140px] min-w-[140px] rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                        placeholder="0"
+                      />
+                    </td>
+                  </tr>
+
+                  <tr className="align-middle">
+                    <td className="px-3 py-2 border-b border-gray-200">
+                      <div className="text-sm font-medium text-gray-800">Total workforce provided in Section B1</div>
+                    </td>
+                    <td className="px-3 py-2 border-b border-gray-200">
+                      <div className="h-8 w-[140px] min-w-[140px] rounded border border-gray-200 bg-gray-50 px-2.5 py-1 text-xs text-gray-700">
+                        {workforceNumeric !== null ? workforceNumeric.toLocaleString(undefined, { maximumFractionDigits: 2 }) : '—'}
+                      </div>
+                    </td>
+                  </tr>
+
+                  <tr className="align-middle">
+                    <td className="px-3 py-2">
+                      <div className="text-sm font-semibold text-gray-800">Collective bargaining coverage (%)</div>
+                    </td>
+                    <td className="px-3 py-2">
+                      <div className="w-[140px] min-w-[140px] px-2.5 text-sm font-semibold tabular-nums text-gray-900">{collectiveCoverageDisplay}</div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          ) : null}
+
+          {collectiveInputsHidden ? (
+            <div className="px-1 pt-2">
+              {collectiveBargainingState === 'omitted' ? (
+                <div className="w-full rounded border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs font-medium leading-5 text-amber-700">{longOmittedDisplayText}</div>
+              ) : collectiveBargainingState === 'na' ? (
+                <div className="w-full rounded border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-medium leading-5 text-slate-700">{longNaDisplayText}</div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {!collectiveInputsHidden && (collectiveStatusMessage || collectiveCoverageWarning) ? (
+            <div className="space-y-1.5 px-3 pt-0.5">
+              {collectiveStatusMessage ? (
+                <div className="text-xs leading-5 text-slate-600">{collectiveStatusMessage}</div>
+              ) : null}
+              {collectiveCoverageWarning ? (
+                <div className="text-xs leading-5 text-amber-700">{collectiveCoverageWarning}</div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {!collectiveInputsHidden ? (
+            <div className="space-y-2 px-1 pt-1">
+              <div className="rounded border border-gray-200 bg-gray-50/70 px-3 py-2">
+                <div className="text-xs font-semibold text-gray-700">Methodology</div>
+                <div className="mt-1 text-xs leading-5 text-gray-600">Coverage (%) = (Covered employees / Total workforce provided in Section B1) × 100</div>
+              </div>
+            </div>
+          ) : null}
+        </div>
+
+        {minimumWageQuestion ? (
+          <ul className="list-none space-y-0 p-0 m-0">
+            {renderQuestionCard(
+              minimumWageQuestion,
+              findIndex(minimumWageQuestion),
+              allB10Total,
+              'full',
+              { hideProgressCounter: true, showProgressPlaceholder: true },
+            )}
+          </ul>
+        ) : null}
+
+        {remainingB10Questions.length > 0 ? (
+          <ul className="space-y-2">
+            {remainingB10Questions.map((q: any, idx: number) => renderQuestionCard(q, idx, remainingB10Questions.length, 'full', { noLeftAccent: true }))}
+          </ul>
+        ) : null}
+      </div>
+    );
+  };
+
   const renderQuestionCard = (
     q: any,
     idx: number,
@@ -9834,6 +11568,7 @@ export default function VsmeSectionClient() {
       noLeftAccent?: boolean;
       hideProgressCounter?: boolean;
       showProgressPlaceholder?: boolean;
+      hideQuestionOptionsMenu?: boolean;
       inlineRow?: boolean;
       inlineLabel?: string;
       inlineStateKey?: string;
@@ -9850,6 +11585,7 @@ export default function VsmeSectionClient() {
     const noLeftAccent = options?.noLeftAccent === true;
     const hideProgressCounter = options?.hideProgressCounter === true;
     const showProgressPlaceholder = options?.showProgressPlaceholder === true;
+    const hideQuestionOptionsMenu = options?.hideQuestionOptionsMenu === true;
     const inlineRow = options?.inlineRow === true;
     const inlineStateKey = String(options?.inlineStateKey ?? '').trim();
     const isInlineUiOnly = inlineRow && inlineStateKey.length > 0;
@@ -10010,7 +11746,7 @@ export default function VsmeSectionClient() {
         </div>
       </div>
     ) : null;
-    const questionOptionsMenu = canOpenQuestionOptions ? (
+    const questionOptionsMenu = canOpenQuestionOptions && !hideQuestionOptionsMenu ? (
       <div className="relative shrink-0" data-question-options-root>
         <button
           type="button"
@@ -11093,7 +12829,25 @@ export default function VsmeSectionClient() {
           </div>
         ) : (
           <>
-            {normalizedSectionCode === 'B8' ? (
+            {normalizedSectionCode === 'B9' ? (
+              renderB9CustomBlock(
+                sectionRenderModel
+                  ? [
+                    ...(sectionRenderModel.fullQuestions ?? []),
+                    ...sectionRenderModel.groups.flatMap((group: any) => group.questions),
+                  ]
+                  : orderedQuestions,
+              )
+            ) : normalizedSectionCode === 'B10' ? (
+              renderB10CustomBlock(
+                sectionRenderModel
+                  ? [
+                    ...(sectionRenderModel.fullQuestions ?? []),
+                    ...sectionRenderModel.groups.flatMap((group: any) => group.questions),
+                  ]
+                  : orderedQuestions,
+              )
+            ) : normalizedSectionCode === 'B8' ? (
               renderB8CustomBlock(
                 sectionRenderModel
                   ? [
@@ -13696,6 +15450,13 @@ export default function VsmeSectionClient() {
                         ) : null}
                       </div>
                     );
+                  }
+
+                  if (normalizedSectionCode === 'B10') {
+                    return renderB10CustomBlock([
+                      ...visibleGroups.flatMap((g) => g.visibleQuestions as any[]),
+                      ...(standaloneQuestions as any[]),
+                    ]);
                   }
 
                   if (normalizedSectionCode === 'B8') {

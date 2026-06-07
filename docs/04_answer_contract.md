@@ -1850,6 +1850,114 @@ Export must use persisted disclosure_answer values.
 
 Export must not recompute B3 derived totals or intensity from UI helper logic.
 
+## B8 Employee Turnover Rate
+
+B8 Employee Turnover Rate uses a hybrid derived-datapoint pattern.
+
+Official datapoint:
+
+- EmployeeTurnoverRate
+
+The UI collects helper inputs:
+
+- beginning
+- end
+- left
+
+These inputs are used only to calculate the official turnover disclosure.
+
+---
+
+### Persistence Contract
+
+The official turnover value is persisted in:
+
+value_numeric
+
+Example:
+
+value_numeric = 41.6667
+
+Helper inputs are persisted in:
+
+value_jsonb.inputs
+
+Example:
+
+{
+  "source": "system",
+  "derived": true,
+  "inputs": {
+    "beginning": 140,
+    "end": 100,
+    "left": 50
+  }
+}
+
+Average employees is display-only and must not be persisted.
+
+---
+
+### Derived Formula
+
+Average employees:
+
+(beginning + end) / 2
+
+Employee turnover rate:
+
+left / average_employees × 100
+
+The persisted disclosure value is the turnover rate.
+
+Average employees is not a disclosure datapoint.
+
+---
+
+### N/A and Omitted
+
+EmployeeTurnoverRate follows normal derived datapoint semantics.
+
+When marked N/A:
+
+{
+  "na": true,
+  "source": "system",
+  "derived": true,
+  "inputs": { ... }
+}
+
+When marked Omitted:
+
+{
+  "omitted_sensitive": true,
+  "source": "system",
+  "derived": true,
+  "inputs": { ... }
+}
+
+Important:
+
+Helper inputs must be preserved when N/A or Omitted is applied.
+
+Removing N/A or Omitted must restore the previous helper inputs and allow recalculation.
+
+---
+
+### Completion Semantics
+
+EmployeeTurnoverRate is a single completion-bearing datapoint.
+
+The helper inputs:
+
+- beginning
+- end
+- left
+
+do not participate in completion independently.
+
+Completion authority remains the persisted EmployeeTurnoverRate disclosure answer.
+
 ---
 
 # END OF CONTRACT

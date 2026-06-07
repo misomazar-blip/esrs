@@ -1451,4 +1451,48 @@ get_vsme_ctas_for_report_v2()
 
 This exclusion is intentional and must not be removed unless the B7 Waste Generated architecture is redesigned.
 
+37) Completion counters vs visible UI fields
+
+Completion metrics are intentionally based on official VSME datapoints rather than the number of visible UI inputs.
+
+Examples:
+
+- repeatable tables may contain multiple visible rows
+- derived cards may expose helper inputs
+- grouped UX patterns may represent multiple fields within a single disclosure
+
+Current B8 example:
+
+EmployeeTurnoverRate is a single official VSME datapoint.
+
+However, the UI collects:
+
+- Employees at the beginning of the reporting period
+- Employees at the end of the reporting period
+- Employees who left during the reporting period
+
+These helper inputs contribute to one persisted disclosure datapoint:
+
+- EmployeeTurnoverRate
+
+Known UX consequence:
+
+Users may observe more visible input fields than completion-bearing datapoints.
+
+As a result:
+
+- section completion counts
+- sticky-header progress
+- CTA metrics
+
+may appear lower than the number of visible fields shown in the UI.
+
+This is intentional.
+
+Authoritative completion remains datapoint-based and is derived exclusively from:
+
+get_vsme_ctas_for_report_v2()
+
+UI must not attempt to normalize completion totals to visible field counts.
+
 END OF DOCUMENT

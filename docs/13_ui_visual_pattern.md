@@ -1446,4 +1446,66 @@ already established in:
 - Subsidiaries
 - canonical repeatable flows
 
+27. B8 Workforce Visual Pattern
+
+B8 introduces three additional UI patterns while continuing to reuse the canonical group-card and repeatable-entity patterns.
+
+27.1 Employee Basis Banner
+
+The employee basis banner provides read-only contextual information sourced from Section B1.
+
+Typical content:
+
+- Metric (Headcount / FTE)
+- Counting method (End of reporting period / Average during reporting period)
+
+Rules:
+
+- informational only
+- read-only
+- displayed at section level
+- must remain visually secondary to disclosure cards
+- must not use warning styling
+- must not appear as a validation message
+
+27.2 Derived Values Box
+
+Used for displaying calculated values that support a disclosure workflow.
+
+Current example:
+
+- Average employees
+- Employee turnover rate
+
+Rules:
+
+- visually secondary to editable inputs
+- displayed inside the parent disclosure card
+- read-only
+- light neutral background
+- follows utility/helper hierarchy
+- must not appear as a separate analytics widget
+
+27.3 Consistency Check Indicator
+
+Used for non-blocking consistency validation between related disclosures.
+
+Current example:
+
+- B1 employee count versus B8 turnover basis
+
+States:
+
+- Consistent
+- Review
+
+Rules:
+
+- informational only
+- does not affect completion
+- does not affect validation
+- does not affect export
+- visually secondary to primary disclosure content
+- warning state must remain calm and non-destructive
+
 The table may differ in column content but must not introduce a separate visual language.
