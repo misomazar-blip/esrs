@@ -5,6 +5,7 @@ import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { createPortal } from 'react-dom';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
+import { formatNumericDisplay } from '@/lib/formatNumericDisplay';
 import type { VsmeQuestion } from '@/types/vsme';
 import { VSME_SECTION_META } from '@/config/vsmeSections';
 
@@ -212,6 +213,7 @@ const B7_TOTAL_VOLUME_DATAPOINT_ID = 'TOTALWASTEGENERATEDVOLUME';
 const B1_TOTAL_EMPLOYEES_DATAPOINT_ID = 'NUMBEROFEMPLOYEES';
 const B1_EMPLOYEE_BASIS_METRIC_DATAPOINT_ID = 'TYPEOFNUMBEROFEMPLOYEES';
 const B1_EMPLOYEE_BASIS_METHOD_DATAPOINT_ID = 'EMPLOYEECOUNTINGMETHODOLOGY';
+const B1_SUSTAINABILITY_CERTIFICATIONS_DATAPOINT_ID = 'DESCRIPTIONOFSUSTAINABILITYRELATEDCERTIFICATIONSORLABELS';
 const B8_EMPLOYEE_TURNOVER_RATE_DATAPOINT_ID = 'EMPLOYEETURNOVERRATE';
 const B8_PERMANENT_CONTRACT_EMPLOYEES_DATAPOINT_ID = 'NUMBEROFPERMANENTCONTRACTEMPLOYEES';
 const B8_TEMPORARY_CONTRACT_EMPLOYEES_DATAPOINT_ID = 'NUMBEROFTEMPORARYCONTRACTEMPLOYEES';
@@ -1181,7 +1183,7 @@ export default function VsmeSectionClient() {
   const [b10CollectiveCoverageDraftByQuestionId, setB10CollectiveCoverageDraftByQuestionId] = useState<Record<string, B10CollectiveCoverageDraft>>({});
   const b8CountryInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const [b8CountryDropdownPos, setB8CountryDropdownPos] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
-  const [openSiteFieldOptionsKey, setOpenSiteFieldOptionsKey] = useState<string | null>(null);
+  const [openSiteInstanceOptionsId, setOpenSiteInstanceOptionsId] = useState<string | null>(null);
   const [subsidiaryRowCount, setSubsidiaryRowCount] = useState(1);
   const [subsidiaryUiAnswersByKey, setSubsidiaryUiAnswersByKey] = useState<Record<string, LocalAnswer>>({});
   const [openSubsidiaryFieldOptionsKey, setOpenSubsidiaryFieldOptionsKey] = useState<string | null>(null);
@@ -2760,11 +2762,12 @@ export default function VsmeSectionClient() {
   }, [currentGroup]);
 
   useEffect(() => {
-    if (!openQuestionOptionsId && !openSiteFieldOptionsKey && !openSubsidiaryFieldOptionsKey) return;
+    if (!openQuestionOptionsId && !openSiteInstanceOptionsId && !openSubsidiaryFieldOptionsKey) return;
 
     const onDocumentPointerDown = (event: MouseEvent) => {
       const target = event.target as Element | null;
       if (target?.closest('[data-question-options-root]')) return;
+      if (target?.closest('[data-site-instance-options-root]')) return;
 
       if (openQuestionOptionsId) {
         setOpenQuestionOptionsId(null);
@@ -2774,8 +2777,8 @@ export default function VsmeSectionClient() {
         }));
       }
 
-      if (openSiteFieldOptionsKey) {
-        setOpenSiteFieldOptionsKey(null);
+      if (openSiteInstanceOptionsId) {
+        setOpenSiteInstanceOptionsId(null);
       }
 
       if (openSubsidiaryFieldOptionsKey) {
@@ -2788,7 +2791,7 @@ export default function VsmeSectionClient() {
     return () => {
       document.removeEventListener('mousedown', onDocumentPointerDown);
     };
-  }, [openQuestionOptionsId, openSiteFieldOptionsKey, openSubsidiaryFieldOptionsKey]);
+  }, [openQuestionOptionsId, openSiteInstanceOptionsId, openSubsidiaryFieldOptionsKey]);
 
   useEffect(() => {
     if (normalizedSectionCode !== 'B3') {
@@ -3088,7 +3091,7 @@ export default function VsmeSectionClient() {
           const composed = [String(values?.address ?? '').trim(), String(values?.city ?? '').trim()]
             .filter(Boolean)
             .join(', ');
-          const label = composed || instance.label || `Site ${idx + 1}`;
+          const label = composed || `Site ${idx + 1}`;
           return { id: instance.id, label };
         });
 
@@ -4604,6 +4607,8 @@ export default function VsmeSectionClient() {
       .filter(Boolean);
   }, [siteQuestions]);
 
+  const siteQuestionIdsKey = useMemo(() => siteQuestionIds.join('|'), [siteQuestionIds]);
+
   useEffect(() => {
     if (!reportId || !isB1Section || !sitesGroupCode || siteQuestionIds.length === 0) {
       setSiteInstances([]);
@@ -4708,7 +4713,7 @@ export default function VsmeSectionClient() {
     return () => {
       cancelled = true;
     };
-  }, [isB1Section, normalizedSectionCode, reportId, siteQuestionIds, sitesGroupCode]);
+  }, [isB1Section, normalizedSectionCode, reportId, siteQuestionIdsKey, sitesGroupCode]);
 
   useEffect(() => {
     const debugPrefix = '[SitesPrefillDebug]';
@@ -4936,10 +4941,21 @@ export default function VsmeSectionClient() {
           p_report_id: reportId,
           p_question_id: target.questionId,
           p_repeatable_instance_id: instanceId,
+          p_value_text: null,
+          p_value_numeric: null,
+          p_value_integer: null,
+          p_value_date: null,
+          p_value_boolean: null,
+          p_set_na: null,
+          p_set_omitted: null,
           p_source: 'company_profile',
+          p_clear: false,
         };
 
-        if (target.answerType === 'number' || target.answerType === 'numeric') {
+        const isGpsDatapoint = target.datapointId === 'GPSLOCATIONOFSITE';
+        if (isGpsDatapoint) {
+          payload.p_value_text = target.value;
+        } else if (target.answerType === 'number' || target.answerType === 'numeric') {
           payload.p_value_numeric = Number(target.value);
         } else if (target.answerType === 'integer') {
           payload.p_value_integer = Number(target.value);
@@ -5149,10 +5165,9 @@ export default function VsmeSectionClient() {
         section_code: normalizedSectionCode,
         group_code: sitesGroupCode,
         axis_identifier: nextAxisIdentifier,
-        label: `Site ${nextSortOrder}`,
         sort_order: nextSortOrder,
       })
-      .select('id, sort_order, label, created_at')
+      .select('id, sort_order, created_at')
       .single();
 
     if (insertError) {
@@ -5163,7 +5178,7 @@ export default function VsmeSectionClient() {
     const nextInstance: RepeatableSiteInstance = {
       id: String((data as any)?.id ?? '').trim(),
       sort_order: Number.isFinite(Number((data as any)?.sort_order)) ? Number((data as any)?.sort_order) : nextSortOrder,
-      label: (data as any)?.label == null ? null : String((data as any)?.label),
+      label: null,
       created_at: (data as any)?.created_at == null ? null : String((data as any)?.created_at),
     };
 
@@ -5217,6 +5232,7 @@ export default function VsmeSectionClient() {
     }
 
     const answerType = String(question?.answer_type ?? '').toLowerCase();
+    const isGpsDatapoint = datapointId === 'GPSLOCATIONOFSITE';
     const savingKey = `site:${instanceId}:${questionId}`;
     const isPrefillable = SITES_PREFILLABLE_DATAPOINT_IDS.has(datapointId);
 
@@ -5228,30 +5244,35 @@ export default function VsmeSectionClient() {
         p_report_id: reportId,
         p_question_id: questionId,
         p_repeatable_instance_id: instanceId,
+        p_value_text: null,
+        p_value_numeric: null,
+        p_value_integer: null,
+        p_value_date: null,
+        p_value_boolean: null,
+        p_set_na: null,
+        p_set_omitted: null,
+        p_source: isPrefillable ? 'user' : null,
+        p_clear: false,
       };
 
       const isEmpty = value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
       if (isEmpty && isPrefillable) {
         // Preserve the row with empty text + source='user' so re-prefill is blocked on reload
         payload.p_value_text = '';
-        payload.p_source = 'user';
       } else if (isEmpty) {
         payload.p_clear = true;
+      } else if (isGpsDatapoint) {
+        payload.p_value_text = String(value);
       } else if (answerType === 'number' || answerType === 'numeric') {
         payload.p_value_numeric = Number(value);
-        if (isPrefillable) payload.p_source = 'user';
       } else if (answerType === 'integer') {
         payload.p_value_integer = Number(value);
-        if (isPrefillable) payload.p_source = 'user';
       } else if (answerType === 'date') {
         payload.p_value_date = String(value);
-        if (isPrefillable) payload.p_source = 'user';
       } else if (answerType === 'boolean') {
         payload.p_value_boolean = typeof value === 'boolean' ? value : String(value).trim().toLowerCase() === 'true';
-        if (isPrefillable) payload.p_source = 'user';
       } else {
         payload.p_value_text = String(value);
-        if (isPrefillable) payload.p_source = 'user';
       }
 
       const supabase = createSupabaseBrowserClient();
@@ -5270,7 +5291,7 @@ export default function VsmeSectionClient() {
             na: false,
             source: isPrefillable ? 'user' : undefined,
           };
-        } else if (answerType === 'number' || answerType === 'numeric' || answerType === 'integer') {
+        } else if (!isGpsDatapoint && (answerType === 'number' || answerType === 'numeric' || answerType === 'integer')) {
           currentInstance[questionId] = {
             ...(currentInstance[questionId] ?? {}),
             value_text: '',
@@ -5337,40 +5358,83 @@ export default function VsmeSectionClient() {
 
   const toggleSiteOmitted = useCallback(async (
     instanceId: string,
-    questionId: string,
     nextOmitted: boolean,
   ) => {
-    if (!reportId || !instanceId || !questionId) return;
-    const savingKey = `site:${instanceId}:${questionId}`;
-    setSavingById((prev) => ({ ...prev, [savingKey]: true }));
-    setErrorById((prev) => ({ ...prev, [savingKey]: null }));
+    if (!reportId || !instanceId) return;
+
+    const questionIds = siteQuestions
+      .map((question: any) => String(question?.question_id ?? '').trim())
+      .filter(Boolean);
+
+    if (questionIds.length === 0) return;
+
+    setSavingById((prev) => {
+      const next = { ...prev };
+      for (const questionId of questionIds) {
+        next[`site:${instanceId}:${questionId}`] = true;
+      }
+      return next;
+    });
+
+    setErrorById((prev) => {
+      const next = { ...prev };
+      for (const questionId of questionIds) {
+        next[`site:${instanceId}:${questionId}`] = null;
+      }
+      return next;
+    });
+
     try {
       const supabase = createSupabaseBrowserClient();
-      const { error: rpcError } = await supabase.rpc('save_repeatable_site_answer', {
-        p_report_id: reportId,
-        p_question_id: questionId,
-        p_repeatable_instance_id: instanceId,
-        p_set_omitted: nextOmitted,
-      });
-      if (rpcError) throw rpcError;
-      setSiteAnswersByInstance((prev) => ({
-        ...prev,
-        [instanceId]: {
-          ...(prev[instanceId] ?? {}),
-          [questionId]: {
-            ...(prev[instanceId]?.[questionId] ?? {}),
+
+      for (const questionId of questionIds) {
+        const { error: rpcError } = await supabase.rpc('save_repeatable_site_answer', {
+          p_report_id: reportId,
+          p_question_id: questionId,
+          p_repeatable_instance_id: instanceId,
+          p_value_text: null,
+          p_value_numeric: null,
+          p_value_integer: null,
+          p_value_date: null,
+          p_value_boolean: null,
+          p_set_na: null,
+          p_set_omitted: nextOmitted,
+          p_source: null,
+          p_clear: false,
+        });
+
+        if (rpcError) throw rpcError;
+      }
+
+      setSiteAnswersByInstance((prev) => {
+        const currentInstance = { ...(prev[instanceId] ?? {}) };
+        for (const questionId of questionIds) {
+          currentInstance[questionId] = {
+            ...(currentInstance[questionId] ?? {}),
             omitted_sensitive: nextOmitted,
-          },
-        },
-      }));
-      setOpenSiteFieldOptionsKey(null);
+          };
+        }
+
+        return {
+          ...prev,
+          [instanceId]: currentInstance,
+        };
+      });
+
+      setOpenSiteInstanceOptionsId(null);
       await refreshCta();
     } catch (e: any) {
-      setErrorById((prev) => ({ ...prev, [savingKey]: e?.message ?? 'Save failed' }));
+      setSiteInstancesError(e?.message ?? 'Failed to update Site omit state');
     } finally {
-      setSavingById((prev) => ({ ...prev, [savingKey]: false }));
+      setSavingById((prev) => {
+        const next = { ...prev };
+        for (const questionId of questionIds) {
+          next[`site:${instanceId}:${questionId}`] = false;
+        }
+        return next;
+      });
     }
-  }, [refreshCta, reportId]);
+  }, [refreshCta, reportId, siteQuestions]);
 
   const b3ComputedTotalsModel = useMemo(() => {
     if (normalizedSectionCode !== 'B3') {
@@ -6870,6 +6934,196 @@ export default function VsmeSectionClient() {
     </div>
   );
 
+  const renderSharedCountrySelect = (params: {
+    fieldKey: string;
+    currentCode: string;
+    availableOptions: B8CountryOption[];
+    disabled?: boolean;
+    inputClassName: string;
+    errorKey: string;
+    onCommitCode: (nextCode: string) => void;
+    validateResolvedCode?: (nextCode: string) => string | null;
+  }) => {
+    const {
+      fieldKey,
+      currentCode,
+      availableOptions,
+      disabled = false,
+      inputClassName,
+      errorKey,
+      onCommitCode,
+      validateResolvedCode,
+    } = params;
+
+    const countryCode = String(currentCode ?? '').trim().toUpperCase();
+    const displayValue = countryCode ? `${getB8CountryLabel(countryCode)} (${countryCode})` : '';
+    const inputValue = b8CountryInputByRowId[fieldKey] ?? displayValue;
+    const isOpen = b8OpenCountryRowId === fieldKey;
+    const hasTypedSinceOpen = b8TypedCountryRowId === fieldKey;
+    const query = String(inputValue ?? '').trim().toLowerCase();
+    const filtered = !hasTypedSinceOpen
+      ? availableOptions
+      : availableOptions.filter((option) => option.searchText.includes(query));
+    const dropdownId = `country-dropdown-${fieldKey}`;
+
+    return (
+      <>
+        <input
+          id={`country-input-${fieldKey}`}
+          type="text"
+          ref={(el) => {
+            b8CountryInputRefs.current[fieldKey] = el;
+          }}
+          value={inputValue}
+          onChange={(e) => {
+            const next = e.target.value;
+            setB8CountryInputByRowId((prev) => ({ ...prev, [fieldKey]: next }));
+            setB8TypedCountryRowId(fieldKey);
+            setB8OpenCountryRowId(fieldKey);
+          }}
+          onFocus={(e) => {
+            setB8TypedCountryRowId(null);
+            setB8OpenCountryRowId(fieldKey);
+            e.currentTarget.select();
+          }}
+          onBlur={(e) => {
+            const typedValue = String(e.target.value ?? '').trim();
+            const resolvedCode = resolveB8CountryInputToCode(e.target.value);
+
+            if (typedValue && !resolvedCode) {
+              setErrorById((prev) => ({
+                ...prev,
+                [errorKey]: 'Select a country from the list (name or code).',
+              }));
+              setB8CountryInputByRowId((prev) => ({ ...prev, [fieldKey]: displayValue }));
+              setB8TypedCountryRowId((cur) => (cur === fieldKey ? null : cur));
+              window.setTimeout(() => {
+                setB8OpenCountryRowId((cur) => (cur === fieldKey ? null : cur));
+              }, 80);
+              return;
+            }
+
+            if (resolvedCode && validateResolvedCode) {
+              const validationMessage = validateResolvedCode(resolvedCode);
+              if (validationMessage) {
+                setErrorById((prev) => ({
+                  ...prev,
+                  [errorKey]: validationMessage,
+                }));
+                setB8CountryInputByRowId((prev) => ({ ...prev, [fieldKey]: displayValue }));
+                setB8TypedCountryRowId((cur) => (cur === fieldKey ? null : cur));
+                window.setTimeout(() => {
+                  setB8OpenCountryRowId((cur) => (cur === fieldKey ? null : cur));
+                }, 80);
+                return;
+              }
+            }
+
+            const nextCode = resolvedCode || '';
+            setErrorById((prev) => ({ ...prev, [errorKey]: null }));
+            setB8CountryInputByRowId((prev) => ({
+              ...prev,
+              [fieldKey]: nextCode ? `${getB8CountryLabel(nextCode)} (${nextCode})` : '',
+            }));
+            setB8TypedCountryRowId((cur) => (cur === fieldKey ? null : cur));
+            window.setTimeout(() => {
+              setB8OpenCountryRowId((cur) => (cur === fieldKey ? null : cur));
+            }, 80);
+            onCommitCode(nextCode);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              setB8TypedCountryRowId((cur) => (cur === fieldKey ? null : cur));
+              setB8OpenCountryRowId((cur) => (cur === fieldKey ? null : cur));
+            }
+          }}
+          aria-expanded={isOpen}
+          aria-controls={dropdownId}
+          autoComplete="off"
+          className={`${inputClassName} pr-7`}
+          placeholder="Search country name or code"
+          disabled={disabled}
+        />
+
+        {availableOptions.length > 0 ? (
+          <button
+            type="button"
+            aria-label="Open country options"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              setB8TypedCountryRowId(null);
+              setB8OpenCountryRowId(fieldKey);
+              const el = document.getElementById(`country-input-${fieldKey}`) as HTMLInputElement | null;
+              el?.focus();
+              el?.select();
+            }}
+            className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-500"
+            disabled={disabled}
+          >
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+              <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+        ) : null}
+
+        {isOpen && !disabled && availableOptions.length > 0 ? (
+          b8CountryDropdownPos
+            ? createPortal(
+                <div
+                  id={dropdownId}
+                  role="listbox"
+                  className="absolute z-[120] overflow-y-auto rounded border border-gray-200 bg-white shadow-lg"
+                  style={{
+                    top: `${b8CountryDropdownPos.top}px`,
+                    left: `${b8CountryDropdownPos.left}px`,
+                    width: `${b8CountryDropdownPos.width}px`,
+                    maxHeight: `${b8CountryDropdownPos.maxHeight}px`,
+                  }}
+                >
+                  {!hasTypedSinceOpen ? (
+                    <div className="border-b border-gray-100 px-2.5 py-1 text-[11px] text-gray-500">
+                      Start typing to search by country name or country code.
+                    </div>
+                  ) : null}
+                  {filtered.length > 0 ? filtered.map((option) => (
+                    <button
+                      key={`${fieldKey}-${option.code}`}
+                      type="button"
+                      role="option"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        if (validateResolvedCode) {
+                          const validationMessage = validateResolvedCode(option.code);
+                          if (validationMessage) {
+                            setErrorById((prev) => ({ ...prev, [errorKey]: validationMessage }));
+                            return;
+                          }
+                        }
+                        setErrorById((prev) => ({ ...prev, [errorKey]: null }));
+                        setB8CountryInputByRowId((prev) => ({
+                          ...prev,
+                          [fieldKey]: `${option.label} (${option.code})`,
+                        }));
+                        setB8TypedCountryRowId(null);
+                        onCommitCode(option.code);
+                        setB8OpenCountryRowId(null);
+                      }}
+                      className="block w-full px-2.5 py-1.5 text-left text-xs text-gray-900 hover:bg-blue-50"
+                    >
+                      {option.displayValue}
+                    </button>
+                  )) : (
+                    <div className="px-2.5 py-1.5 text-xs text-gray-500">No matching countries</div>
+                  )}
+                </div>,
+                document.body,
+              )
+            : null
+        ) : null}
+      </>
+    );
+  };
+
   const renderB8CustomBlock = (allB8QuestionsInput: any[]) => {
     const resolveB8QuestionId = (q: any) => String(
       (q as any)?.question_id
@@ -7231,7 +7485,7 @@ export default function VsmeSectionClient() {
       if (state === 'na') return legacyNaDisplayText;
       const numericValue = parseQuestionNumeric(question, localAnswer);
       if (numericValue === null) return '—';
-      return numericValue.toLocaleString();
+      return formatNumericDisplay(numericValue);
     };
 
     const renderGenderEditableCells = (
@@ -7911,170 +8165,27 @@ export default function VsmeSectionClient() {
                       const availableCountries = b8CountryOptions.filter((option) => (
                         option.code === row.countryCode || !usedCountriesInOtherRows.has(option.code)
                       ));
-                      const isOpen = b8OpenCountryRowId === row.id;
-                      const hasTypedSinceOpen = b8TypedCountryRowId === row.id;
 
                       return (
                         <tr key={row.id}>
                           <td className="relative px-3 py-2 border-b border-gray-200 align-top">
                             <div className="space-y-1">
-                              {(() => {
-                                const query = String(b8CountryInputByRowId[row.id] ?? '').trim().toLowerCase();
-                                const filtered = !hasTypedSinceOpen
-                                  ? availableCountries
-                                  : availableCountries.filter((option) => option.searchText.includes(query));
-                                const dropdownId = `b8-country-dropdown-${row.id}`;
-
-                                return (
-                                  <>
-                                    <input
-                                      id={`b8-country-input-${row.id}`}
-                                      type="text"
-                                      ref={(el) => {
-                                        b8CountryInputRefs.current[row.id] = el;
-                                      }}
-                                      value={b8CountryInputByRowId[row.id] ?? ''}
-                                      onChange={(e) => {
-                                        const next = e.target.value;
-                                        setB8CountryInputByRowId((prev) => ({ ...prev, [row.id]: next }));
-                                        setB8TypedCountryRowId(row.id);
-                                        setB8OpenCountryRowId(row.id);
-                                      }}
-                                      onFocus={(e) => {
-                                        setB8TypedCountryRowId(null);
-                                        setB8OpenCountryRowId(row.id);
-                                        e.currentTarget.select();
-                                      }}
-                                      onBlur={(e) => {
-                                        const typedValue = String(e.target.value ?? '').trim();
-                                        const resolvedCode = resolveB8CountryInputToCode(e.target.value);
-
-                                        if (typedValue && !resolvedCode) {
-                                          setErrorById((prev) => ({
-                                            ...prev,
-                                            [rowErrorKey]: 'Select a country from the list (name or code).',
-                                          }));
-                                          const currentLabel = row.countryCode ? `${getB8CountryLabel(row.countryCode)} (${row.countryCode})` : '';
-                                          setB8CountryInputByRowId((prev) => ({ ...prev, [row.id]: currentLabel }));
-                                          setB8TypedCountryRowId((cur) => (cur === row.id ? null : cur));
-                                          window.setTimeout(() => {
-                                            setB8OpenCountryRowId((cur) => (cur === row.id ? null : cur));
-                                          }, 80);
-                                          return;
-                                        }
-
-                                        if (resolvedCode && usedCountriesInOtherRows.has(resolvedCode)) {
-                                          setErrorById((prev) => ({ ...prev, [rowErrorKey]: 'This country is already added.' }));
-                                          const currentLabel = row.countryCode ? `${getB8CountryLabel(row.countryCode)} (${row.countryCode})` : '';
-                                          setB8CountryInputByRowId((prev) => ({ ...prev, [row.id]: currentLabel }));
-                                          setB8TypedCountryRowId((cur) => (cur === row.id ? null : cur));
-                                          window.setTimeout(() => {
-                                            setB8OpenCountryRowId((cur) => (cur === row.id ? null : cur));
-                                          }, 80);
-                                          return;
-                                        }
-
-                                        const updatedRow: B8CountryRow = { ...row, countryCode: resolvedCode };
-                                        setB8CountryRows((prev) => prev.map((candidate) => (
-                                          candidate.id === row.id ? updatedRow : candidate
-                                        )));
-                                        setB8CountryInputByRowId((prev) => ({
-                                          ...prev,
-                                          [row.id]: resolvedCode ? `${getB8CountryLabel(resolvedCode)} (${resolvedCode})` : '',
-                                        }));
-                                        setB8TypedCountryRowId((cur) => (cur === row.id ? null : cur));
-                                        window.setTimeout(() => {
-                                          setB8OpenCountryRowId((cur) => (cur === row.id ? null : cur));
-                                        }, 80);
-                                        void persistB8CountryRow(updatedRow);
-                                      }}
-                                      onKeyDown={(e) => {
-                                        if (e.key === 'Escape') {
-                                          setB8TypedCountryRowId((cur) => (cur === row.id ? null : cur));
-                                          setB8OpenCountryRowId((cur) => (cur === row.id ? null : cur));
-                                        }
-                                      }}
-                                      aria-expanded={isOpen}
-                                      aria-controls={dropdownId}
-                                      autoComplete="off"
-                                      className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 pr-7 py-1 text-xs text-gray-900"
-                                      placeholder="Search country name or code"
-                                      disabled={countryTableLocked}
-                                    />
-                                    {availableCountries.length > 0 ? (
-                                      <button
-                                        type="button"
-                                        aria-label="Open country options"
-                                        onMouseDown={(e) => {
-                                          e.preventDefault();
-                                          setB8TypedCountryRowId(null);
-                                          setB8OpenCountryRowId(row.id);
-                                          const el = document.getElementById(`b8-country-input-${row.id}`) as HTMLInputElement | null;
-                                          el?.focus();
-                                          el?.select();
-                                        }}
-                                        className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-500"
-                                        disabled={countryTableLocked}
-                                      >
-                                        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-                                          <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                                        </svg>
-                                      </button>
-                                    ) : null}
-                                    {isOpen && !countryTableLocked && availableCountries.length > 0 ? (
-                                      b8CountryDropdownPos
-                                        ? createPortal(
-                                            <div
-                                              id={dropdownId}
-                                              role="listbox"
-                                              className="absolute z-40 overflow-y-auto rounded border border-gray-200 bg-white shadow-lg"
-                                              style={{
-                                                top: `${b8CountryDropdownPos.top}px`,
-                                                left: `${b8CountryDropdownPos.left}px`,
-                                                width: `${b8CountryDropdownPos.width}px`,
-                                                maxHeight: `${b8CountryDropdownPos.maxHeight}px`,
-                                              }}
-                                            >
-                                              {!hasTypedSinceOpen ? (
-                                                <div className="border-b border-gray-100 px-2.5 py-1 text-[11px] text-gray-500">
-                                                  Start typing to search by country name or country code.
-                                                </div>
-                                              ) : null}
-                                              {filtered.length > 0 ? filtered.map((option) => (
-                                                <button
-                                                  key={`${row.id}-${option.code}`}
-                                                  type="button"
-                                                  role="option"
-                                                  onMouseDown={(e) => {
-                                                    e.preventDefault();
-                                                    setErrorById((prev) => ({ ...prev, [rowErrorKey]: null }));
-                                                    setB8CountryInputByRowId((prev) => ({
-                                                      ...prev,
-                                                      [row.id]: `${option.label} (${option.code})`,
-                                                    }));
-                                                    const updatedRow: B8CountryRow = { ...row, countryCode: option.code };
-                                                    setB8CountryRows((prev) => prev.map((candidate) => (
-                                                      candidate.id === row.id ? updatedRow : candidate
-                                                    )));
-                                                    setB8TypedCountryRowId(null);
-                                                    void persistB8CountryRow(updatedRow);
-                                                    setB8OpenCountryRowId(null);
-                                                  }}
-                                                  className="block w-full px-2.5 py-1.5 text-left text-xs text-gray-900 hover:bg-blue-50"
-                                                >
-                                                  {option.displayValue}
-                                                </button>
-                                              )) : (
-                                                <div className="px-2.5 py-1.5 text-xs text-gray-500">No matching countries</div>
-                                              )}
-                                            </div>,
-                                            document.body,
-                                          )
-                                        : null
-                                    ) : null}
-                                  </>
-                                );
-                              })()}
+                              {renderSharedCountrySelect({
+                                fieldKey: row.id,
+                                currentCode: row.countryCode,
+                                availableOptions: availableCountries,
+                                disabled: countryTableLocked,
+                                inputClassName: 'h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900',
+                                errorKey: rowErrorKey,
+                                validateResolvedCode: (resolvedCode) => (usedCountriesInOtherRows.has(resolvedCode) ? 'This country is already added.' : null),
+                                onCommitCode: (nextCode) => {
+                                  const updatedRow: B8CountryRow = { ...row, countryCode: nextCode };
+                                  setB8CountryRows((prev) => prev.map((candidate) => (
+                                    candidate.id === row.id ? updatedRow : candidate
+                                  )));
+                                  void persistB8CountryRow(updatedRow);
+                                },
+                              })}
                             </div>
                           </td>
 
@@ -8143,10 +8254,10 @@ export default function VsmeSectionClient() {
               </div>
 
               <div className="px-3 pt-1 text-xs text-gray-600">
-                Allocated employees: {allocatedEmployees.toLocaleString()}
+                Allocated employees: {formatNumericDisplay(allocatedEmployees)}
               </div>
               <div className="px-3 text-xs text-gray-600">
-                Total employees reported in B1: {totalEmployeesNumeric === null ? '—' : totalEmployeesNumeric.toLocaleString()}
+                Total employees reported in B1: {totalEmployeesNumeric === null ? '—' : formatNumericDisplay(totalEmployeesNumeric)}
               </div>
 
               {allocationState === 'match' ? (
@@ -8155,11 +8266,11 @@ export default function VsmeSectionClient() {
                 </div>
               ) : allocationState === 'under' ? (
                 <div className="px-3 pt-1 text-xs font-medium text-amber-700">
-                  {allocationDelta?.toLocaleString()} employees still need to be allocated.
+                  {formatNumericDisplay(allocationDelta)} employees still need to be allocated.
                 </div>
               ) : allocationState === 'over' ? (
                 <div className="px-3 pt-1 text-xs font-medium text-amber-700">
-                  Country allocation exceeds the total number of employees in Section B1 by {Math.abs(allocationDelta ?? 0).toLocaleString()} employees.
+                  Country allocation exceeds the total number of employees in Section B1 by {formatNumericDisplay(Math.abs(allocationDelta ?? 0))} employees.
                 </div>
               ) : (
                 <div className="px-3 pt-1 text-xs font-medium text-gray-600">
@@ -8396,9 +8507,9 @@ export default function VsmeSectionClient() {
                   <div className="text-[11px] font-semibold uppercase tracking-wide text-gray-600">Derived values</div>
                   <div className="mt-1 grid grid-cols-[3fr_1fr] items-center gap-x-2 gap-y-1 text-xs text-gray-700">
                     <div>Average employees</div>
-                    <div className="text-right tabular-nums">{turnoverAverageEmployees === null ? '—' : turnoverAverageEmployees.toLocaleString(undefined, { maximumFractionDigits: 2 })}</div>
+                    <div className="text-right tabular-nums">{turnoverAverageEmployees === null ? '—' : formatNumericDisplay(turnoverAverageEmployees)}</div>
                     <div>Employee turnover rate (%)</div>
-                    <div className="text-right font-semibold text-gray-900 tabular-nums">{turnoverRate === null ? '—' : turnoverRate.toLocaleString(undefined, { maximumFractionDigits: 2 })}</div>
+                    <div className="text-right font-semibold text-gray-900 tabular-nums">{turnoverRate === null ? '—' : formatNumericDisplay(turnoverRate)}</div>
                     {showTurnoverConsistencyCheck ? (
                       <div className="col-span-2 mt-1 border-t border-gray-200 pt-1">
                         {turnoverConsistencyComparableValue === null ? (
@@ -8414,8 +8525,8 @@ export default function VsmeSectionClient() {
                             <div className="font-medium">Consistency check</div>
                             <div className="mt-0.5 font-medium">⚠ Review: Section B8 is not consistent with Section B1.</div>
                             <div className="mt-0.5 text-amber-700/90">
-                              <div>Section B1 employee count: {totalEmployeesNumeric === null ? '—' : totalEmployeesNumeric.toLocaleString(undefined, { maximumFractionDigits: 2 })}</div>
-                              <div>Section B8 employee count: {turnoverConsistencyComparableValue === null ? '—' : turnoverConsistencyComparableValue.toLocaleString(undefined, { maximumFractionDigits: 2 })}</div>
+                              <div>Section B1 employee count: {totalEmployeesNumeric === null ? '—' : formatNumericDisplay(totalEmployeesNumeric)}</div>
+                              <div>Section B8 employee count: {turnoverConsistencyComparableValue === null ? '—' : formatNumericDisplay(turnoverConsistencyComparableValue)}</div>
                             </div>
                           </div>
                         )}
@@ -8808,7 +8919,7 @@ export default function VsmeSectionClient() {
       if (!raw) return '—';
       const parsed = Number(raw);
       if (!Number.isFinite(parsed)) return raw;
-      return parsed.toLocaleString();
+      return formatNumericDisplay(parsed);
     };
 
     const b7TableNaActive = b7WasteDraftRows.length > 0 && b7WasteDraftRows.every((row) => row.isNa === true);
@@ -9177,7 +9288,7 @@ export default function VsmeSectionClient() {
       if (!raw) return '—';
       const parsed = Number(raw);
       if (!Number.isFinite(parsed)) return raw;
-      return parsed.toLocaleString();
+      return formatNumericDisplay(parsed);
     };
 
     const b7MaterialsTableNaActive = b7MaterialDraftRows.length > 0 && b7MaterialDraftRows.every((row) => row.isNa === true);
@@ -10732,11 +10843,11 @@ export default function VsmeSectionClient() {
     };
 
     const renderB9DerivedPanel = () => {
-      const rateValue = rateNumeric === null ? '—' : rateNumeric.toLocaleString(undefined, { maximumFractionDigits: 2 });
+      const rateValue = rateNumeric === null ? '—' : formatNumericDisplay(rateNumeric);
       const basisSummary = `${basisMetricDisplay} · ${basisMethodDisplay}`;
-      const workforceLabel = workforceNumeric === null ? '—' : workforceNumeric.toLocaleString();
-      const totalHoursLabel = totalHoursNumeric === null ? '—' : totalHoursNumeric.toLocaleString();
-      const sourceHoursLabel = hoursNumeric === null ? '—' : hoursNumeric.toLocaleString();
+      const workforceLabel = workforceNumeric === null ? '—' : formatNumericDisplay(workforceNumeric);
+      const totalHoursLabel = totalHoursNumeric === null ? '—' : formatNumericDisplay(totalHoursNumeric);
+      const sourceHoursLabel = hoursNumeric === null ? '—' : formatNumericDisplay(hoursNumeric);
       const totalHoursDisplay = totalHoursNumeric === null ? '—' : `${totalHoursLabel} hours`;
       const rateDisplay = (accidentsState === 'omitted' || b1TotalState === 'omitted')
         ? 'Omitted'
@@ -11227,7 +11338,7 @@ export default function VsmeSectionClient() {
         ? 'Not applicable'
         : derivedPayGapNumeric === null
           ? '—'
-          : `${derivedPayGapNumeric.toLocaleString(undefined, { maximumFractionDigits: 2 })}%`;
+          : `${formatNumericDisplay(derivedPayGapNumeric)}%`;
     const payGapInputsHidden = payGapState === 'omitted' || payGapState === 'na';
 
     const collectiveCoverageDisplay = collectiveBargainingState === 'omitted'
@@ -11236,7 +11347,7 @@ export default function VsmeSectionClient() {
         ? 'Not applicable'
         : derivedCoverageNumeric === null
           ? '—'
-          : `${derivedCoverageNumeric.toLocaleString(undefined, { maximumFractionDigits: 2 })}%`;
+          : `${formatNumericDisplay(derivedCoverageNumeric)}%`;
     const collectiveInputsHidden = collectiveBargainingState === 'omitted' || collectiveBargainingState === 'na';
 
     const collectiveStatusMessage = (() => {
@@ -11484,7 +11595,7 @@ export default function VsmeSectionClient() {
                     </td>
                     <td className="px-3 py-2 border-b border-gray-200">
                       <div className="h-8 w-[140px] min-w-[140px] rounded border border-gray-200 bg-gray-50 px-2.5 py-1 text-xs text-gray-700">
-                        {workforceNumeric !== null ? workforceNumeric.toLocaleString(undefined, { maximumFractionDigits: 2 }) : '—'}
+                        {workforceNumeric !== null ? formatNumericDisplay(workforceNumeric) : '—'}
                       </div>
                     </td>
                   </tr>
@@ -11569,6 +11680,7 @@ export default function VsmeSectionClient() {
       hideProgressCounter?: boolean;
       showProgressPlaceholder?: boolean;
       hideQuestionOptionsMenu?: boolean;
+      hideSensitiveConfirmOverlay?: boolean;
       inlineRow?: boolean;
       inlineLabel?: string;
       inlineStateKey?: string;
@@ -11586,6 +11698,7 @@ export default function VsmeSectionClient() {
     const hideProgressCounter = options?.hideProgressCounter === true;
     const showProgressPlaceholder = options?.showProgressPlaceholder === true;
     const hideQuestionOptionsMenu = options?.hideQuestionOptionsMenu === true;
+    const hideSensitiveConfirmOverlay = options?.hideSensitiveConfirmOverlay === true;
     const inlineRow = options?.inlineRow === true;
     const inlineStateKey = String(options?.inlineStateKey ?? '').trim();
     const isInlineUiOnly = inlineRow && inlineStateKey.length > 0;
@@ -11607,9 +11720,18 @@ export default function VsmeSectionClient() {
     const normalizedQuestionCode = normalizeDatapointId((q as any)?.code);
     const t = String(q.answer_type ?? '').toLowerCase();
     const inputVariant = String(q?.config_jsonb?.input_variant ?? '').trim().toLowerCase();
-    const isTextarea = inputVariant === 'textarea';
+    const isB1SustainabilityCertificationsQuestion = (
+      normalizedSectionCode === 'B1'
+      && (
+        normalizedQuestionDatapointId === B1_SUSTAINABILITY_CERTIFICATIONS_DATAPOINT_ID
+        || normalizedQuestionCode === B1_SUSTAINABILITY_CERTIFICATIONS_DATAPOINT_ID
+      )
+    );
+    const isTextarea = inputVariant === 'textarea' || isB1SustainabilityCertificationsQuestion;
     const textareaRowsRaw = Number(q?.config_jsonb?.textarea_rows);
-    const textareaRows = Number.isFinite(textareaRowsRaw) && textareaRowsRaw > 0 ? Math.floor(textareaRowsRaw) : 4;
+    const textareaRows = isB1SustainabilityCertificationsQuestion
+      ? 4
+      : (Number.isFinite(textareaRowsRaw) && textareaRowsRaw > 0 ? Math.floor(textareaRowsRaw) : 4);
     const baseAnswer = answersById[questionId] ?? {};
     const inlineAnswer = isInlineUiOnly ? (subsidiaryUiAnswersByKey[inlineStateKey] ?? {}) : null;
     const a = (inlineAnswer ?? baseAnswer) as LocalAnswer;
@@ -11653,7 +11775,11 @@ export default function VsmeSectionClient() {
     const rawDisplayUnit = isNumeric
       ? (CURRENCY_UNITS.includes(unit as (typeof CURRENCY_UNITS)[number]) ? reportCurrency ?? unit : unit)
       : '';
-    const displayUnit = rawDisplayUnit.toUpperCase() === 'MWH' ? 'MWh' : rawDisplayUnit;
+    const displayUnit = rawDisplayUnit.toUpperCase() === 'MWH'
+      ? 'MWh'
+      : rawDisplayUnit.toUpperCase() === 'TCO2E'
+        ? 'tCO2e'
+        : rawDisplayUnit;
     const autoGeneratedReadonlyFieldClass = isContinuityReadonlyField
       ? 'bg-gray-100 border-gray-200 text-gray-800 shadow-none ring-0 appearance-none cursor-default pointer-events-none focus:outline-none focus:ring-0 disabled:bg-gray-100 disabled:text-gray-800 disabled:border-gray-200 disabled:opacity-100 disabled:shadow-none'
       : '';
@@ -11685,6 +11811,14 @@ export default function VsmeSectionClient() {
     }
 
     const inlineLabel = String(options?.inlineLabel ?? renderedQuestionText ?? '').trim() || renderedQuestionText;
+    const isPrimaryOperationsCountryQuestion = (
+      normalizedSectionCode === 'B1'
+      && (
+        normalizedQuestionDatapointId === 'COUNTRYOFPRIMARYOPERATIONSANDLOCATIONOFSIGNIFICANTASSETS'
+        || normalizedQuestionCode === 'COUNTRYOFPRIMARYOPERATIONSANDLOCATIONOFSIGNIFICANTASSETS'
+      )
+    );
+    const primaryOpsCountryCode = String(a.value_text ?? '').trim().toUpperCase();
 
     const optionsMenuIsOpen = isInlineUiOnly
       ? openSubsidiaryFieldOptionsKey === inlineStateKey
@@ -11725,7 +11859,7 @@ export default function VsmeSectionClient() {
         </div>
       </label>
     );
-    const sensitiveConfirmOverlay = showSensitiveConfirm ? (
+    const sensitiveConfirmOverlay = showSensitiveConfirm && !hideSensitiveConfirmOverlay ? (
       <div className="absolute top-3 right-3 z-30 w-[260px] rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
         <div className="text-xs text-gray-700">Marking this question as sensitive/confidential will remove 'Not applicable'. Continue?</div>
         <div className="mt-2 flex items-center justify-end gap-2">
@@ -11918,8 +12052,8 @@ export default function VsmeSectionClient() {
         </div>
 
         <div className="rounded border border-gray-200 bg-gray-50 px-2.5 py-2 text-xs text-gray-700">
-          <div><span className="font-semibold">Average employees:</span> {b8TurnoverAverage === null ? '—' : b8TurnoverAverage.toLocaleString(undefined, { maximumFractionDigits: 2 })}</div>
-          <div className="mt-1"><span className="font-semibold">Employee turnover rate (%):</span> {b8TurnoverRate === null ? '—' : b8TurnoverRate.toLocaleString(undefined, { maximumFractionDigits: 2 })}</div>
+          <div><span className="font-semibold">Average employees:</span> {b8TurnoverAverage === null ? '—' : formatNumericDisplay(b8TurnoverAverage)}</div>
+          <div className="mt-1"><span className="font-semibold">Employee turnover rate (%):</span> {b8TurnoverRate === null ? '—' : formatNumericDisplay(b8TurnoverRate)}</div>
         </div>
 
         {!b8TurnoverHasAllInputs ? (
@@ -12205,7 +12339,32 @@ export default function VsmeSectionClient() {
               </div>
             ) : (
               <>
-            {(t === 'text' || t === 'string') && !isEnumText && (
+            {isPrimaryOperationsCountryQuestion && (
+              <div className={inputBlockSpacingClass}>
+                <div className="relative">
+                  {renderSharedCountrySelect({
+                    fieldKey: `primary:${questionId}`,
+                    currentCode: primaryOpsCountryCode,
+                    availableOptions: b8CountryOptions,
+                    disabled: isReadOnly,
+                    inputClassName: [textInputClass, autoGeneratedReadonlyFieldClass].join(' ').trim(),
+                    errorKey: questionId,
+                    onCommitCode: (nextCountryCode) => {
+                      setAnswersById((prev) => ({
+                        ...prev,
+                        [questionId]: {
+                          ...(prev[questionId] ?? {}),
+                          value_text: nextCountryCode,
+                        },
+                      }));
+                      void saveAnswer(questionId, q.answer_type, nextCountryCode);
+                    },
+                  })}
+                </div>
+              </div>
+            )}
+
+            {(t === 'text' || t === 'string') && !isEnumText && !isPrimaryOperationsCountryQuestion && (
               <div className={inputBlockSpacingClass}>
                 {isTextarea ? (
                   <textarea
@@ -12250,7 +12409,7 @@ export default function VsmeSectionClient() {
               </div>
             )}
 
-            {t === 'boolean' && (
+            {t === 'boolean' && !isPrimaryOperationsCountryQuestion && (
               <div className={inputBlockSpacingClass}>
                 {isLockedPreviousReportReuseQuestion ? (
                   <input
@@ -12285,7 +12444,7 @@ export default function VsmeSectionClient() {
               </div>
             )}
 
-            {(t === 'number' || t === 'integer' || t === 'numeric') && (
+            {(t === 'number' || t === 'integer' || t === 'numeric') && !isPrimaryOperationsCountryQuestion && (
               isB8TurnoverQuestion ? (
                 <div className={inputBlockSpacingClass}>
                   {renderB8TurnoverDerivedInputs()}
@@ -12321,7 +12480,7 @@ export default function VsmeSectionClient() {
               )
             )}
 
-            {t === 'date' && (
+            {t === 'date' && !isPrimaryOperationsCountryQuestion && (
               <div className={inputBlockSpacingClass}>
                 <input
                   type="date"
@@ -12340,7 +12499,7 @@ export default function VsmeSectionClient() {
               </div>
             )}
 
-            {(t === 'select' || t === 'enum' || t === 'multi_select' || isEnumText) && (
+            {(t === 'select' || t === 'enum' || t === 'multi_select' || isEnumText) && !isPrimaryOperationsCountryQuestion && (
               <div className={inputBlockSpacingClass}>
                 {!Array.isArray(allowed) || allowed.length === 0 ? (
                   <input
@@ -12423,7 +12582,32 @@ export default function VsmeSectionClient() {
               </div>
             ) : (
               <>
-            {(t === 'text' || t === 'string') && !isEnumText && (
+            {isPrimaryOperationsCountryQuestion && (
+              <div className={inputBlockSpacingClass}>
+                <div className="relative">
+                  {renderSharedCountrySelect({
+                    fieldKey: `primary:${questionId}`,
+                    currentCode: primaryOpsCountryCode,
+                    availableOptions: b8CountryOptions,
+                    disabled: isReadOnly,
+                    inputClassName: textInputClass,
+                    errorKey: questionId,
+                    onCommitCode: (nextCountryCode) => {
+                      setAnswersById((prev) => ({
+                        ...prev,
+                        [questionId]: {
+                          ...(prev[questionId] ?? {}),
+                          value_text: nextCountryCode,
+                        },
+                      }));
+                      void saveAnswer(questionId, q.answer_type, nextCountryCode);
+                    },
+                  })}
+                </div>
+              </div>
+            )}
+
+            {(t === 'text' || t === 'string') && !isEnumText && !isPrimaryOperationsCountryQuestion && (
               <div className={inputBlockSpacingClass}>
                 {isTextarea ? (
                   <textarea
@@ -12468,7 +12652,7 @@ export default function VsmeSectionClient() {
               </div>
             )}
 
-            {t === 'boolean' && (
+            {t === 'boolean' && !isPrimaryOperationsCountryQuestion && (
               <div className={inputBlockSpacingClass}>
                 {isLockedPreviousReportReuseQuestion ? (
                   <input
@@ -12503,7 +12687,7 @@ export default function VsmeSectionClient() {
               </div>
             )}
 
-            {(t === 'number' || t === 'integer' || t === 'numeric') && (
+            {(t === 'number' || t === 'integer' || t === 'numeric') && !isPrimaryOperationsCountryQuestion && (
               isB8TurnoverQuestion ? (
                 <div className={inputBlockSpacingClass}>
                   {renderB8TurnoverDerivedInputs()}
@@ -12536,7 +12720,7 @@ export default function VsmeSectionClient() {
               )
             )}
 
-            {t === 'date' && (
+            {t === 'date' && !isPrimaryOperationsCountryQuestion && (
               <div className={inputBlockSpacingClass}>
                 <input
                   type="date"
@@ -12555,7 +12739,7 @@ export default function VsmeSectionClient() {
               </div>
             )}
 
-            {(t === 'select' || t === 'enum' || t === 'multi_select' || isEnumText) && (
+            {(t === 'select' || t === 'enum' || t === 'multi_select' || isEnumText) && !isPrimaryOperationsCountryQuestion && (
               <div className={inputBlockSpacingClass}>
                 {!Array.isArray(allowed) || allowed.length === 0 ? (
                   <input
@@ -12912,13 +13096,6 @@ export default function VsmeSectionClient() {
                         <div key={group.key} className="space-y-2 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
                           <div className="flex items-center justify-between gap-2 border-b border-gray-100 px-1 pb-2">
                             <div className="text-base font-semibold text-gray-900">{group.title}</div>
-                            <button
-                              type="button"
-                              onClick={() => { void addSiteInstance(); }}
-                              className="rounded border border-gray-300 px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50"
-                            >
-                              Add site
-                            </button>
                           </div>
 
                           <div className="px-1 text-xs leading-relaxed text-gray-500">
@@ -12938,6 +13115,10 @@ export default function VsmeSectionClient() {
                               {siteInstances.map((instance, instanceIndex) => {
                                 const instanceLabel = `Site ${instanceIndex + 1}`;
                                 const instanceAnswers = siteAnswersByInstance[instance.id] ?? {};
+                                const isSiteOmitted = siteQuestions.some((question: any) => {
+                                  const questionId = String(question?.question_id ?? '').trim();
+                                  return questionId ? instanceAnswers[questionId]?.omitted_sensitive === true : false;
+                                });
                                 const prefillableQuestionIdsForNote = siteQuestions
                                   .filter((question: any) => SITES_PREFILLABLE_DATAPOINT_IDS.has(normalizeDatapointId(question?.vsme_datapoint_id)))
                                   .map((question: any) => String(question?.question_id ?? '').trim())
@@ -12950,22 +13131,56 @@ export default function VsmeSectionClient() {
                                   presentPrefillableAnswers.every((answer) => answer?.source === 'company_profile');
 
                                 return (
-                                  <div key={`${instance.id}-${instanceIndex}`} className="space-y-2 rounded border border-gray-200 bg-gray-50 px-2 py-2">
+                                  <div key={instance.id} className="space-y-2 rounded border border-gray-200 bg-gray-50 px-2 py-2">
                                     <div className="flex items-center justify-between gap-2">
                                       <div className="text-xs font-semibold text-gray-900">{instanceLabel}</div>
-                                      {siteInstances.length > 1 ? (
-                                        <button
-                                          type="button"
-                                          onClick={() => { void removeSiteInstance(instance.id); }}
-                                          className="rounded border border-red-200 px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50"
-                                        >
-                                          Remove site
-                                        </button>
-                                      ) : null}
+                                      <div className="flex items-center gap-2">
+                                        {siteInstances.length > 1 ? (
+                                          <button
+                                            type="button"
+                                            onClick={() => { void removeSiteInstance(instance.id); }}
+                                            className="rounded border border-red-200 px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50"
+                                          >
+                                            Remove site
+                                          </button>
+                                        ) : null}
+
+                                        <div className="relative" data-site-instance-options-root>
+                                          <button
+                                            type="button"
+                                            onClick={() => setOpenSiteInstanceOptionsId((prev) => prev === instance.id ? null : instance.id)}
+                                            className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
+                                            aria-label="Site options"
+                                          >
+                                            <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
+                                              <span className="h-1 w-1 rounded-full bg-current" />
+                                              <span className="h-1 w-1 rounded-full bg-current" />
+                                              <span className="h-1 w-1 rounded-full bg-current" />
+                                            </span>
+                                          </button>
+
+                                          {openSiteInstanceOptionsId === instance.id ? (
+                                            <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
+                                              <button
+                                                type="button"
+                                                onClick={() => { void toggleSiteOmitted(instance.id, !isSiteOmitted); }}
+                                                className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
+                                              >
+                                                {isSiteOmitted ? 'Unmark site as sensitive/confidential' : 'Mark site as sensitive/confidential'}
+                                              </button>
+                                            </div>
+                                          ) : null}
+                                        </div>
+                                      </div>
                                     </div>
 
-                                    <div className="divide-y divide-gray-100">
-                                      {siteQuestions.map((q: any, idx: number) => {
+                                    {isSiteOmitted ? (
+                                      <div className="rounded border border-amber-200 bg-amber-50 px-2 py-2 text-xs font-medium text-amber-800">
+                                        Site omitted due to sensitive/confidential information.
+                                      </div>
+                                    ) : (
+                                      <div className="divide-y divide-gray-100">
+                                        {siteQuestions.map((q: any) => {
                                         const questionId = String((q as any)?.question_id ?? '').trim();
                                         if (!questionId) return null;
 
@@ -12975,22 +13190,44 @@ export default function VsmeSectionClient() {
                                         const savingKey = `site:${instance.id}:${questionId}`;
                                         const isSaving = savingById[savingKey] === true;
                                         const saveError = errorById[savingKey];
-                                        const isSensitive = a.omitted_sensitive === true;
-                                        const fieldOptionsKey = `${instance.id}:${questionId}`;
-                                        const isCountry = normalizeDatapointId(q?.vsme_datapoint_id) === 'COUNTRYOFSITE';
+                                        const isCountryOfSite = (
+                                          normalizeDatapointId(q?.vsme_datapoint_id) === 'COUNTRYOFSITE'
+                                          || normalizeDatapointId(q?.code) === 'COUNTRYOFSITE'
+                                        );
                                         const fieldLabel = String(q.question_text ?? q.title ?? '').trim();
                                         const inputCls = 'h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400 outline-none focus:border-blue-400';
                                         const selectCls = 'h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded bg-white outline-none focus:border-blue-400';
 
                                         return (
-                                          <div key={`${instance.id}-${questionId}-${idx}`} className="relative grid grid-cols-[minmax(120px,180px)_minmax(0,1fr)_28px] items-center gap-x-3 py-1.5">
+                                          <div key={`${instance.id}-${questionId}`} className="relative grid grid-cols-[minmax(120px,180px)_minmax(0,1fr)] items-center gap-x-3 py-1.5">
                                             <div className="text-xs font-medium text-gray-700 pl-1 leading-snug">{fieldLabel}</div>
 
                                             <div className="min-w-0">
-                                              {isSensitive ? (
-                                                <div className="text-xs font-medium text-amber-700">Omitted due to sensitive/confidential information</div>
-                                              ) : (
-                                                <>
+                                              {isCountryOfSite ? (
+                                                  <div className="relative">
+                                                    {renderSharedCountrySelect({
+                                                      fieldKey: `site:${instance.id}:${questionId}`,
+                                                      currentCode: String(a.value_text ?? ''),
+                                                      availableOptions: b8CountryOptions,
+                                                      inputClassName: inputCls,
+                                                      errorKey: savingKey,
+                                                      onCommitCode: (nextCountryCode) => {
+                                                        setSiteAnswersByInstance((prev) => ({
+                                                          ...prev,
+                                                          [instance.id]: {
+                                                            ...(prev[instance.id] ?? {}),
+                                                            [questionId]: {
+                                                              ...(prev[instance.id]?.[questionId] ?? {}),
+                                                              value_text: nextCountryCode,
+                                                            },
+                                                          },
+                                                        }));
+                                                        void saveSiteAnswer(instance.id, q, nextCountryCode);
+                                                      },
+                                                    })}
+                                                  </div>
+                                                ) : (
+                                                  <>
                                                   {(t === 'text' || t === 'string') && (
                                                     <input
                                                       type="text"
@@ -13104,14 +13341,14 @@ export default function VsmeSectionClient() {
                                                       onBlur={(e) => { void saveSiteAnswer(instance.id, q, e.target.value); }}
                                                       className={selectCls}
                                                     >
-                                                      <option value="">{isCountry ? 'Select country' : '— Select —'}</option>
+                                                      <option value="">— Select —</option>
                                                       {(q.config_jsonb?.allowed_values ?? []).map((v: string) => (
                                                         <option key={v} value={v}>{v}</option>
                                                       ))}
                                                     </select>
                                                   )}
-                                                </>
-                                              )}
+                                                  </>
+                                                )}
                                               {(isSaving || saveError) ? (
                                                 <div className="mt-0.5 text-xs">
                                                   {isSaving ? <span className="text-gray-500">Saving…</span> : null}
@@ -13120,37 +13357,13 @@ export default function VsmeSectionClient() {
                                               ) : null}
                                             </div>
 
-                                            <div className="relative flex items-center justify-end shrink-0" data-question-options-root>
-                                              <button
-                                                type="button"
-                                                onClick={() => setOpenSiteFieldOptionsKey((prev) => prev === fieldOptionsKey ? null : fieldOptionsKey)}
-                                                className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
-                                                aria-label="Field options"
-                                              >
-                                                <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
-                                                  <span className="h-1 w-1 rounded-full bg-current" />
-                                                  <span className="h-1 w-1 rounded-full bg-current" />
-                                                  <span className="h-1 w-1 rounded-full bg-current" />
-                                                </span>
-                                              </button>
-                                              {openSiteFieldOptionsKey === fieldOptionsKey ? (
-                                                <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                                                  <button
-                                                    type="button"
-                                                    onClick={() => { void toggleSiteOmitted(instance.id, questionId, !isSensitive); }}
-                                                    className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
-                                                  >
-                                                    {isSensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
-                                                  </button>
-                                                </div>
-                                              ) : null}
-                                            </div>
                                           </div>
                                         );
-                                      })}
-                                    </div>
+                                        })}
+                                      </div>
+                                    )}
 
-                                    {hasCompanyProfilePrefill ? (
+                                    {!isSiteOmitted && hasCompanyProfilePrefill ? (
                                       <div className="px-1 pt-1 text-[11px] text-gray-400">Prefilled from company info.</div>
                                     ) : null}
                                   </div>
@@ -13158,6 +13371,16 @@ export default function VsmeSectionClient() {
                               })}
                             </div>
                           )}
+
+                          <div className="px-1 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => { void addSiteInstance(); }}
+                              className="rounded border border-gray-300 px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                            >
+                              Add site
+                            </button>
+                          </div>
                         </div>
                       );
                     }
@@ -13591,7 +13814,7 @@ export default function VsmeSectionClient() {
                                             <td className="px-3 py-2 border-b border-gray-100">
                                               {row.isRowDetailMode ? (
                                                 renderTotalValueWithUnit(
-                                                  <span className="block w-full text-slate-700 font-medium">{row.rowTotal !== null ? row.rowTotal : '—'}</span>,
+                                                  <span className="block w-full text-slate-700 font-medium">{row.rowTotal !== null ? formatNumericDisplay(row.rowTotal) : '—'}</span>,
                                                   { shellClassName: 'bg-slate-50 text-slate-700' },
                                                 )
                                               ) : (
@@ -13634,14 +13857,14 @@ export default function VsmeSectionClient() {
                                         <tr>
                                           <td className="px-3 py-2 border-t border-gray-200 font-semibold text-gray-900">Total</td>
                                           <td className="px-3 py-2 border-t border-gray-200">
-                                            <div className="w-full px-2 py-1 rounded border border-gray-300 bg-slate-50 text-slate-700 font-semibold">{renewableTotal !== null ? renewableTotal : '—'}</div>
+                                            <div className="w-full px-2 py-1 rounded border border-gray-300 bg-slate-50 text-slate-700 font-semibold">{renewableTotal !== null ? formatNumericDisplay(renewableTotal) : '—'}</div>
                                           </td>
                                           <td className="px-3 py-2 border-t border-gray-200">
-                                            <div className="w-full px-2 py-1 rounded border border-gray-300 bg-slate-50 text-slate-700 font-semibold">{nonRenewableTotal !== null ? nonRenewableTotal : '—'}</div>
+                                            <div className="w-full px-2 py-1 rounded border border-gray-300 bg-slate-50 text-slate-700 font-semibold">{nonRenewableTotal !== null ? formatNumericDisplay(nonRenewableTotal) : '—'}</div>
                                           </td>
                                           <td className="px-3 py-2 border-t border-gray-200">
                                             {renderTotalValueWithUnit(
-                                              <span className="block w-full text-slate-800 font-semibold">{overallTotal !== null ? overallTotal : '—'}</span>,
+                                              <span className="block w-full text-slate-800 font-semibold">{overallTotal !== null ? formatNumericDisplay(overallTotal) : '—'}</span>,
                                               { shellClassName: 'bg-slate-50 text-slate-800' },
                                             )}
                                           </td>
@@ -13692,7 +13915,7 @@ export default function VsmeSectionClient() {
                                                 <button
                                                   type="button"
                                                   onClick={() => {
-                                                    if (!totalEnergySensitive && totalEnergyNa) {
+                                                    if (!totalEnergySensitive) {
                                                       setPendingSensitiveConfirmById((prev) => ({ ...prev, [totalEnergyQuestionId]: true }));
                                                       return;
                                                     }
@@ -13708,7 +13931,7 @@ export default function VsmeSectionClient() {
                                         ) : null}
                                         {showTotalEnergySensitiveConfirm ? (
                                           <div className="absolute top-11 right-0 z-30 w-[260px] rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
-                                            <div className="text-xs text-gray-700">Marking this question as sensitive/confidential will remove 'Not applicable'. Continue?</div>
+                                            <div className="text-xs text-gray-700">Marking this question as sensitive/confidential information will remove the current Not applicable status. Continue?</div>
                                             <div className="mt-2 flex items-center justify-end gap-2">
                                               <button
                                                 type="button"
@@ -13727,73 +13950,70 @@ export default function VsmeSectionClient() {
                                             </div>
                                           </div>
                                         ) : null}
-                                      {isDetailDrivenMode ? (
-                                        <div>
-                                          <div className="text-sm font-medium text-slate-700">Computed from energy breakdown</div>
-                                          {overallTotal !== null ? (
-                                            <div className="mt-1 text-xs text-slate-500">To enter a total value manually, clear the breakdown values first.</div>
-                                          ) : null}
-                                          {totalEnergySensitive ? (
-                                            <div className="mt-2 text-xs font-medium text-amber-700">Omitted due to sensitive/confidential information</div>
-                                          ) : totalEnergyNa ? (
-                                            <div className="mt-2 text-xs text-slate-700 font-medium">Marked as Not applicable (answer preserved)</div>
-                                          ) : (
-                                            <div className="mt-2 flex items-center gap-3">
+                                      <div className={[isDetailDrivenMode ? 'pr-12' : 'mt-1.5 pr-12', 'min-h-[112px]'].join(' ')}>
+                                        <div className="text-sm font-medium text-slate-700">
+                                          {isDetailDrivenMode ? 'Computed from energy breakdown' : 'Manual total entry'}
+                                        </div>
+                                        <div className="mt-1 text-xs text-slate-500">
+                                          {isDetailDrivenMode
+                                            ? 'To enter a total value manually, clear the breakdown values first.'
+                                            : 'Enter your total energy consumption if the detailed breakdown is not available.'}
+                                        </div>
+                                        {totalEnergySensitive ? (
+                                          <div className="mt-2 text-xs font-medium text-amber-700">Omitted due to sensitive/confidential information</div>
+                                        ) : totalEnergyNa ? (
+                                          <div className="mt-2 text-xs text-slate-700 font-medium">Marked as Not applicable (answer preserved)</div>
+                                        ) : (
+                                          <div className="mt-2 flex items-center gap-3">
+                                            <div className="min-w-0 flex-1 flex items-center">
                                               {(() => {
                                                 const rawUnit = String(totalEnergyQuestion?.unit ?? '').trim();
-                                                if (!rawUnit) return null;
                                                 const unitLabel = rawUnit.toUpperCase() === 'MWH' ? 'MWh' : rawUnit;
-                                                return <div className="min-w-0 flex-1 flex items-center">{renderTotalValueWithUnit(
-                                                  <span className="block w-full text-base font-semibold text-slate-800">{overallTotal !== null ? overallTotal : '—'}</span>,
-                                                  { shellClassName: 'bg-white text-slate-800', unitLabel },
-                                                )}</div>;
+                                                if (isDetailDrivenMode) {
+                                                  return renderTotalValueWithUnit(
+                                                    <span className="block w-full text-base font-semibold text-slate-800">{overallTotal !== null ? formatNumericDisplay(overallTotal) : '—'}</span>,
+                                                    { shellClassName: 'bg-white text-slate-800', unitLabel },
+                                                  );
+                                                }
+                                                return renderTotalValueWithUnit(
+                                                  <input
+                                                    type="number"
+                                                    value={totalEnergyAnswer.value_numeric ?? ''}
+                                                    onChange={(e) => {
+                                                      const v = e.target.value;
+                                                      setB3TotalEnergyUserInteracted(true);
+                                                      setAnswersById((prev) => ({
+                                                        ...prev,
+                                                        [totalEnergyQuestionId]: { ...(prev[totalEnergyQuestionId] ?? {}), value_numeric: v },
+                                                      }));
+                                                    }}
+                                                    onBlur={(e) => saveAnswer(totalEnergyQuestionId, totalEnergyQuestion?.answer_type ?? 'number', e.target.value)}
+                                                    className="h-8 flex-1 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400"
+                                                    placeholder=""
+                                                  />,
+                                                  { shellClassName: 'bg-transparent text-slate-800 border-0 p-0', unitLabel },
+                                                );
                                               })()}
-                                              <label className="relative z-0 shrink-0 inline-flex items-center gap-2 whitespace-nowrap select-none cursor-pointer">
-                                                <span className="text-xs font-normal text-gray-500">Not applicable</span>
-                                                <div className="relative flex items-center">
-                                                  <input
-                                                    type="checkbox"
-                                                    checked={totalEnergyNa}
-                                                    onChange={(e) => {
-                                                      void toggleNA(totalEnergyQuestionId, e.target.checked);
-                                                    }}
-                                                    className="sr-only peer"
-                                                    disabled={totalEnergySensitive}
-                                                  />
-                                                  <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
-                                                  <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
-                                                </div>
-                                              </label>
                                             </div>
-                                          )}
-                                        </div>
-                                      ) : (
-                                        <div className="mt-1.5 flex items-center gap-2">
-                                          <div className="min-w-0 flex-1">
-                                            {renderQuestionCard(totalEnergyQuestion, sectionStart, total, 'compact', { hideTopRow: true, hideQuestionTitle: true, hideGuidanceText: true, compactShellClassName: 'flex-1 min-w-0' })}
+                                            <label className="relative z-0 shrink-0 inline-flex items-center gap-2 whitespace-nowrap select-none cursor-pointer">
+                                              <span className="text-xs font-normal text-gray-500">Not applicable</span>
+                                              <div className="relative flex items-center">
+                                                <input
+                                                  type="checkbox"
+                                                  checked={totalEnergyNa}
+                                                  onChange={(e) => {
+                                                    void toggleNA(totalEnergyQuestionId, e.target.checked);
+                                                  }}
+                                                  className="sr-only peer"
+                                                  disabled={totalEnergySensitive}
+                                                />
+                                                <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
+                                                <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
+                                              </div>
+                                            </label>
                                           </div>
-                                          {!totalEnergySensitive ? (
-                                            <div className="shrink-0">
-                                              <label className="relative z-0 inline-flex items-center gap-2 whitespace-nowrap select-none cursor-pointer">
-                                                <span className="text-xs font-normal text-gray-500">Not applicable</span>
-                                                <div className="relative">
-                                                  <input
-                                                    type="checkbox"
-                                                    checked={totalEnergyNa}
-                                                    onChange={(e) => {
-                                                      void toggleNA(totalEnergyQuestionId, e.target.checked);
-                                                    }}
-                                                    className="sr-only peer"
-                                                    disabled={totalEnergySensitive}
-                                                  />
-                                                  <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
-                                                  <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
-                                                </div>
-                                              </label>
-                                            </div>
-                                          ) : null}
-                                        </div>
-                                      )}
+                                        )}
+                                      </div>
                                     </div>
                                   </div>
                                   </div>
@@ -13853,12 +14073,9 @@ export default function VsmeSectionClient() {
                           (b): b is NonNullable<typeof b3IntensityModel.location> => Boolean(b?.questionId),
                         );
                         const b1Href = `/${locale}/reports/${reportId}/sections/B1`;
-                        const fmtIntensity = (v: number) => {
-                          if (!Number.isFinite(v)) return '—';
-                          if (v === 0) return '0';
-                          if (Math.abs(v) < 0.0001 || Math.abs(v) >= 1e6) return v.toExponential(3);
-                          return parseFloat(v.toPrecision(4)).toString();
-                        };
+                        const b3TotalDisplayUnit = 'tCO2e';
+                        const b3IntensityDisplayUnit = 'tCO2e per 1 unit of turnover';
+                        const fmtIntensity = (v: number) => formatNumericDisplay(v);
 
                         return (
                           <div key={block.key} className="mx-auto max-w-[640px] space-y-4 rounded-lg shadow border border-gray-200 border-l-[3px] border-l-blue-400 bg-white p-4">
@@ -13973,14 +14190,14 @@ export default function VsmeSectionClient() {
                                         ) : (
                                           <>
                                             <div className="mt-2 flex items-center gap-2">
-                                              <div className="flex-1 text-base font-semibold text-gray-900">
-                                                {item.value !== null ? item.value : '—'}
-                                              </div>
-                                              {item.unit ? (
+                                              <div className="flex-1 flex items-baseline gap-1.5 min-w-0">
+                                                <div className="text-base font-semibold text-gray-900">
+                                                  {item.value !== null ? formatNumericDisplay(item.value) : '—'}
+                                                </div>
                                                 <span className="text-xs text-gray-500 shrink-0">
-                                                  {item.unit}
+                                                  {b3TotalDisplayUnit}
                                                 </span>
-                                              ) : null}
+                                              </div>
                                               {item.questionId ? (
                                                 <label className="relative z-0 ml-auto shrink-0 inline-flex items-center gap-2 whitespace-nowrap select-none cursor-pointer">
                                                   <span className="text-xs font-normal text-gray-500">Not applicable</span>
@@ -14097,9 +14314,6 @@ export default function VsmeSectionClient() {
                                               }>
                                                 {item.state === 'numeric' && item.value !== null ? fmtIntensity(item.value) : '—'}
                                               </div>
-                                              {item.state === 'numeric' && item.value !== null && item.unit ? (
-                                                <span className="text-xs font-medium text-slate-500 mb-0.5">{item.unit}</span>
-                                              ) : null}
                                               {item.questionId ? (
                                                 <label className="relative z-0 ml-auto shrink-0 inline-flex items-center gap-2 whitespace-nowrap select-none cursor-pointer">
                                                   <span className="text-xs font-normal text-gray-500">Not applicable</span>
@@ -14178,7 +14392,7 @@ export default function VsmeSectionClient() {
                                   <div className="text-xs font-semibold uppercase tracking-wide text-emerald-900/80">{item.title}</div>
                                   <div className="mt-2 flex items-end gap-2">
                                     <div className={item.value !== null ? 'text-2xl font-bold leading-none text-emerald-700' : 'text-2xl font-bold leading-none text-slate-400'}>
-                                      {item.value !== null ? item.value : '—'}
+                                      {item.value !== null ? formatNumericDisplay(item.value) : '—'}
                                     </div>
                                     {item.unit ? (
                                       <span className={item.value !== null ? 'text-xs font-medium text-emerald-700/90 mb-0.5' : 'text-xs font-medium text-slate-500 mb-0.5'}>
@@ -16308,7 +16522,7 @@ export default function VsmeSectionClient() {
                             <div className="text-sm font-semibold text-gray-900">{item.title}</div>
                             <div className="mt-1 flex items-center gap-2">
                               <div className="flex-1 px-3 py-2 border border-gray-300 rounded bg-gray-50 text-lg font-semibold text-emerald-700">
-                                {item.value !== null ? item.value : '—'}
+                                {item.value !== null ? formatNumericDisplay(item.value) : '—'}
                               </div>
                               {item.unit ? <span className="text-xs text-gray-500 shrink-0">{item.unit}</span> : null}
                             </div>

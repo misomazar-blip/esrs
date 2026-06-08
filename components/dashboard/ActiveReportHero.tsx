@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { formatNumericDisplay } from "@/lib/formatNumericDisplay";
 
 type ActiveReport = {
   id: string;
@@ -55,9 +56,9 @@ export function ActiveReportHero({
 
           <div className="mt-3 flex flex-wrap items-center gap-3">
             <span className="inline-flex items-center rounded-full bg-emerald-50 px-3 py-1 text-sm font-medium text-emerald-800">
-              {Math.round(completionPct)}% complete
+              {formatNumericDisplay(completionPct)}% complete
             </span>
-            <span className="text-sm text-slate-600">{naCount} marked as N/A</span>
+            <span className="text-sm text-slate-600">{formatNumericDisplay(naCount)} marked as N/A</span>
 
             <a href="#report-history" className="text-sm text-slate-700 underline underline-offset-4">
               View all reports

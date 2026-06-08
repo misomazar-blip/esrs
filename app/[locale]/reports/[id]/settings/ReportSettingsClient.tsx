@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
+import { formatNumericDisplay } from '@/lib/formatNumericDisplay';
 import type { VsmeQuestion } from '@/types/vsme';
 import { VSME_SECTION_META } from '@/config/vsmeSections';
 
@@ -600,7 +601,7 @@ export default function ReportSettingsClient() {
                     const valuePreview = (() => {
                       const text = String(q.value_text ?? '').trim();
                       if (text) return text.length > 60 ? `${text.slice(0, 60)}…` : text;
-                      if (q.value_numeric != null && String(q.value_numeric).trim() !== '') return String(q.value_numeric);
+                      if (q.value_numeric != null && String(q.value_numeric).trim() !== '') return formatNumericDisplay(q.value_numeric);
                       const date = String(q.value_date ?? '').trim();
                       if (date) return date;
                       return '—';

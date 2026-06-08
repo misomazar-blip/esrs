@@ -2,6 +2,7 @@
 
 import React, { useState, useMemo } from "react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
+import { formatNumericDisplay } from "@/lib/formatNumericDisplay";
 import {
   colors,
   buttonStyles,
@@ -465,7 +466,7 @@ export default function VSMESetupWizard({
                     color: colors.textMain,
                   }}
                 >
-                  {count.toLocaleString("sk-SK")}
+                  {formatNumericDisplay(count)}
                 </p>
               </div>
 

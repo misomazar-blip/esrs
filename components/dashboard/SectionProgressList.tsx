@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { formatNumericDisplay } from "@/lib/formatNumericDisplay";
 
 type TopicProgress = {
   key: "general" | "environmental" | "social" | "governance";
@@ -188,7 +189,7 @@ export default function SectionProgressList({ topics, recommendedState, reportId
                   <h4 className="text-lg font-semibold text-slate-900">{topic.title}</h4>
                 </div>
                 <div className="flex flex-col items-end gap-2">
-                  <span className="text-sm font-normal text-slate-500">{topic.completionPercent}%</span>
+                  <span className="text-sm font-normal text-slate-500">{formatNumericDisplay(topic.completionPercent)}%</span>
                   {topic.status === "Not started" ? (
                     <span className={statusStyles[topic.status]}>Not started</span>
                   ) : (
@@ -205,7 +206,7 @@ export default function SectionProgressList({ topics, recommendedState, reportId
                   />
                 </div>
                 <p className="mt-2 text-xs text-slate-500">
-                  {topic.sectionsCount} section{topic.sectionsCount !== 1 ? "s" : ""} • {topic.missingCount} missing
+                  {formatNumericDisplay(topic.sectionsCount)} section{topic.sectionsCount !== 1 ? "s" : ""} • {formatNumericDisplay(topic.missingCount)} missing
                 </p>
               </div>
             </>
