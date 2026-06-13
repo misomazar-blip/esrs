@@ -5,6 +5,7 @@ import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { createPortal } from 'react-dom';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
+import WasteTypeSearchSelect from '@/components/WasteTypeSearchSelect';
 import { formatNumericDisplay } from '@/lib/formatNumericDisplay';
 import type { VsmeQuestion } from '@/types/vsme';
 import { VSME_SECTION_META } from '@/config/vsmeSections';
@@ -158,6 +159,42 @@ function getPlaceholder(q: any, a: any) {
 
 function normalizeDatapointId(value: unknown) {
   return String(value ?? '').trim().toUpperCase();
+}
+
+function logDuplicateKeysInList<T>(params: {
+  sourceList: string;
+  items: T[];
+  getKey: (item: T) => string;
+  getItemMeta: (item: T) => { id?: string; code?: string; label?: string };
+}) {
+  if (process.env.NODE_ENV === 'production') return;
+
+  const { sourceList, items, getKey, getItemMeta } = params;
+  const buckets = new Map<string, T[]>();
+
+  for (const item of items) {
+    const key = String(getKey(item) ?? '').trim();
+    if (!key) continue;
+    const existing = buckets.get(key);
+    if (existing) {
+      existing.push(item);
+    } else {
+      buckets.set(key, [item]);
+    }
+  }
+
+  for (const [key, keyedItems] of buckets.entries()) {
+    if (keyedItems.length <= 1) continue;
+
+    const sample = keyedItems.slice(0, 3).map((item) => getItemMeta(item));
+    console.error('[B1 duplicate render key detected]', {
+      key,
+      sourceList,
+      arrayLength: items.length,
+      duplicateCount: keyedItems.length,
+      items: sample,
+    });
+  }
 }
 
 const OMITTED_SENSITIVE_SUMMARY_DATAPOINT_ID =
@@ -371,6 +408,8 @@ type B10CollectiveCoverageDraft = {
 type B7WasteDraftRow = {
   rowId: string;
   instanceId: string | null;
+  sortOrder?: number | null;
+  wasteTypeCode: string;
   wasteType: string;
   unit: string;
   diverted: string;
@@ -525,7 +564,7 @@ export default function VsmeSectionClient() {
   const [errorHeader, setErrorHeader] = useState<string | null>(null);
   const [cta, setCta] = useState<VsmeCtaV2 | null>(null);
   const [b7WasteDraftRows, setB7WasteDraftRows] = useState<B7WasteDraftRow[]>([
-    { rowId: '1', instanceId: null, wasteType: '', unit: '', diverted: '', disposal: '' },
+    { rowId: '1', instanceId: null, wasteTypeCode: '', wasteType: '', unit: '', diverted: '', disposal: '' },
   ]);
   const [b7OpenWasteTypeRowId, setB7OpenWasteTypeRowId] = useState<string | null>(null);
   const [b7TypedWasteTypeRowId, setB7TypedWasteTypeRowId] = useState<string | null>(null);
@@ -1259,7 +1298,7 @@ export default function VsmeSectionClient() {
   useEffect(() => {
     b7RowsHydratedRef.current = false;
     b7CreateRowPromiseByRowIdRef.current = {};
-    setB7WasteDraftRows([{ rowId: '1', instanceId: null, wasteType: '', unit: '', diverted: '', disposal: '', isNa: false }]);
+    setB7WasteDraftRows([{ rowId: '1', instanceId: null, wasteTypeCode: '', wasteType: '', unit: '', diverted: '', disposal: '', isNa: false }]);
     setB7OpenWasteTypeRowId(null);
     setB7TypedWasteTypeRowId(null);
     setB7WasteTypeDropdownPos(null);
@@ -1795,7 +1834,17 @@ export default function VsmeSectionClient() {
 
     const { data, error: rpcError } = await supabase.rpc('create_b7_waste_row', payload);
     if (rpcError) {
-      console.error('B7 create_b7_waste_row failed', { error: rpcError, payload });
+      const errorCode = String(rpcError.code ?? '').trim() || 'unknown';
+      const errorMessage = String(rpcError.message ?? '').trim() || 'No error message provided';
+
+      console.error(`B7 create_b7_waste_row failed [${errorCode}] ${errorMessage}`, {
+        code: rpcError.code,
+        message: rpcError.message,
+        details: rpcError.details,
+        hint: rpcError.hint,
+        name: rpcError.name,
+        payload,
+      });
       return null;
     }
 
@@ -1818,12 +1867,19 @@ export default function VsmeSectionClient() {
       p_repeatable_instance_id: params.repeatableInstanceId,
       p_axis_identifier: params.axisIdentifier,
       p_label: params.label,
-      p_sort_order: params.sortOrder ?? null,
     };
 
     const { error: rpcError } = await supabase.rpc('update_b7_waste_row_context', payload);
     if (rpcError) {
-      console.error('B7 update_b7_waste_row_context failed', { error: rpcError, payload });
+      console.error('B7 update_b7_waste_row_context failed', {
+        code: rpcError.code,
+        message: rpcError.message,
+        details: rpcError.details,
+        hint: rpcError.hint,
+        name: rpcError.name,
+        payload,
+        requestedSortOrder: params.sortOrder ?? null,
+      });
       return false;
     }
 
@@ -2662,7 +2718,7 @@ export default function VsmeSectionClient() {
 
       if (createdId) {
         setB7WasteDraftRows((prev) => prev.map((row) => (
-          row.rowId === rowId ? { ...row, instanceId: createdId } : row
+          row.rowId === rowId ? { ...row, instanceId: createdId, sortOrder: row.sortOrder ?? sortOrder } : row
         )));
       }
 
@@ -3455,6 +3511,8 @@ export default function VsmeSectionClient() {
           return {
             rowId: id,
             instanceId: id || null,
+            sortOrder: Number.isFinite(Number(row?.sort_order)) ? Number(row.sort_order) : null,
+            wasteTypeCode: axisIdentifier,
             wasteType: displayWasteType,
             unit: selectedUnit,
             diverted: selectedDivertedValue,
@@ -3467,7 +3525,7 @@ export default function VsmeSectionClient() {
         if (rows.length > 0) {
           setB7WasteDraftRows(rows);
         } else {
-          setB7WasteDraftRows([{ rowId: '1', instanceId: null, wasteType: '', unit: '', diverted: '', disposal: '', isNa: false }]);
+          setB7WasteDraftRows([{ rowId: '1', instanceId: null, wasteTypeCode: '', wasteType: '', unit: '', diverted: '', disposal: '', isNa: false }]);
         }
 
         b7RowsHydratedRef.current = true;
@@ -3476,7 +3534,7 @@ export default function VsmeSectionClient() {
           console.error('[B7] Failed to hydrate repeatable rows:', error);
         }
         if (!cancelled) {
-          setB7WasteDraftRows([{ rowId: '1', instanceId: null, wasteType: '', unit: '', diverted: '', disposal: '', isNa: false }]);
+          setB7WasteDraftRows([{ rowId: '1', instanceId: null, wasteTypeCode: '', wasteType: '', unit: '', diverted: '', disposal: '', isNa: false }]);
           b7RowsHydratedRef.current = true;
         }
       }
@@ -4595,10 +4653,19 @@ export default function VsmeSectionClient() {
 
   const siteQuestions = useMemo(() => {
     if (!sitesGroup) return [] as VsmeQuestion[];
-    return (sitesGroup.questions as any[]).filter((q: any) => {
+    const filtered = (sitesGroup.questions as any[]).filter((q: any) => {
       const datapointId = normalizeDatapointId(q?.vsme_datapoint_id);
       return !REPEATABLE_SITES_TECHNICAL_DATAPOINT_IDS.has(datapointId);
     });
+
+    const seenQuestionIds = new Set<string>();
+    return filtered.filter((q: any) => {
+      const questionId = String(q?.question_id ?? '').trim();
+      if (!questionId) return false;
+      if (seenQuestionIds.has(questionId)) return false;
+      seenQuestionIds.add(questionId);
+      return true;
+    }) as VsmeQuestion[];
   }, [sitesGroup]);
 
   const siteQuestionIds = useMemo(() => {
@@ -8729,18 +8796,18 @@ export default function VsmeSectionClient() {
       setB7WasteDraftRows((prev) => prev.map((row) => (row.rowId === rowId ? { ...row, ...patch } : row)));
     };
 
-    const persistB7WasteTypeSelection = async (rowId: string, nextWasteType: string, rowIndex: number) => {
-      const trimmed = String(nextWasteType ?? '').trim();
-      if (!trimmed) return;
+    const persistB7WasteTypeSelection = async (rowId: string, nextWasteTypeCode: string, nextWasteTypeLabel: string, rowIndex: number) => {
+      const code = String(nextWasteTypeCode ?? '').trim();
+      const label = String(nextWasteTypeLabel ?? '').trim();
+      if (!code || !label) return;
 
-      const instanceId = await ensureB7RowInstanceId(rowId, rowIndex + 1, trimmed, trimmed);
+      const instanceId = await ensureB7RowInstanceId(rowId, rowIndex + 1, code, label);
       if (!instanceId) return;
 
-      const parsedCode = parseWasteCodePrefix(trimmed);
       const updated = await updateB7WasteRowContext({
         repeatableInstanceId: instanceId,
-        axisIdentifier: parsedCode || trimmed,
-        label: trimmed,
+        axisIdentifier: code,
+        label,
         sortOrder: rowIndex + 1,
       });
       if (updated) {
@@ -8749,7 +8816,15 @@ export default function VsmeSectionClient() {
     };
 
     const addB7WasteDraftRow = async () => {
-      const createdId = await createB7WasteRow({ sortOrder: b7WasteDraftRows.length + 1 });
+      const existingSortOrders = b7WasteDraftRows
+        .map((candidate) => Number(candidate.sortOrder))
+        .filter((value) => Number.isFinite(value) && value > 0);
+
+      const nextSortOrder = existingSortOrders.length > 0
+        ? Math.max(...existingSortOrders) + 1
+        : 1;
+
+      const createdId = await createB7WasteRow({ sortOrder: nextSortOrder });
       if (!createdId) return;
 
       setB7WasteDraftRows((prev) => ([
@@ -8757,6 +8832,8 @@ export default function VsmeSectionClient() {
         {
           rowId: createdId,
           instanceId: createdId,
+          sortOrder: nextSortOrder,
+          wasteTypeCode: '',
           wasteType: '',
           unit: '',
           diverted: '',
@@ -8792,8 +8869,8 @@ export default function VsmeSectionClient() {
       const instanceId = await ensureB7RowInstanceId(
         rowId,
         rowIndex + 1,
-        row?.wasteType ? String(row.wasteType).trim() : null,
-        row?.wasteType ? String(row.wasteType).trim() : null,
+        row?.wasteTypeCode ? String(row.wasteTypeCode).trim() : (row?.wasteType ? String(row.wasteType).trim() : null),
+        row?.wasteType ? String(row.wasteType).trim() : (row?.wasteTypeCode ? String(row.wasteTypeCode).trim() : null),
       );
       if (!instanceId) return;
 
@@ -8834,8 +8911,8 @@ export default function VsmeSectionClient() {
       const instanceId = await ensureB7RowInstanceId(
         rowId,
         rowIndex + 1,
-        row?.wasteType ? String(row.wasteType).trim() : null,
-        row?.wasteType ? String(row.wasteType).trim() : null,
+        row?.wasteTypeCode ? String(row.wasteTypeCode).trim() : (row?.wasteType ? String(row.wasteType).trim() : null),
+        row?.wasteType ? String(row.wasteType).trim() : (row?.wasteTypeCode ? String(row.wasteTypeCode).trim() : null),
       );
       if (!instanceId) return;
 
@@ -8862,7 +8939,7 @@ export default function VsmeSectionClient() {
       setB7WasteDraftRows((prev) => {
         const remaining = prev.filter((row) => row.rowId !== rowId);
         if (remaining.length > 0) return remaining;
-        return [{ rowId: '1', instanceId: null, wasteType: '', unit: '', diverted: '', disposal: '' }];
+        return [{ rowId: '1', instanceId: null, wasteTypeCode: '', wasteType: '', unit: '', diverted: '', disposal: '' }];
       });
     };
 
@@ -8899,6 +8976,17 @@ export default function VsmeSectionClient() {
       b7DerivedTotalQuestionIdByDatapoint.set(datapointId, questionId);
     }
 
+    const formatB7MassTotalTonneDisplay = (value: number) => {
+      const normalized = Object.is(value, -0) ? 0 : value;
+      return normalized
+        .toLocaleString('en-US', {
+          minimumFractionDigits: 3,
+          maximumFractionDigits: 3,
+          useGrouping: true,
+        })
+        .replace(/,/g, ' ');
+    };
+
     const getB7DerivedDisplayValue = (datapointId: string) => {
       const questionId = b7DerivedTotalQuestionIdByDatapoint.get(datapointId);
       if (!questionId) return '—';
@@ -8919,6 +9007,16 @@ export default function VsmeSectionClient() {
       if (!raw) return '—';
       const parsed = Number(raw);
       if (!Number.isFinite(parsed)) return raw;
+
+      const isMassDerivedTotal = (
+        datapointId === B7_TOTAL_HAZARDOUS_MASS_DATAPOINT_ID
+        || datapointId === B7_TOTAL_NONHAZARDOUS_MASS_DATAPOINT_ID
+        || datapointId === B7_TOTAL_MASS_DATAPOINT_ID
+      );
+      if (isMassDerivedTotal) {
+        return formatB7MassTotalTonneDisplay(parsed);
+      }
+
       return formatNumericDisplay(parsed);
     };
 
@@ -9561,123 +9659,54 @@ export default function VsmeSectionClient() {
                     ) : (
                       <>
                     {(() => {
-                      const isOpen = b7OpenWasteTypeRowId === row.rowId;
-                      const hasTypedSinceOpen = b7TypedWasteTypeRowId === row.rowId;
+                      const resolveRowWasteCode = (candidate: B7WasteDraftRow) => {
+                        const direct = String(candidate.wasteTypeCode ?? '').trim().toUpperCase();
+                        if (direct) return direct;
+                        const parsed = String(parseWasteCodePrefix(String(candidate.wasteType ?? ''))).trim().toUpperCase();
+                        return parsed;
+                      };
+
+                      const excludedCodes = b7WasteDraftRows
+                        .filter((candidate) => candidate.rowId !== row.rowId)
+                        .map(resolveRowWasteCode)
+                        .filter((code) => code.length > 0);
+
                       return (
-                        <td className="relative px-3 py-2 border-b border-gray-200">
-                          {(() => {
-                            const query = String(row.wasteType ?? '').trim().toLowerCase();
-                            const filtered = !hasTypedSinceOpen
-                              ? wasteTypeOptions
-                              : wasteTypeOptions.filter((opt) =>
-                                  String(opt ?? '').toLowerCase().includes(query),
-                                );
-                            const dropdownId = `b7-wastetype-dropdown-${row.rowId}`;
-                            return (
-                              <>
-                                <input
-                                  id={`b7-wastetype-input-${row.rowId}`}
-                                  type="text"
-                                  ref={(el) => {
-                                    b7WasteTypeInputRefs.current[row.rowId] = el;
-                                  }}
-                                  value={row.wasteType}
-                                  onChange={(e) => {
-                                    const nextWasteType = e.target.value;
-                                    updateB7WasteDraftRow(row.rowId, { wasteType: nextWasteType });
-                                    setB7TypedWasteTypeRowId(row.rowId);
-                                    setB7OpenWasteTypeRowId(row.rowId);
-                                  }}
-                                  onFocus={(e) => {
-                                    setB7TypedWasteTypeRowId(null);
-                                    setB7OpenWasteTypeRowId(row.rowId);
-                                    e.currentTarget.select();
-                                  }}
-                                  onBlur={(e) => {
-                                    void persistB7WasteTypeSelection(row.rowId, e.target.value, rowIndex);
-                                    setB7TypedWasteTypeRowId((cur) => (cur === row.rowId ? null : cur));
-                                    window.setTimeout(() => {
-                                      setB7OpenWasteTypeRowId((cur) => (cur === row.rowId ? null : cur));
-                                    }, 80);
-                                  }}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Escape') {
-                                      setB7TypedWasteTypeRowId((cur) => (cur === row.rowId ? null : cur));
-                                      setB7OpenWasteTypeRowId((cur) => (cur === row.rowId ? null : cur));
-                                    }
-                                  }}
-                                  aria-expanded={isOpen}
-                                  aria-controls={dropdownId}
-                                  autoComplete="off"
-                                  className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 pr-7 py-1 text-xs text-gray-900"
-                                  placeholder="Search waste type or EWC code"
-                                />
-                                {wasteTypeOptions.length > 0 ? (
-                                  <button
-                                    type="button"
-                                    aria-label="Open waste type options"
-                                    onMouseDown={(e) => {
-                                      e.preventDefault();
-                                      setB7TypedWasteTypeRowId(null);
-                                      setB7OpenWasteTypeRowId(row.rowId);
-                                      const el = document.getElementById(`b7-wastetype-input-${row.rowId}`) as HTMLInputElement | null;
-                                      el?.focus();
-                                      el?.select();
-                                    }}
-                                    className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-500"
-                                  >
-                                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-                                      <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                                    </svg>
-                                  </button>
-                                ) : null}
-                                {isOpen && wasteTypeOptions.length > 0 ? (
-                                  b7WasteTypeDropdownPos
-                                    ? createPortal(
-                                        <div
-                                          id={dropdownId}
-                                          role="listbox"
-                                          className="absolute z-40 overflow-y-auto rounded border border-gray-200 bg-white shadow-lg"
-                                          style={{
-                                            top: `${b7WasteTypeDropdownPos.top}px`,
-                                            left: `${b7WasteTypeDropdownPos.left}px`,
-                                            width: `${b7WasteTypeDropdownPos.width}px`,
-                                            maxHeight: `${b7WasteTypeDropdownPos.maxHeight}px`,
-                                          }}
-                                        >
-                                          {!hasTypedSinceOpen ? (
-                                            <div className="border-b border-gray-100 px-2.5 py-1 text-[11px] text-gray-500">
-                                              Start typing to search by waste name or EWC code.
-                                            </div>
-                                          ) : null}
-                                          {filtered.length > 0 ? filtered.map((opt) => (
-                                            <button
-                                              key={`${row.rowId}-${opt}`}
-                                              type="button"
-                                              role="option"
-                                              onMouseDown={(e) => {
-                                                e.preventDefault();
-                                                updateB7WasteDraftRow(row.rowId, { wasteType: opt });
-                                                setB7TypedWasteTypeRowId(null);
-                                                void persistB7WasteTypeSelection(row.rowId, opt, rowIndex);
-                                                setB7OpenWasteTypeRowId(null);
-                                              }}
-                                              className="block w-full px-2.5 py-1.5 text-left text-xs text-gray-900 hover:bg-blue-50"
-                                            >
-                                              {opt}
-                                            </button>
-                                          )) : (
-                                            <div className="px-2.5 py-1.5 text-xs text-gray-500">No matching waste types</div>
-                                          )}
-                                        </div>,
-                                        document.body,
-                                      )
-                                    : null
-                                ) : null}
-                              </>
-                            );
-                          })()}
-                        </td>
+                    <td className="relative px-3 py-2 border-b border-gray-200">
+                      <WasteTypeSearchSelect
+                        id={`b7-wastetype-input-${row.rowId}`}
+                        valueCode={row.wasteTypeCode}
+                        fallbackOptions={wasteTypeOptions}
+                        excludedCodes={excludedCodes}
+                        onChangeCode={(nextCode) => {
+                          updateB7WasteDraftRow(row.rowId, { wasteTypeCode: nextCode });
+                        }}
+                        onChangeSelection={(selection) => {
+                          if (!selection) {
+                            updateB7WasteDraftRow(row.rowId, { wasteTypeCode: '', wasteType: '' });
+                            return;
+                          }
+
+                          updateB7WasteDraftRow(row.rowId, {
+                            wasteTypeCode: selection.code,
+                            wasteType: selection.label,
+                          });
+                          void persistB7WasteTypeSelection(row.rowId, selection.code, selection.label, rowIndex);
+                        }}
+                        inputStyle={{
+                          height: '2rem',
+                          width: '100%',
+                          boxSizing: 'border-box',
+                          borderRadius: '0.25rem',
+                          border: '1px solid #d1d5db',
+                          backgroundColor: '#ffffff',
+                          padding: '0.25rem 0.625rem',
+                          paddingRight: '2rem',
+                          fontSize: '12px',
+                          color: '#111827',
+                        }}
+                      />
+                    </td>
                       );
                     })()}
                     <td className="px-3 py-2 border-b border-gray-200">
@@ -14487,7 +14516,6 @@ export default function VsmeSectionClient() {
                       'OTHERUNDERTAKINGSLEGALFORM',
                       'TEMPLATE_REPORTING_ENTITY_IDENTIFIER_SCHEME',
                       'TEMPLATE_REPORTING_ENTITY_IDENTIFIER',
-                      'NACESECTORCLASSIFICATIONCODES',
                       'TEMPLATE_CURRENCY',
                     ]);
 
@@ -14875,6 +14903,23 @@ export default function VsmeSectionClient() {
                       return !subsidiariesStandaloneDatapoints.has(dp);
                     });
 
+                    const groupedQuestionIdsWithoutCompanyInfo = new Set<string>(
+                      visibleGroupsWithoutCompanyInfo
+                        .flatMap((group) => group.visibleQuestions as any[])
+                        .map((q: any) => String(q?.question_id ?? '').trim())
+                        .filter(Boolean),
+                    );
+
+                    const seenOtherStandaloneQuestionIds = new Set<string>();
+                    const otherStandaloneUnique = otherStandalone.filter((q: any) => {
+                      const questionId = String(q?.question_id ?? '').trim();
+                      if (!questionId) return false;
+                      if (groupedQuestionIdsWithoutCompanyInfo.has(questionId)) return false;
+                      if (seenOtherStandaloneQuestionIds.has(questionId)) return false;
+                      seenOtherStandaloneQuestionIds.add(questionId);
+                      return true;
+                    });
+
                     const renderedSubsidiariesBlock = subsidiariesStandalone.length > 0 ? (
                       <div className={[
                         normalizedSectionCode === 'B1' ? 'space-y-1.5 rounded-lg border bg-white px-3 py-2' : 'space-y-3 rounded-xl border bg-white p-4 shadow-sm',
@@ -14945,9 +14990,9 @@ export default function VsmeSectionClient() {
                     ) : null;
 
                     const standaloneStartIndex = runningIndex;
-                    const renderedStandalone = otherStandalone.length > 0 ? (
+                    const renderedStandalone = otherStandaloneUnique.length > 0 ? (
                       <ul className="space-y-2">
-                        {otherStandalone.map((q: any, idx: number) =>
+                        {otherStandaloneUnique.map((q: any, idx: number) =>
                           renderQuestionCard(q, standaloneStartIndex + idx, total, 'full', { noLeftAccent: true }),
                         )}
                       </ul>

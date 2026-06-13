@@ -1,12 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslations, useLocale } from "next-intl";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { colors, buttonStyles, inputStyles, cardStyles, fonts, spacing, shadows } from "@/lib/styles";
 import CompanyMembersManager from "@/app/[locale]/company/CompanyMembersManager";
 import { createCompanyAction } from "@/app/actions/company";
+import CountrySearchSelect from "@/components/CountrySearchSelect";
+import NaceSearchSelect from "@/components/NaceSearchSelect";
+import { buildCountryOptions } from "@/lib/countryOptions";
 
 type Company = {
   id: string;
@@ -23,6 +26,24 @@ type Company = {
   website: string | null;
   created_at?: string;
 };
+
+function isClassLevelNaceCode(value: string): boolean {
+  return /^[A-Z][0-9]{4}$/.test(value.trim().toUpperCase());
+}
+
+function normalizeClassLevelNaceCodes(values: string[]): string[] {
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+
+  for (const rawValue of values) {
+    const code = String(rawValue ?? "").trim().toUpperCase();
+    if (!code || !isClassLevelNaceCode(code) || seen.has(code)) continue;
+    seen.add(code);
+    normalized.push(code);
+  }
+
+  return normalized;
+}
 
 export default function ProfilePage() {
   const locale = useLocale();
@@ -47,6 +68,7 @@ export default function ProfilePage() {
   const [companyName, setCompanyName] = useState("");
   const [companyCountry, setCompanyCountry] = useState("");
   const [companyIndustry, setCompanyIndustry] = useState("");
+  const [companyAdditionalNaceCodes, setCompanyAdditionalNaceCodes] = useState<string[]>([]);
   const [companyAddress, setCompanyAddress] = useState("");
   const [companyCity, setCompanyCity] = useState("");
   const [companyPostalCode, setCompanyPostalCode] = useState("");
@@ -63,7 +85,9 @@ export default function ProfilePage() {
   const [expandedCompanyId, setExpandedCompanyId] = useState<string | null>(null);
   const [editingCompanyId, setEditingCompanyId] = useState<string | null>(null);
   const [editingCompany, setEditingCompany] = useState<Company | null>(null);
+  const [editingAdditionalNaceCodes, setEditingAdditionalNaceCodes] = useState<string[]>([]);
   const [quickCreateMode, setQuickCreateMode] = useState(true);
+  const countryOptions = useMemo(() => buildCountryOptions("en"), []);
 
   useEffect(() => {
     loadProfile();
@@ -96,6 +120,74 @@ export default function ProfilePage() {
       .order("created_at", { ascending: false });
 
     setCompanies((data as Company[]) ?? []);
+  }
+
+  async function loadAdditionalNaceCodes(targetCompanyId: string, primaryCode: string): Promise<string[]> {
+    const normalizedPrimary = String(primaryCode ?? "").trim().toUpperCase();
+    const { data, error } = await supabase
+      .from("company_nace_code")
+      .select("nace_code, is_primary, sort_order")
+      .eq("company_id", targetCompanyId)
+      .order("sort_order", { ascending: true });
+
+    if (error) {
+      console.error("Failed to load additional NACE codes", error);
+      return [];
+    }
+
+    return normalizeClassLevelNaceCodes(
+      ((data ?? []) as Array<{ nace_code: string; is_primary: boolean | null }>)
+        .filter((row) => !row.is_primary)
+        .map((row) => String(row.nace_code ?? ""))
+        .filter((code) => code !== normalizedPrimary),
+    );
+  }
+
+  async function syncCompanyNaceCodes(targetCompanyId: string, primaryCode: string, additionalCodes: string[]) {
+    const normalizedPrimary = String(primaryCode ?? "").trim().toUpperCase();
+    const normalizedAdditional = normalizeClassLevelNaceCodes(additionalCodes)
+      .filter((code) => code !== normalizedPrimary);
+
+    const rows: Array<{ company_id: string; nace_code: string; is_primary: boolean; sort_order: number }> = [];
+    if (normalizedPrimary) {
+      rows.push({
+        company_id: targetCompanyId,
+        nace_code: normalizedPrimary,
+        is_primary: true,
+        sort_order: 0,
+      });
+    }
+
+    normalizedAdditional.forEach((code, index) => {
+      rows.push({
+        company_id: targetCompanyId,
+        nace_code: code,
+        is_primary: false,
+        sort_order: index + 1,
+      });
+    });
+
+    const { error: deleteError } = await supabase
+      .from("company_nace_code")
+      .delete()
+      .eq("company_id", targetCompanyId);
+
+    if (deleteError) throw deleteError;
+
+    if (rows.length > 0) {
+      const { error: insertError } = await supabase
+        .from("company_nace_code")
+        .insert(rows);
+
+      if (insertError) throw insertError;
+    }
+  }
+
+  async function openEditCompanyForm(company: Company) {
+    setEditingCompanyId(company.id);
+    setEditingCompany({ ...company });
+    const additional = await loadAdditionalNaceCodes(company.id, company.industry_code || "");
+    setEditingAdditionalNaceCodes(additional);
   }
 
   async function handleSaveProfile() {
@@ -165,6 +257,29 @@ export default function ProfilePage() {
       return;
     }
 
+    if (companyIndustry.trim() && !isClassLevelNaceCode(companyIndustry)) {
+      setCompanyMsg({ type: "error", text: "Please select a valid class-level NACE code (e.g., C2562)." });
+      return;
+    }
+
+    const normalizedPrimaryCode = companyIndustry.trim().toUpperCase();
+    const normalizedAdditionalCodes = companyAdditionalNaceCodes.map((code) => String(code ?? "").trim().toUpperCase());
+    const hasInvalidAdditional = normalizedAdditionalCodes.some((code) => code.length > 0 && !isClassLevelNaceCode(code));
+    if (hasInvalidAdditional) {
+      setCompanyMsg({ type: "error", text: "Additional NACE codes must be valid class-level codes (e.g., C2562)." });
+      return;
+    }
+    if (normalizedPrimaryCode && normalizedAdditionalCodes.includes(normalizedPrimaryCode)) {
+      setCompanyMsg({ type: "error", text: "Additional NACE codes cannot contain the same value as Primary NACE." });
+      return;
+    }
+
+    const nonEmptyAdditional = normalizedAdditionalCodes.filter((code) => code.length > 0);
+    if (new Set(nonEmptyAdditional).size !== nonEmptyAdditional.length) {
+      setCompanyMsg({ type: "error", text: "Additional NACE codes must be unique." });
+      return;
+    }
+
     if (quickCreateMode && !companyCountry.trim()) {
       setCompanyMsg({ type: "error", text: "Country is required" });
       return;
@@ -185,6 +300,7 @@ export default function ProfilePage() {
         setCompanyMsg({ type: "success", text: "Company created successfully! Redirecting to create report..." });
         setCompanyName("");
         setCompanyCountry("");
+        setCompanyAdditionalNaceCodes([]);
         setShowAddCompanyForm(false);
 
         // Reload companies
@@ -272,6 +388,8 @@ export default function ProfilePage() {
         net_turnover_k: netTurnover ? netTurnover * 1000 : null,
       });
 
+      await syncCompanyNaceCodes(result.companyId, normalizedPrimaryCode, nonEmptyAdditional);
+
       setCompanyMsg({ type: "success", text: "Company created successfully" });
       setCompanyName("");
       setCompanyAddress("");
@@ -284,6 +402,7 @@ export default function ProfilePage() {
       setCompanyEmail("");
       setCompanyWebsite("");
       setCompanyIndustry("");
+      setCompanyAdditionalNaceCodes([]);
       setCompanyEmployeeCount("");
       setCompanyBalanceSheet("");
       setCompanyNetTurnover("");
@@ -349,6 +468,29 @@ export default function ProfilePage() {
       return;
     }
 
+    if (editingCompany.industry_code?.trim() && !isClassLevelNaceCode(editingCompany.industry_code)) {
+      setCompanyMsg({ type: "error", text: "Please select a valid class-level NACE code (e.g., C2562)." });
+      return;
+    }
+
+    const normalizedPrimaryCode = editingCompany.industry_code?.trim().toUpperCase() || "";
+    const normalizedAdditionalCodes = editingAdditionalNaceCodes.map((code) => String(code ?? "").trim().toUpperCase());
+    const hasInvalidAdditional = normalizedAdditionalCodes.some((code) => code.length > 0 && !isClassLevelNaceCode(code));
+    if (hasInvalidAdditional) {
+      setCompanyMsg({ type: "error", text: "Additional NACE codes must be valid class-level codes (e.g., C2562)." });
+      return;
+    }
+    if (normalizedPrimaryCode && normalizedAdditionalCodes.includes(normalizedPrimaryCode)) {
+      setCompanyMsg({ type: "error", text: "Additional NACE codes cannot contain the same value as Primary NACE." });
+      return;
+    }
+
+    const nonEmptyAdditional = normalizedAdditionalCodes.filter((code) => code.length > 0);
+    if (new Set(nonEmptyAdditional).size !== nonEmptyAdditional.length) {
+      setCompanyMsg({ type: "error", text: "Additional NACE codes must be unique." });
+      return;
+    }
+
     setSaving(true);
     setCompanyMsg(null);
 
@@ -372,6 +514,8 @@ export default function ProfilePage() {
 
       if (error) throw error;
 
+      await syncCompanyNaceCodes(editingCompany.id, normalizedPrimaryCode, nonEmptyAdditional);
+
       const { error: prefillError } = await supabase.rpc(
         "prefill_company_profile_into_open_reports",
         { p_company_id: editingCompany.id }
@@ -384,6 +528,7 @@ export default function ProfilePage() {
       setCompanyMsg({ type: "success", text: "Company updated successfully" });
       setEditingCompanyId(null);
       setEditingCompany(null);
+      setEditingAdditionalNaceCodes([]);
 
       // Reload companies
       if (userId) await loadCompanies(userId);
@@ -664,13 +809,12 @@ export default function ProfilePage() {
                         <label style={{ display: "block", marginBottom: spacing.xs, fontSize: fonts.size.sm, fontWeight: fonts.weight.semibold, color: colors.textPrimary }}>
                           Country *
                         </label>
-                        <input
-                          type="text"
-                          value={companyCountry}
-                          onChange={(e) => setCompanyCountry(e.target.value)}
-                          placeholder="e.g., SK, CZ, DE"
-                          style={inputStyles.base}
-                          maxLength={2}
+                        <CountrySearchSelect
+                          id="profile-company-country-quick"
+                          valueCode={companyCountry}
+                          options={countryOptions}
+                          onChangeCode={setCompanyCountry}
+                          inputStyle={inputStyles.base}
                         />
                         <p style={{ fontSize: fonts.size.xs, color: colors.textSecondary, marginTop: spacing.xs }}>
                           Two-letter country code (ISO 3166-1 alpha-2)
@@ -698,7 +842,7 @@ export default function ProfilePage() {
                   ) : (
                     /* FULL FORM MODE */
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: spacing.md }}>
-                    <div>
+                    <div style={{ gridColumn: "1 / -1" }}>
                       <label style={{ display: "block", marginBottom: spacing.xs, fontSize: fonts.size.sm, fontWeight: fonts.weight.semibold, color: colors.textPrimary }}>
                         Company Name *
                       </label>
@@ -713,14 +857,107 @@ export default function ProfilePage() {
 
                     <div>
                       <label style={{ display: "block", marginBottom: spacing.xs, fontSize: fonts.size.sm, fontWeight: fonts.weight.semibold, color: colors.textPrimary }}>
-                        Country Code
+                        Company ID
                       </label>
                       <input
                         type="text"
-                        value={companyCountry}
-                        onChange={(e) => setCompanyCountry(e.target.value)}
-                        placeholder="e.g., SK"
+                        value={companyIdNumber}
+                        onChange={(e) => setCompanyIdNumber(e.target.value)}
+                        placeholder="IČO"
                         style={inputStyles.base}
+                      />
+                    </div>
+
+                    <div>
+                      <label style={{ display: "block", marginBottom: spacing.xs, fontSize: fonts.size.sm, fontWeight: fonts.weight.semibold, color: colors.textPrimary }}>
+                        VAT Number
+                      </label>
+                      <input
+                        type="text"
+                        value={companyVatNumber}
+                        onChange={(e) => setCompanyVatNumber(e.target.value)}
+                        placeholder="DIČ"
+                        style={inputStyles.base}
+                      />
+                    </div>
+
+                    <div style={{ gridColumn: "1 / -1" }}>
+                      <label style={{ display: "block", marginBottom: spacing.xs, fontSize: fonts.size.sm, fontWeight: fonts.weight.semibold, color: colors.textPrimary }}>
+                        Primary NACE
+                      </label>
+                      <NaceSearchSelect
+                        id="profile-company-industry-full"
+                        valueCode={companyIndustry}
+                        onChangeCode={setCompanyIndustry}
+                        inputStyle={inputStyles.base}
+                      />
+                    </div>
+
+                    <div style={{ gridColumn: "1 / -1" }}>
+                      <label style={{ display: "block", marginBottom: spacing.xs, fontSize: fonts.size.sm, fontWeight: fonts.weight.semibold, color: colors.textPrimary }}>
+                        Additional NACE Codes
+                      </label>
+                      <div style={{ display: "grid", gap: spacing.sm }}>
+                        {companyAdditionalNaceCodes.map((code, index) => (
+                          <div key={`profile-create-additional-nace-${index}`} style={{ display: "flex", gap: spacing.sm, alignItems: "center" }}>
+                            <div style={{ flex: 1 }}>
+                              <NaceSearchSelect
+                                id={`profile-create-additional-nace-${index}`}
+                                valueCode={code}
+                                onChangeCode={(nextCode) => {
+                                  const normalizedCode = String(nextCode ?? "").trim().toUpperCase();
+                                  const normalizedPrimary = companyIndustry.trim().toUpperCase();
+                                  const otherCodes = companyAdditionalNaceCodes
+                                    .filter((_, rowIndex) => rowIndex !== index)
+                                    .map((value) => String(value ?? "").trim().toUpperCase());
+
+                                  if (normalizedCode && normalizedCode === normalizedPrimary) {
+                                    setCompanyMsg({ type: "error", text: "Additional NACE code cannot be the same as Primary NACE." });
+                                    return;
+                                  }
+                                  if (normalizedCode && otherCodes.includes(normalizedCode)) {
+                                    setCompanyMsg({ type: "error", text: "This additional NACE code is already selected." });
+                                    return;
+                                  }
+
+                                  setCompanyMsg(null);
+                                  setCompanyAdditionalNaceCodes((prev) => prev.map((value, rowIndex) => (
+                                    rowIndex === index ? normalizedCode : value
+                                  )));
+                                }}
+                                inputStyle={inputStyles.base}
+                              />
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setCompanyAdditionalNaceCodes((prev) => prev.filter((_, rowIndex) => rowIndex !== index))}
+                              style={{ ...buttonStyles.danger, padding: `${spacing.xs} ${spacing.sm}`, whiteSpace: "nowrap" }}
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        ))}
+
+                        <button
+                          type="button"
+                          onClick={() => setCompanyAdditionalNaceCodes((prev) => [...prev, ""])}
+                          style={{ ...buttonStyles.secondary, justifySelf: "start" }}
+                        >
+                          + Add NACE code
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label style={{ display: "block", marginBottom: spacing.xs, fontSize: fonts.size.sm, fontWeight: fonts.weight.semibold, color: colors.textPrimary }}>
+                        Country Code
+                      </label>
+                      <CountrySearchSelect
+                        id="profile-company-country-full"
+                        valueCode={companyCountry}
+                        options={countryOptions}
+                        onChangeCode={setCompanyCountry}
+                        inputStyle={inputStyles.base}
                       />
                     </div>
 
@@ -763,31 +1000,6 @@ export default function ProfilePage() {
                       />
                     </div>
 
-                    <div>
-                      <label style={{ display: "block", marginBottom: spacing.xs, fontSize: fonts.size.sm, fontWeight: fonts.weight.semibold, color: colors.textPrimary }}>
-                        Company ID
-                      </label>
-                      <input
-                        type="text"
-                        value={companyIdNumber}
-                        onChange={(e) => setCompanyIdNumber(e.target.value)}
-                        placeholder="IČO"
-                        style={inputStyles.base}
-                      />
-                    </div>
-
-                    <div>
-                      <label style={{ display: "block", marginBottom: spacing.xs, fontSize: fonts.size.sm, fontWeight: fonts.weight.semibold, color: colors.textPrimary }}>
-                        VAT Number
-                      </label>
-                      <input
-                        type="text"
-                        value={companyVatNumber}
-                        onChange={(e) => setCompanyVatNumber(e.target.value)}
-                        placeholder="DIČ"
-                        style={inputStyles.base}
-                      />
-                    </div>
 
                     <div>
                       <label style={{ display: "block", marginBottom: spacing.xs, fontSize: fonts.size.sm, fontWeight: fonts.weight.semibold, color: colors.textPrimary }}>
@@ -824,19 +1036,6 @@ export default function ProfilePage() {
                         value={companyWebsite}
                         onChange={(e) => setCompanyWebsite(e.target.value)}
                         placeholder="https://company.com"
-                        style={inputStyles.base}
-                      />
-                    </div>
-
-                    <div>
-                      <label style={{ display: "block", marginBottom: spacing.xs, fontSize: fonts.size.sm, fontWeight: fonts.weight.semibold, color: colors.textPrimary }}>
-                        Industry Code
-                      </label>
-                      <input
-                        type="text"
-                        value={companyIndustry}
-                        onChange={(e) => setCompanyIndustry(e.target.value)}
-                        placeholder="e.g., NACE code"
                         style={inputStyles.base}
                       />
                     </div>
@@ -1012,8 +1211,7 @@ export default function ProfilePage() {
                         <div style={{ display: "flex", gap: spacing.sm, flexWrap: "wrap" }}>
                           <button
                             onClick={() => {
-                              setEditingCompanyId(company.id);
-                              setEditingCompany({ ...company });
+                              void openEditCompanyForm(company);
                             }}
                             style={{
                               ...buttonStyles.secondary,
@@ -1061,7 +1259,7 @@ export default function ProfilePage() {
                             📝 Edit Company Information
                           </h4>
                           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: spacing.md }}>
-                            <div>
+                            <div style={{ gridColumn: "1 / -1" }}>
                               <label style={{ display: "block", marginBottom: spacing.xs, fontSize: fonts.size.sm, fontWeight: fonts.weight.semibold }}>
                                 Company Name *
                               </label>
@@ -1096,17 +1294,70 @@ export default function ProfilePage() {
                                 style={inputStyles.base}
                               />
                             </div>
-                            <div>
+                            <div style={{ gridColumn: "1 / -1" }}>
                               <label style={{ display: "block", marginBottom: spacing.xs, fontSize: fonts.size.sm, fontWeight: fonts.weight.semibold }}>
-                                Industry Code (NACE)
+                                Primary NACE
                               </label>
-                              <input
-                                type="text"
-                                value={editingCompany.industry_code || ""}
-                                onChange={(e) => setEditingCompany({ ...editingCompany, industry_code: e.target.value })}
-                                placeholder="e.g., 62.01"
-                                style={inputStyles.base}
+                              <NaceSearchSelect
+                                id={`profile-company-industry-edit-${editingCompany.id}`}
+                                valueCode={editingCompany.industry_code || ""}
+                                onChangeCode={(nextCode) => setEditingCompany({ ...editingCompany, industry_code: nextCode })}
+                                inputStyle={inputStyles.base}
                               />
+                            </div>
+                            <div style={{ gridColumn: "1 / -1" }}>
+                              <label style={{ display: "block", marginBottom: spacing.xs, fontSize: fonts.size.sm, fontWeight: fonts.weight.semibold }}>
+                                Additional NACE Codes
+                              </label>
+                              <div style={{ display: "grid", gap: spacing.sm }}>
+                                {editingAdditionalNaceCodes.map((code, index) => (
+                                  <div key={`profile-edit-additional-nace-${index}`} style={{ display: "flex", gap: spacing.sm, alignItems: "center" }}>
+                                    <div style={{ flex: 1 }}>
+                                      <NaceSearchSelect
+                                        id={`profile-edit-additional-nace-${editingCompany.id}-${index}`}
+                                        valueCode={code}
+                                        onChangeCode={(nextCode) => {
+                                          const normalizedCode = String(nextCode ?? "").trim().toUpperCase();
+                                          const normalizedPrimary = (editingCompany.industry_code || "").trim().toUpperCase();
+                                          const otherCodes = editingAdditionalNaceCodes
+                                            .filter((_, rowIndex) => rowIndex !== index)
+                                            .map((value) => String(value ?? "").trim().toUpperCase());
+
+                                          if (normalizedCode && normalizedCode === normalizedPrimary) {
+                                            setCompanyMsg({ type: "error", text: "Additional NACE code cannot be the same as Primary NACE." });
+                                            return;
+                                          }
+                                          if (normalizedCode && otherCodes.includes(normalizedCode)) {
+                                            setCompanyMsg({ type: "error", text: "This additional NACE code is already selected." });
+                                            return;
+                                          }
+
+                                          setCompanyMsg(null);
+                                          setEditingAdditionalNaceCodes((prev) => prev.map((value, rowIndex) => (
+                                            rowIndex === index ? normalizedCode : value
+                                          )));
+                                        }}
+                                        inputStyle={inputStyles.base}
+                                      />
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingAdditionalNaceCodes((prev) => prev.filter((_, rowIndex) => rowIndex !== index))}
+                                      style={{ ...buttonStyles.danger, padding: `${spacing.xs} ${spacing.sm}`, whiteSpace: "nowrap" }}
+                                    >
+                                      Delete
+                                    </button>
+                                  </div>
+                                ))}
+
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingAdditionalNaceCodes((prev) => [...prev, ""])}
+                                  style={{ ...buttonStyles.secondary, justifySelf: "start" }}
+                                >
+                                  + Add NACE code
+                                </button>
+                              </div>
                             </div>
                             <div style={{ gridColumn: "1 / -1" }}>
                               <label style={{ display: "block", marginBottom: spacing.xs, fontSize: fonts.size.sm, fontWeight: fonts.weight.semibold }}>
@@ -1148,12 +1399,12 @@ export default function ProfilePage() {
                               <label style={{ display: "block", marginBottom: spacing.xs, fontSize: fonts.size.sm, fontWeight: fonts.weight.semibold }}>
                                 Country Code
                               </label>
-                              <input
-                                type="text"
-                                value={editingCompany.country_code || ""}
-                                onChange={(e) => setEditingCompany({ ...editingCompany, country_code: e.target.value })}
-                                placeholder="e.g., SK"
-                                style={inputStyles.base}
+                              <CountrySearchSelect
+                                id={`profile-company-country-edit-${editingCompany.id}`}
+                                valueCode={editingCompany.country_code || ""}
+                                options={countryOptions}
+                                onChangeCode={(nextCode) => setEditingCompany({ ...editingCompany, country_code: nextCode })}
+                                inputStyle={inputStyles.base}
                               />
                             </div>
                             <div>
@@ -1208,6 +1459,7 @@ export default function ProfilePage() {
                               onClick={() => {
                                 setEditingCompanyId(null);
                                 setEditingCompany(null);
+                                setEditingAdditionalNaceCodes([]);
                               }}
                               style={buttonStyles.secondary}
                             >
