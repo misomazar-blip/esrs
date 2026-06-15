@@ -6,9 +6,25 @@ import Link from 'next/link';
 import { createPortal } from 'react-dom';
 import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import WasteTypeSearchSelect from '@/components/WasteTypeSearchSelect';
+import NaceSearchSelect from '@/components/NaceSearchSelect';
+import PollutantSearchSelect from '@/components/PollutantSearchSelect';
+import FormattedNumberInput from '@/components/FormattedNumberInput';
 import { formatNumericDisplay } from '@/lib/formatNumericDisplay';
 import type { VsmeQuestion } from '@/types/vsme';
 import { VSME_SECTION_META } from '@/config/vsmeSections';
+
+const b4PollutantInputStyle = {
+  height: '2rem',
+  width: '100%',
+  boxSizing: 'border-box' as const,
+  borderRadius: '0.25rem',
+  border: '1px solid #d1d5db',
+  backgroundColor: '#ffffff',
+  padding: '0.25rem 0.625rem',
+  paddingRight: '2rem',
+  fontSize: '0.75rem',
+  color: '#111827',
+};
 
 function hasAnyValue(a: any) {
   if (!a) return false;
@@ -200,6 +216,36 @@ function logDuplicateKeysInList<T>(params: {
 const OMITTED_SENSITIVE_SUMMARY_DATAPOINT_ID =
   'LISTOFOMITTEDDISCLOSURESDEEMEDTOBECLASSIFIEDORSENSITIVEINFORMATION';
 
+const OMITTED_DISCLOSURES_NONE_TEXT = 'None';
+
+const OMITTED_DISCLOSURES_SECTION_ORDER = [
+  'B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7', 'B8', 'B9', 'B10', 'B11',
+  'C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7', 'C8', 'C9',
+];
+
+const OMITTED_DISCLOSURES_SECTION_LABELS: Record<string, string> = {
+  B1: 'B1 – Basis for preparation',
+  B2: 'B2 – Practices, policies and future initiatives for transitioning towards a more sustainable economy',
+  B3: 'B3 – Energy and greenhouse gas emissions',
+  B4: 'B4 – Pollution of air, water and soil',
+  B5: 'B5 – Biodiversity',
+  B6: 'B6 – Water',
+  B7: 'B7 – Resource use, circular economy and waste management',
+  B8: 'B8 – Workforce – General characteristics',
+  B9: 'B9 – Workforce – Health and safety',
+  B10: 'B10 – Workforce – Remuneration, collective bargaining and training',
+  B11: 'B11 – Convictions and fines for corruption and bribery',
+  C1: 'C1 – Strategy: Business Model and Sustainability – Related Initiatives',
+  C2: 'C2 – Description of practices, policies and future initiatives for transitioning towards a more sustainable economy',
+  C3: 'C3 – GHG reduction targets and climate transition',
+  C4: 'C4 – Climate risks',
+  C5: 'C5 – Additional (general) workforce characteristics',
+  C6: 'C6 – Additional own workforce information - Human rights policies and processes',
+  C7: 'C7 – Severe negative human rights incidents',
+  C8: 'C8 – Revenues from certain sectors and exclusion from EU reference benchmarks',
+  C9: 'C9 – Gender diversity ratio in the governance body',
+};
+
 const REPEATABLE_SITES_GROUP_CODES = new Set(['LIST_OF_SITES', 'SITES']);
 const REPEATABLE_SITES_GROUP_TITLES = new Set(['LIST OF SITES', 'SITES']);
 const REPEATABLE_SITES_AXIS_CODE = 'IdentifierOfSiteTypedAxis';
@@ -224,6 +270,8 @@ const REPEATABLE_SITES_TECHNICAL_DATAPOINT_IDS = new Set([
   'IDENTIFIEROFSITETYPEDAXIS',
   'LISTOFSITESTABLE',
 ]);
+const B1_NACE_DATAPOINT_ID = 'NACESECTORCLASSIFICATIONCODES';
+const B1_NACE_ADDITIONAL_GROUP_CODE = 'B1_NACE_ADDITIONAL_TABLE';
 const B7_WASTE_GROUP_CODE = 'B7_WASTE_GENERATED_TABLE';
 const B7_MATERIALS_GROUP_CODE = 'B7_RELEVANT_MATERIALS_TABLE';
 const B7_DIVERTED_MASS_DATAPOINT_ID = 'WASTEDIVERTEDTORECYCLEORREUSEMASS';
@@ -374,6 +422,12 @@ type B5SiteRow = {
 type B5LinkedSiteOption = {
   id: string;
   label: string;
+};
+
+type B1NaceRow = {
+  id: string;
+  instanceId: string | null;
+  code: string;
 };
 
 type B8CountryRow = {
@@ -1144,16 +1198,21 @@ export default function VsmeSectionClient() {
 
   const persistFlatDisclosureAnswer = useCallback(async (payload: Record<string, any>) => {
     const supabase = createSupabaseBrowserClient();
-    const { report_id, question_id, repeatable_instance_id: _ignoredRepeatableInstanceId, ...writePayload } = payload;
+    const { report_id, question_id, repeatable_instance_id, ...writePayload } = payload;
+    const normalizedInstanceId = repeatable_instance_id ?? null;
 
     const runFlatUpdate = async () => {
-      const { data, error } = await supabase
+      let query = supabase
         .from('disclosure_answer')
         .update(writePayload)
         .eq('report_id', report_id)
-        .eq('question_id', question_id)
-        .is('repeatable_instance_id', null)
-        .select('id');
+        .eq('question_id', question_id);
+
+      query = normalizedInstanceId
+        ? query.eq('repeatable_instance_id', normalizedInstanceId)
+        : query.is('repeatable_instance_id', null);
+
+      const { data, error } = await query.select('id');
 
       if (error) throw error;
       return Array.isArray(data) && data.length > 0;
@@ -1164,7 +1223,7 @@ export default function VsmeSectionClient() {
     const { error: insertError } = await supabase.from('disclosure_answer').insert({
       report_id,
       question_id,
-      repeatable_instance_id: null,
+      repeatable_instance_id: normalizedInstanceId,
       ...writePayload,
     });
 
@@ -1178,6 +1237,7 @@ export default function VsmeSectionClient() {
   }, []);
 
   const [reportInfo, setReportInfo] = useState<{
+    companyId?: string | null;
     companyName?: string | null;
     companyAddress?: string | null;
     companyCity?: string | null;
@@ -1202,15 +1262,16 @@ export default function VsmeSectionClient() {
     { id: `b4-row-${crypto.randomUUID()}`, pollutant: '', amount: '', medium: '', instanceId: null },
   ]);
   const [b4SavedByRowId, setB4SavedByRowId] = useState<Record<string, boolean>>({});
-  const [b4OpenPollutantRowId, setB4OpenPollutantRowId] = useState<string | null>(null);
   const [b4PollutantHighlightIdx, setB4PollutantHighlightIdx] = useState<number>(-1);
   const [b4OpenRowOptionsId, setB4OpenRowOptionsId] = useState<string | null>(null);
   const b4SavedTimeoutsRef = useRef<Record<string, number | null>>({});
+  const b4CreateRowPromiseByRowIdRef = useRef<Record<string, Promise<string | null> | null>>({});
   const [b5Rows, setB5Rows] = useState<B5SiteRow[]>([]);
   const [b5Loading, setB5Loading] = useState(false);
   const [b5LinkedSiteOptions, setB5LinkedSiteOptions] = useState<B5LinkedSiteOption[]>([]);
   const [b5SavedByRowId, setB5SavedByRowId] = useState<Record<string, boolean>>({});
   const [b5OpenRowMenuId, setB5OpenRowMenuId] = useState<string | null>(null);
+  const [b1NaceRows, setB1NaceRows] = useState<B1NaceRow[]>([]);
   const [b8CountryRows, setB8CountryRows] = useState<B8CountryRow[]>([]);
   const [b8CountryLoading, setB8CountryLoading] = useState(false);
   const [b8CountryInputByRowId, setB8CountryInputByRowId] = useState<Record<string, string>>({});
@@ -1258,6 +1319,8 @@ export default function VsmeSectionClient() {
   const b7MaterialDerivedTotalsReconcilingRef = useRef(false);
   const b7CreateMaterialRowPromiseByRowIdRef = useRef<Record<string, Promise<string | null> | null>>({});
   const b8CountryRowsHydratedRef = useRef(false);
+  const b1NaceRowsHydratedRef = useRef(false);
+  const b1NacePrefillDoneRef = useRef(false);
   const sitePrefillDoneRef = useRef(false);
   const [b9HoursPerFteDraft, setB9HoursPerFteDraft] = useState<string>('');
   const [reportCurrency, setReportCurrency] = useState<string | null>(null);
@@ -1290,7 +1353,7 @@ export default function VsmeSectionClient() {
       if (timeoutId !== null) window.clearTimeout(timeoutId);
     }
     b4SavedTimeoutsRef.current = {};
-    setB4OpenPollutantRowId(null);
+    b4CreateRowPromiseByRowIdRef.current = {};
     setB4PollutantHighlightIdx(-1);
     setB4OpenRowOptionsId(null);
   }, [normalizedSectionCode, reportId]);
@@ -1306,6 +1369,12 @@ export default function VsmeSectionClient() {
     b7CreateMaterialRowPromiseByRowIdRef.current = {};
     setB7MaterialDraftRows([{ rowId: '1', instanceId: null, materialName: '', unit: '', amount: '', isNa: false }]);
     setB7OpenMaterialRowMenuId(null);
+  }, [normalizedSectionCode, reportId]);
+
+  useEffect(() => {
+    b1NaceRowsHydratedRef.current = false;
+    b1NacePrefillDoneRef.current = false;
+    setB1NaceRows([]);
   }, [normalizedSectionCode, reportId]);
 
   useEffect(() => {
@@ -1418,6 +1487,354 @@ export default function VsmeSectionClient() {
       });
     }
   }, [allQuestions, normalizedSectionCode]);
+
+  const createEmptyB1NaceRow = useCallback((): B1NaceRow => ({
+    id: `b1-nace-${crypto.randomUUID()}`,
+    instanceId: null,
+    code: '',
+  }), []);
+
+  const saveB1NaceRow = useCallback(async (row: B1NaceRow, naceQuestionId: string) => {
+    if (!reportId || !naceQuestionId) return;
+
+    const normalizedCode = String(row.code ?? '').trim().toUpperCase();
+    const rowErrorKey = `b1nace:${row.id}`;
+
+    if (!normalizedCode && !row.instanceId) {
+      setErrorById((prev) => ({ ...prev, [rowErrorKey]: null }));
+      return;
+    }
+
+    setSavingById((prev) => ({ ...prev, [rowErrorKey]: true }));
+    setErrorById((prev) => ({ ...prev, [rowErrorKey]: null }));
+
+    try {
+      const supabase = createSupabaseBrowserClient();
+      let resolvedInstanceId = row.instanceId;
+
+      if (!resolvedInstanceId) {
+        const { data: maxSortRow, error: maxSortError } = await supabase
+          .from('report_repeatable_instance')
+          .select('sort_order')
+          .eq('report_id', reportId)
+          .eq('section_code', 'B1')
+          .eq('group_code', B1_NACE_ADDITIONAL_GROUP_CODE)
+          .order('sort_order', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (maxSortError) throw maxSortError;
+
+        const nextSortOrder = (Number((maxSortRow as any)?.sort_order) || 0) + 1;
+
+        const { data, error: insertInstanceError } = await supabase
+          .from('report_repeatable_instance')
+          .insert({
+            report_id: reportId,
+            section_code: 'B1',
+            group_code: B1_NACE_ADDITIONAL_GROUP_CODE,
+            axis_identifier: `B1_NACE_ADDITIONAL_${crypto.randomUUID()}`,
+            sort_order: nextSortOrder,
+          })
+          .select('id')
+          .single();
+
+        if (insertInstanceError) throw insertInstanceError;
+        resolvedInstanceId = String((data as any)?.id ?? '').trim();
+        if (!resolvedInstanceId) throw new Error('Failed to create additional NACE row.');
+
+        setB1NaceRows((prev) => prev.map((candidate) => (
+          candidate.id === row.id ? { ...candidate, instanceId: resolvedInstanceId } : candidate
+        )));
+      }
+
+      await persistFlatDisclosureAnswer({
+        report_id: reportId,
+        question_id: naceQuestionId,
+        repeatable_instance_id: resolvedInstanceId,
+        value_text: normalizedCode,
+        value_jsonb: { source: 'user' },
+      });
+
+      await refreshCta();
+    } catch (error: any) {
+      setErrorById((prev) => ({ ...prev, [rowErrorKey]: error?.message ?? 'Failed to save NACE code.' }));
+    } finally {
+      setSavingById((prev) => ({ ...prev, [rowErrorKey]: false }));
+    }
+  }, [persistFlatDisclosureAnswer, refreshCta, reportId]);
+
+  const deleteB1NaceRow = useCallback(async (rowId: string) => {
+    const row = b1NaceRows.find((candidate) => candidate.id === rowId);
+    if (!row) return;
+
+    const rowErrorKey = `b1nace:${row.id}`;
+
+    if (row.instanceId && reportId) {
+      const supabase = createSupabaseBrowserClient();
+      const { error: deleteError } = await supabase
+        .from('report_repeatable_instance')
+        .delete()
+        .eq('report_id', reportId)
+        .eq('id', row.instanceId);
+
+      if (deleteError) {
+        setErrorById((prev) => ({ ...prev, [rowErrorKey]: deleteError.message ?? 'Failed to delete NACE code.' }));
+        return;
+      }
+      await refreshCta();
+    }
+
+    setB1NaceRows((prev) => prev.filter((candidate) => candidate.id !== rowId));
+    setErrorById((prev) => ({ ...prev, [rowErrorKey]: null }));
+  }, [b1NaceRows, refreshCta, reportId]);
+
+  const addB1NaceRow = useCallback(() => {
+    setB1NaceRows((prev) => {
+      const hasEmptyDraft = prev.some((candidate) => !candidate.instanceId && !String(candidate.code ?? '').trim());
+      if (hasEmptyDraft) return prev;
+      return [...prev, createEmptyB1NaceRow()];
+    });
+  }, [createEmptyB1NaceRow]);
+
+  // Hydrate "Additional NACE codes" rows from report_repeatable_instance + disclosure_answer
+  useEffect(() => {
+    if (normalizedSectionCode !== 'B1' || !reportId) return;
+    if (b1NaceRowsHydratedRef.current) return;
+    if (sectionQuestions.length === 0) return;
+
+    const naceQuestion = (sectionQuestions as any[]).find((q: any) => (
+      normalizeDatapointId(q?.vsme_datapoint_id) === B1_NACE_DATAPOINT_ID
+      || normalizeDatapointId(q?.code) === B1_NACE_DATAPOINT_ID
+    ));
+    const naceQuestionId = String((naceQuestion as any)?.question_id ?? '').trim();
+
+    if (!naceQuestionId) {
+      b1NaceRowsHydratedRef.current = true;
+      return;
+    }
+
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        const supabase = createSupabaseBrowserClient();
+
+        const { data: instancesData, error: instancesError } = await supabase
+          .from('report_repeatable_instance')
+          .select('id, sort_order, created_at')
+          .eq('report_id', reportId)
+          .eq('section_code', 'B1')
+          .eq('group_code', B1_NACE_ADDITIONAL_GROUP_CODE)
+          .order('sort_order', { ascending: true })
+          .order('created_at', { ascending: true });
+
+        if (instancesError) throw instancesError;
+
+        const instanceIds = ((instancesData ?? []) as any[])
+          .map((row) => String(row?.id ?? '').trim())
+          .filter(Boolean);
+
+        if (instanceIds.length === 0) {
+          if (!cancelled) {
+            setB1NaceRows([]);
+            b1NaceRowsHydratedRef.current = true;
+          }
+          return;
+        }
+
+        const { data: answersData, error: answersError } = await supabase
+          .from('disclosure_answer')
+          .select('repeatable_instance_id, value_text')
+          .eq('report_id', reportId)
+          .eq('question_id', naceQuestionId)
+          .in('repeatable_instance_id', instanceIds);
+
+        if (answersError) throw answersError;
+
+        const codeByInstance = new Map<string, string>();
+        for (const answer of (answersData ?? []) as any[]) {
+          const instanceId = String(answer?.repeatable_instance_id ?? '').trim();
+          if (!instanceId) continue;
+          codeByInstance.set(instanceId, String(answer?.value_text ?? '').trim().toUpperCase());
+        }
+
+        if (!cancelled) {
+          setB1NaceRows(instanceIds.map((instanceId) => ({
+            id: instanceId,
+            instanceId,
+            code: codeByInstance.get(instanceId) ?? '',
+          })));
+          b1NaceRowsHydratedRef.current = true;
+        }
+      } catch (error: any) {
+        if (!cancelled) {
+          setErrorById((prev) => ({ ...prev, b1nace_table: error?.message ?? 'Failed to load additional NACE codes.' }));
+          b1NaceRowsHydratedRef.current = true;
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [normalizedSectionCode, reportId, sectionQuestions]);
+
+  // Prefill B1 NACE (Main + Additional) from company_nace_code, only when fully empty
+  useEffect(() => {
+    if (normalizedSectionCode !== 'B1' || !reportId) return;
+    if (b1NacePrefillDoneRef.current) return;
+    if (!b1NaceRowsHydratedRef.current) return;
+    if (loadingHeader) return;
+    if (sectionQuestions.length === 0) return;
+
+    const naceQuestion = (allQuestions as any[]).find((q: any) => (
+      normalizeDatapointId(q?.vsme_datapoint_id) === B1_NACE_DATAPOINT_ID
+      || normalizeDatapointId(q?.code) === B1_NACE_DATAPOINT_ID
+    ));
+    const naceQuestionId = String((naceQuestion as any)?.question_id ?? '').trim();
+
+    if (!naceQuestionId) {
+      b1NacePrefillDoneRef.current = true;
+      return;
+    }
+
+    const mainAnswer = answersById[naceQuestionId];
+    const mainCode = String(mainAnswer?.value_text ?? '').trim();
+    const mainSource = String((naceQuestion as any)?.value_jsonb?.source ?? '');
+    const mainIsUserOwned =
+      mainAnswer?.na === true
+      || mainAnswer?.omitted_sensitive === true
+      || mainSource === 'user'
+      || (mainCode.length > 0 && mainSource !== 'company_profile');
+
+    if (mainIsUserOwned || b1NaceRows.length > 0) {
+      b1NacePrefillDoneRef.current = true;
+      return;
+    }
+
+    const companyId = reportInfo.companyId;
+    if (!companyId) {
+      b1NacePrefillDoneRef.current = true;
+      return;
+    }
+
+    // Claim the prefill slot synchronously, before any async work or state
+    // updates happen. The work below calls setAnswersById/setAllQuestions,
+    // which are read by this same effect's guards above — without claiming
+    // first, those updates re-trigger this effect while the ref is still
+    // false, starting a second concurrent prefill run that races the first
+    // on the report_repeatable_instance sort_order constraint.
+    b1NacePrefillDoneRef.current = true;
+
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        const supabase = createSupabaseBrowserClient();
+
+        const { data, error } = await supabase
+          .from('company_nace_code')
+          .select('nace_code, is_primary, sort_order')
+          .eq('company_id', companyId)
+          .order('is_primary', { ascending: false })
+          .order('sort_order', { ascending: true });
+
+        if (error) throw error;
+        if (cancelled) return;
+
+        const rows = (data ?? []) as any[];
+        if (rows.length === 0) {
+          b1NacePrefillDoneRef.current = true;
+          return;
+        }
+
+        const primaryRow = rows.find((row) => row?.is_primary) ?? rows[0];
+        const additionalRows = rows.filter((row) => row !== primaryRow);
+        const primaryCode = String(primaryRow?.nace_code ?? '').trim().toUpperCase();
+
+        if (primaryCode) {
+          await persistFlatDisclosureAnswer({
+            report_id: reportId,
+            question_id: naceQuestionId,
+            value_text: primaryCode,
+            value_jsonb: { source: 'company_profile' },
+          });
+
+          if (!cancelled) {
+            setAnswersById((prev) => ({
+              ...prev,
+              [naceQuestionId]: {
+                ...(prev[naceQuestionId] ?? {}),
+                value_text: primaryCode,
+                source: 'company_profile',
+              },
+            }));
+            setAllQuestions((prev) => prev.map((q: any) => {
+              if (String(q?.question_id ?? '') !== naceQuestionId) return q;
+              return {
+                ...q,
+                value_text: primaryCode,
+                value_jsonb: { ...((q?.value_jsonb ?? {}) as any), source: 'company_profile' },
+              };
+            }));
+          }
+        }
+
+        const newRows: B1NaceRow[] = [];
+        for (let i = 0; i < additionalRows.length; i += 1) {
+          const code = String(additionalRows[i]?.nace_code ?? '').trim().toUpperCase();
+          if (!code) continue;
+
+          const { data: instanceData, error: instanceError } = await supabase
+            .from('report_repeatable_instance')
+            .insert({
+              report_id: reportId,
+              section_code: 'B1',
+              group_code: B1_NACE_ADDITIONAL_GROUP_CODE,
+              axis_identifier: `B1_NACE_ADDITIONAL_${crypto.randomUUID()}`,
+              sort_order: i + 1,
+            })
+            .select('id')
+            .single();
+
+          if (instanceError) throw instanceError;
+          const instanceId = String((instanceData as any)?.id ?? '').trim();
+          if (!instanceId) continue;
+
+          await persistFlatDisclosureAnswer({
+            report_id: reportId,
+            question_id: naceQuestionId,
+            repeatable_instance_id: instanceId,
+            value_text: code,
+            value_jsonb: { source: 'company_profile' },
+          });
+
+          newRows.push({ id: instanceId, instanceId, code });
+        }
+
+        if (!cancelled) {
+          if (newRows.length > 0) {
+            setB1NaceRows((prev) => [...prev, ...newRows]);
+          }
+          await refreshCta();
+          b1NacePrefillDoneRef.current = true;
+        }
+      } catch (error: any) {
+        if (!cancelled) {
+          setErrorById((prev) => ({ ...prev, b1nace_table: error?.message ?? 'Failed to prefill NACE codes from company profile.' }));
+          b1NacePrefillDoneRef.current = true;
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // allQuestions/answersById intentionally omitted: this effect's own writes
+    // (setAnswersById/setAllQuestions for the Main NACE code) update them, and
+    // including them here would re-trigger this effect mid-flight.
+  }, [normalizedSectionCode, reportId, sectionQuestions, b1NaceRows, reportInfo.companyId, loadingHeader, persistFlatDisclosureAnswer, refreshCta]);
 
   const b8CountryOptions = useMemo<B8CountryOption[]>(() => {
     const formatter = typeof Intl !== 'undefined' && (Intl as any).DisplayNames
@@ -2793,6 +3210,44 @@ export default function VsmeSectionClient() {
     };
   }, [b7OpenMaterialRowMenuId, b7OpenRowMenuId]);
 
+  const ensureB4InstanceId = useCallback(async (rowId: string): Promise<string | null> => {
+    const existingRow = b4Rows.find((row) => row.id === rowId);
+    const existingInstanceId = String(existingRow?.instanceId ?? '').trim();
+    if (existingInstanceId) return existingInstanceId;
+
+    const inFlight = b4CreateRowPromiseByRowIdRef.current[rowId];
+    if (inFlight) return await inFlight;
+
+    const createPromise = (async () => {
+      try {
+        const supabase = createSupabaseBrowserClient();
+        const { data, error } = await supabase.rpc('create_b4_pollutant_instance', {
+          p_report_id: reportId,
+          p_sort_order: null,
+          p_label: null,
+        });
+        if (error) {
+          console.error('Failed to create B4 pollutant instance:', error);
+          return null;
+        }
+        const instanceId = String(data ?? '').trim();
+        if (!instanceId) return null;
+        setB4Rows((prev) => prev.map((row) => (row.id === rowId ? { ...row, instanceId } : row)));
+        return instanceId;
+      } catch (err) {
+        console.error('Error creating B4 pollutant instance:', err);
+        return null;
+      }
+    })();
+
+    b4CreateRowPromiseByRowIdRef.current[rowId] = createPromise;
+    try {
+      return await createPromise;
+    } finally {
+      b4CreateRowPromiseByRowIdRef.current[rowId] = null;
+    }
+  }, [b4Rows, reportId]);
+
   const markB4RowSaved = useCallback((rowId: string) => {
     setB4SavedByRowId((prev) => ({ ...prev, [rowId]: true }));
 
@@ -2955,6 +3410,19 @@ export default function VsmeSectionClient() {
           return String(answer.value_text ?? '').trim();
         };
 
+        const hasFilledAnswerValue = (answer: {
+          value_text: string | null;
+          value_numeric: number | null;
+          value_integer: number | null;
+          value_jsonb: { omitted_sensitive?: boolean } | null;
+        }) => {
+          if (answer.value_numeric !== null && answer.value_numeric !== undefined) return true;
+          if (answer.value_integer !== null && answer.value_integer !== undefined) return true;
+          if (String(answer.value_text ?? '').trim().length > 0) return true;
+          if (answer?.value_jsonb?.omitted_sensitive === true) return true;
+          return false;
+        };
+
         const answerKeyFromMeta = (answer: {
           question_id: string | null;
           disclosure_question?: { code?: string | null; vsme_datapoint_id?: string | null } | null;
@@ -2972,7 +3440,13 @@ export default function VsmeSectionClient() {
           return '';
         };
 
-        const hydratedRows: B4PollutantRow[] = instances.map((instance) => {
+        const hydratedRows: B4PollutantRow[] = instances
+          .filter((instance) => {
+            const instanceId = String(instance.id ?? '').trim();
+            const instanceAnswers = answersByInstance.get(instanceId) ?? [];
+            return instanceAnswers.some(hasFilledAnswerValue);
+          })
+          .map((instance) => {
           const instanceId = String(instance.id ?? '').trim();
           const instanceAnswers = answersByInstance.get(instanceId) ?? [];
 
@@ -3871,7 +4345,7 @@ export default function VsmeSectionClient() {
         
         const { data: reportRow, error: reportErr } = await supabase
           .from('report')
-          .select('reporting_year, vsme_mode, company:company_id(name,address,city,postal_code,country_code)')
+          .select('reporting_year, vsme_mode, company:company_id(id,name,address,city,postal_code,country_code)')
           .eq('id', reportId)
           .maybeSingle();
 
@@ -3879,6 +4353,7 @@ export default function VsmeSectionClient() {
 
         if (!cancelled) {
           setReportInfo({
+            companyId: (reportRow as any)?.company?.id ?? null,
             companyName: (reportRow as any)?.company?.name ?? null,
             companyAddress: (reportRow as any)?.company?.address ?? null,
             companyCity: (reportRow as any)?.company?.city ?? null,
@@ -6557,25 +7032,29 @@ export default function VsmeSectionClient() {
       .map((row: any) => String(row?.question_id ?? '').trim())
       .filter((questionId) => Boolean(questionId) && questionId !== summaryQuestionId);
 
-    let serialized = '';
+    let serialized = OMITTED_DISCLOSURES_NONE_TEXT;
 
     if (omittedQuestionIds.length > 0) {
       const { data: omittedQuestions, error: omittedQuestionsErr } = await supabase
         .from('disclosure_question')
-        .select('id, vsme_datapoint_id')
+        .select('id, section_code')
         .in('id', omittedQuestionIds);
 
       if (omittedQuestionsErr) throw omittedQuestionsErr;
 
-      const datapointIds = Array.from(
-        new Set(
-          ((omittedQuestions as any[]) ?? [])
-            .map((row: any) => String(row?.vsme_datapoint_id ?? '').trim())
-            .filter(Boolean),
-        ),
-      ).sort((a, b) => a.localeCompare(b));
+      const omittedSectionCodes = new Set(
+        ((omittedQuestions as any[]) ?? [])
+          .map((row: any) => String(row?.section_code ?? '').trim().toUpperCase())
+          .filter(Boolean),
+      );
 
-      serialized = datapointIds.join(';');
+      const sectionLabels = OMITTED_DISCLOSURES_SECTION_ORDER
+        .filter((sectionCode) => omittedSectionCodes.has(sectionCode))
+        .map((sectionCode) => OMITTED_DISCLOSURES_SECTION_LABELS[sectionCode] ?? sectionCode);
+
+      if (sectionLabels.length > 0) {
+        serialized = sectionLabels.join('\n');
+      }
     }
 
     const { data: existingSummaryAnswer, error: existingSummaryErr } = await supabase
@@ -6593,45 +7072,18 @@ export default function VsmeSectionClient() {
     delete nextValueJsonb.na;
     delete nextValueJsonb.omitted_sensitive;
 
-    if (!serialized) {
-      if (Object.keys(nextValueJsonb).length === 0) {
-        const { error: deleteErr } = await supabase
-          .from('disclosure_answer')
-          .delete()
-          .eq('report_id', reportId)
-          .eq('question_id', summaryQuestionId)
-          .is('repeatable_instance_id', null);
-
-        if (deleteErr) throw deleteErr;
-      } else {
-        try {
-          await persistFlatDisclosureAnswer({
-            report_id: reportId,
-            question_id: summaryQuestionId,
-            value_text: null,
-            value_numeric: null,
-            value_date: null,
-            value_boolean: null,
-            value_jsonb: nextValueJsonb,
-          });
-        } catch (clearErr) {
-          throw clearErr;
-        }
-      }
-    } else {
-      try {
-        await persistFlatDisclosureAnswer({
-          report_id: reportId,
-          question_id: summaryQuestionId,
-          value_text: serialized,
-          value_numeric: null,
-          value_date: null,
-          value_boolean: null,
-          value_jsonb: Object.keys(nextValueJsonb).length > 0 ? nextValueJsonb : {},
-        });
-      } catch (upsertErr) {
-        throw upsertErr;
-      }
+    try {
+      await persistFlatDisclosureAnswer({
+        report_id: reportId,
+        question_id: summaryQuestionId,
+        value_text: serialized,
+        value_numeric: null,
+        value_date: null,
+        value_boolean: null,
+        value_jsonb: Object.keys(nextValueJsonb).length > 0 ? nextValueJsonb : {},
+      });
+    } catch (upsertErr) {
+      throw upsertErr;
     }
 
     setAnswersById((prev) => ({
@@ -6996,7 +7448,7 @@ export default function VsmeSectionClient() {
   };
 
   const renderContinuityDisplayValue = (value: string) => (
-    <div className={value !== '—' ? 'break-words text-sm font-medium leading-relaxed text-slate-700' : 'break-words text-sm font-medium leading-relaxed text-slate-400'}>
+    <div className={value !== '—' ? 'whitespace-pre-line break-words text-sm font-medium leading-relaxed text-slate-700' : 'whitespace-pre-line break-words text-sm font-medium leading-relaxed text-slate-400'}>
       {value}
     </div>
   );
@@ -7589,8 +8041,7 @@ export default function VsmeSectionClient() {
                 {legacyNaDisplayText}
               </div>
             ) : (
-              <input
-                type="number"
+              <FormattedNumberInput
                 inputMode="decimal"
                 min={0}
                 step="1"
@@ -7781,8 +8232,7 @@ export default function VsmeSectionClient() {
                           {legacyNaDisplayText}
                         </div>
                       ) : (
-                        <input
-                          type="number"
+                        <FormattedNumberInput
                           inputMode="decimal"
                           min={0}
                           step="1"
@@ -8257,8 +8707,7 @@ export default function VsmeSectionClient() {
                           </td>
 
                           <td className="px-3 py-2 border-b border-gray-200 align-top">
-                            <input
-                              type="number"
+                            <FormattedNumberInput
                               min={0}
                               step="1"
                               value={row.employees}
@@ -8483,8 +8932,7 @@ export default function VsmeSectionClient() {
                       <tr>
                         <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Employees at the beginning of the reporting period</td>
                         <td className="px-3 py-2 border-b border-gray-200">
-                          <input
-                            type="number"
+                          <FormattedNumberInput
                             min={0}
                             step="1"
                             value={turnoverDraft.beginning}
@@ -8512,8 +8960,7 @@ export default function VsmeSectionClient() {
                       <tr>
                         <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Employees at the end of the reporting period</td>
                         <td className="px-3 py-2 border-b border-gray-200">
-                          <input
-                            type="number"
+                          <FormattedNumberInput
                             min={0}
                             step="1"
                             value={turnoverDraft.end}
@@ -8541,8 +8988,7 @@ export default function VsmeSectionClient() {
                       <tr>
                         <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Employees who left during the reporting period</td>
                         <td className="px-3 py-2 border-b border-gray-200">
-                          <input
-                            type="number"
+                          <FormattedNumberInput
                             min={0}
                             step="1"
                             value={turnoverDraft.left}
@@ -9754,8 +10200,7 @@ export default function VsmeSectionClient() {
                       </select>
                     </td>
                     <td className="px-3 py-2 border-b border-gray-200">
-                      <input
-                        type="number"
+                      <FormattedNumberInput
                         inputMode="decimal"
                         min={0}
                         step="any"
@@ -9774,8 +10219,7 @@ export default function VsmeSectionClient() {
                       />
                     </td>
                     <td className="px-3 py-2 border-b border-gray-200">
-                      <input
-                        type="number"
+                      <FormattedNumberInput
                         inputMode="decimal"
                         min={0}
                         step="any"
@@ -10045,8 +10489,7 @@ export default function VsmeSectionClient() {
                               </select>
                             </td>
                             <td className="px-3 py-2 border-b border-gray-200">
-                              <input
-                                type="number"
+                              <FormattedNumberInput
                                 inputMode="decimal"
                                 min={0}
                                 step="any"
@@ -10826,8 +11269,7 @@ export default function VsmeSectionClient() {
               <div className="w-[120px] min-w-[120px]">{renderStatePill('Not applicable', 'slate')}</div>
             ) : (
               <div className="flex min-w-0 items-center gap-2">
-                <input
-                  type="number"
+                <FormattedNumberInput
                   inputMode="numeric"
                   min={0}
                   step="1"
@@ -10958,8 +11400,7 @@ export default function VsmeSectionClient() {
                   </td>
                   <td className="px-3 py-2 border-b border-gray-200">
                     <div className="flex min-w-0 items-center gap-2">
-                      <input
-                        type="number"
+                      <FormattedNumberInput
                         inputMode="numeric"
                         min={0}
                         step="1"
@@ -11330,8 +11771,7 @@ export default function VsmeSectionClient() {
               <div className="h-8 w-[120px] min-w-[120px] rounded border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700">Not applicable</div>
             ) : (
               <div className="flex min-w-0 items-center justify-start gap-3 pr-5">
-                <input
-                  type="number"
+                <FormattedNumberInput
                   inputMode="numeric"
                   min={0}
                   step="1"
@@ -11446,8 +11886,7 @@ export default function VsmeSectionClient() {
                       <div className="text-sm font-medium text-gray-800">Average hourly pay level of male employees</div>
                     </td>
                     <td className="px-3 py-2 border-b border-gray-200">
-                      <input
-                        type="number"
+                      <FormattedNumberInput
                         inputMode="decimal"
                         min={0}
                         step="0.01"
@@ -11477,8 +11916,7 @@ export default function VsmeSectionClient() {
                       <div className="text-sm font-medium text-gray-800">Average hourly pay level of female employees</div>
                     </td>
                     <td className="px-3 py-2 border-b border-gray-200">
-                      <input
-                        type="number"
+                      <FormattedNumberInput
                         inputMode="decimal"
                         min={0}
                         step="0.01"
@@ -11592,8 +12030,7 @@ export default function VsmeSectionClient() {
                       <div className="text-sm font-medium text-gray-800">Employees covered by collective bargaining agreements</div>
                     </td>
                     <td className="px-3 py-2 border-b border-gray-200">
-                      <input
-                        type="number"
+                      <FormattedNumberInput
                         inputMode="numeric"
                         min={0}
                         step="1"
@@ -11814,7 +12251,9 @@ export default function VsmeSectionClient() {
       : '';
     const continuityDisplayValue = isLockedPreviousReportReuseQuestion
       ? (effectiveBooleanValue === true ? 'Yes' : effectiveBooleanValue === false ? 'No' : '—')
-      : (String(a.value_text ?? '').trim() || '—');
+      : isAutoGeneratedSensitiveSummary
+        ? (String(a.value_text ?? '').trim() || OMITTED_DISCLOSURES_NONE_TEXT)
+        : (String(a.value_text ?? '').trim() || '—');
     const baseText = q.question_text ?? q.title ?? 'Untitled question';
 
     let renderedQuestionText = baseText;
@@ -11998,8 +12437,7 @@ export default function VsmeSectionClient() {
       <div className="space-y-2">
         <div className="grid gap-2">
           <label className="text-xs font-medium text-gray-700">Employees who left during the reporting period</label>
-          <input
-            type="number"
+          <FormattedNumberInput
             min={0}
             step="1"
             value={b8TurnoverDraft.left}
@@ -12026,8 +12464,7 @@ export default function VsmeSectionClient() {
 
         <div className="grid gap-2">
           <label className="text-xs font-medium text-gray-700">Employees at the beginning of the reporting period</label>
-          <input
-            type="number"
+          <FormattedNumberInput
             min={0}
             step="1"
             value={b8TurnoverDraft.beginning}
@@ -12054,8 +12491,7 @@ export default function VsmeSectionClient() {
 
         <div className="grid gap-2">
           <label className="text-xs font-medium text-gray-700">Employees at the end of the reporting period</label>
-          <input
-            type="number"
+          <FormattedNumberInput
             min={0}
             step="1"
             value={b8TurnoverDraft.end}
@@ -12190,8 +12626,7 @@ export default function VsmeSectionClient() {
 
                   {(t === 'number' || t === 'integer' || t === 'numeric') && (
                     <div className="flex items-center gap-2">
-                      <input
-                        type="number"
+                      <FormattedNumberInput
                         value={a.value_numeric ?? ''}
                         onChange={(e) => {
                           const v = e.target.value;
@@ -12481,8 +12916,7 @@ export default function VsmeSectionClient() {
               ) : (
                 <div className={`${inputBlockSpacingClass} flex items-center gap-4 ${naInInputRow ? 'flex-wrap' : ''}`.trim()}>
                   <div className="min-w-0 flex flex-1 items-center gap-3">
-                    <input
-                      type="number"
+                    <FormattedNumberInput
                       value={a.value_numeric ?? ''}
                       onChange={(e) => {
                         const v = e.target.value;
@@ -12723,8 +13157,7 @@ export default function VsmeSectionClient() {
                 </div>
               ) : (
                 <div className={`${inputBlockSpacingClass} flex items-center gap-2`}>
-                  <input
-                    type="number"
+                  <FormattedNumberInput
                     value={a.value_numeric ?? ''}
                     onChange={(e) => {
                       const v = e.target.value;
@@ -13281,8 +13714,7 @@ export default function VsmeSectionClient() {
                                                   )}
 
                                                   {(t === 'number' || t === 'numeric' || t === 'integer') && (
-                                                    <input
-                                                      type="number"
+                                                    <FormattedNumberInput
                                                       value={a.value_numeric ?? ''}
                                                       onChange={(e) => {
                                                         const v = e.target.value;
@@ -13791,8 +14223,7 @@ export default function VsmeSectionClient() {
                                           <tr key={row.key}>
                                             <td className="px-3 py-2 border-b border-gray-100 text-gray-800">{row.label}</td>
                                             <td className="px-3 py-2 border-b border-gray-100">
-                                              <input
-                                                type="number"
+                                              <FormattedNumberInput
                                                 value={b3EnergyBreakdownValues[row.key].renewable}
                                                 onChange={(e) => {
                                                   const nextValue = e.target.value;
@@ -13816,8 +14247,7 @@ export default function VsmeSectionClient() {
                                               />
                                             </td>
                                             <td className="px-3 py-2 border-b border-gray-100">
-                                              <input
-                                                type="number"
+                                              <FormattedNumberInput
                                                 value={b3EnergyBreakdownValues[row.key].nonRenewable}
                                                 onChange={(e) => {
                                                   const nextValue = e.target.value;
@@ -13849,8 +14279,7 @@ export default function VsmeSectionClient() {
                                               ) : (
                                                 <div className="space-y-1">
                                                   {renderTotalValueWithUnit(
-                                                    <input
-                                                      type="number"
+                                                    <FormattedNumberInput
                                                       value={b3EnergyBreakdownValues[row.key].total}
                                                       onChange={(e) => {
                                                         const nextValue = e.target.value;
@@ -14005,8 +14434,7 @@ export default function VsmeSectionClient() {
                                                   );
                                                 }
                                                 return renderTotalValueWithUnit(
-                                                  <input
-                                                    type="number"
+                                                  <FormattedNumberInput
                                                     value={totalEnergyAnswer.value_numeric ?? ''}
                                                     onChange={(e) => {
                                                       const v = e.target.value;
@@ -14525,6 +14953,12 @@ export default function VsmeSectionClient() {
                       return companyInfoDatapoints.has(dp) || companyInfoDatapoints.has(code);
                     };
 
+                    const isB1NaceQuestion = (q: any) => {
+                      const dp = normalizeDatapointId(q?.vsme_datapoint_id);
+                      const code = normalizeDatapointId(q?.code);
+                      return dp === B1_NACE_DATAPOINT_ID || code === B1_NACE_DATAPOINT_ID;
+                    };
+
                     const companyInfoQuestions: any[] = [];
                     const seenCompanyInfoIds = new Set<string>();
 
@@ -14546,11 +14980,14 @@ export default function VsmeSectionClient() {
                     const visibleGroupsWithoutCompanyInfo = visibleGroups
                       .map((group) => ({
                         ...group,
-                        visibleQuestions: group.visibleQuestions.filter((q: any) => !isCompanyInfoQuestion(q)),
+                        visibleQuestions: group.visibleQuestions.filter((q: any) => !isCompanyInfoQuestion(q) && !isB1NaceQuestion(q)),
                       }))
                       .filter((group) => group.visibleQuestions.length > 0);
 
                     const standaloneWithoutCompanyInfo = standaloneQuestions.filter((q: any) => !isCompanyInfoQuestion(q));
+
+                    const naceQuestion = standaloneQuestions.find(isB1NaceQuestion)
+                      ?? visibleGroups.flatMap((group) => group.visibleQuestions as any[]).find(isB1NaceQuestion);
 
                     let runningIndex = 0;
 
@@ -14597,7 +15034,9 @@ export default function VsmeSectionClient() {
                             const displayUnit = rawDisplayUnit.toUpperCase() === 'MWH' ? 'MWh' : rawDisplayUnit;
                             const continuityDisplayValue = isLockedPreviousReportReuseQuestion
                               ? (effectiveBooleanValue === true ? 'Yes' : effectiveBooleanValue === false ? 'No' : '—')
-                              : (String(a.value_text ?? '').trim() || '—');
+                              : isAutoGeneratedSensitiveSummary
+                                ? (String(a.value_text ?? '').trim() || OMITTED_DISCLOSURES_NONE_TEXT)
+                                : (String(a.value_text ?? '').trim() || '—');
 
                             return (
                               <div key={`b1-company-info-${questionId || idx}`} className="relative grid grid-cols-[minmax(270px,390px)_minmax(0,1fr)] items-center gap-x-4 py-1.5 border-b border-gray-200">
@@ -14702,8 +15141,7 @@ export default function VsmeSectionClient() {
 
                                             {(t === 'number' || t === 'integer' || t === 'numeric') && (
                                               <div className="flex items-center gap-2">
-                                                <input
-                                                  type="number"
+                                                <FormattedNumberInput
                                                   value={a.value_numeric ?? ''}
                                                   onChange={(e) => {
                                                     const v = e.target.value;
@@ -14877,6 +15315,11 @@ export default function VsmeSectionClient() {
 
                     runningIndex += companyInfoQuestions.length;
 
+                    const naceQuestionIndex = runningIndex;
+                    if (naceQuestion) {
+                      runningIndex += 1;
+                    }
+
                     const renderedGroups = visibleGroupsWithoutCompanyInfo.map((group) => {
                       const startIndex = runningIndex;
                       runningIndex += group.visibleQuestions.length;
@@ -14898,9 +15341,10 @@ export default function VsmeSectionClient() {
                       (q: any) => normalizeDatapointId(q?.vsme_datapoint_id) === 'REGISTEREDADDRESSOFTHESUBSIDIARY',
                     );
                     const visibleSubsidiaryRows = Math.max(1, subsidiaryRowCount);
+
                     const otherStandalone = standaloneWithoutCompanyInfo.filter((q: any) => {
                       const dp = normalizeDatapointId(q?.vsme_datapoint_id);
-                      return !subsidiariesStandaloneDatapoints.has(dp);
+                      return !subsidiariesStandaloneDatapoints.has(dp) && !isB1NaceQuestion(q);
                     });
 
                     const groupedQuestionIdsWithoutCompanyInfo = new Set<string>(
@@ -14989,6 +15433,187 @@ export default function VsmeSectionClient() {
                       </div>
                     ) : null;
 
+                    const naceQuestionId = String((naceQuestion as any)?.question_id ?? '').trim();
+                    const naceAnswer = naceQuestionId ? (answersById[naceQuestionId] ?? {}) : {};
+                    const mainNaceCode = String(naceAnswer.value_text ?? '').trim().toUpperCase();
+                    const isNaceSaving = naceQuestionId ? savingById[naceQuestionId] === true : false;
+                    const naceSaveError = naceQuestionId ? errorById[naceQuestionId] : null;
+                    const naceRecentlySaved = naceQuestionId ? Date.now() - (savedAtById[naceQuestionId] ?? 0) < 1500 : false;
+                    const isNaceSensitive = naceAnswer.omitted_sensitive === true;
+                    const naceOptionsMenuIsOpen = openQuestionOptionsId === naceQuestionId;
+                    const naceQuestionText = String(
+                      (naceQuestion as any)?.question_text ?? (naceQuestion as any)?.title ?? '',
+                    ).trim() || 'What are your main NACE code(s)?';
+
+                    const naceSelectInputStyle = {
+                      height: '2rem',
+                      width: '100%',
+                      boxSizing: 'border-box' as const,
+                      borderRadius: '0.25rem',
+                      border: '1px solid #d1d5db',
+                      backgroundColor: '#ffffff',
+                      padding: '0.25rem 0.625rem',
+                      paddingRight: '2rem',
+                      fontSize: '0.75rem',
+                      color: '#111827',
+                    };
+
+                    const naceQuestionOptionsMenu = naceQuestionId ? (
+                      <div className="relative shrink-0" data-question-options-root>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenQuestionOptionsId((current) => (current === naceQuestionId ? null : naceQuestionId));
+                          }}
+                          className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
+                          aria-label="Question options"
+                          title="Question options"
+                        >
+                          <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
+                            <span className="h-1 w-1 rounded-full bg-current" />
+                            <span className="h-1 w-1 rounded-full bg-current" />
+                            <span className="h-1 w-1 rounded-full bg-current" />
+                          </span>
+                        </button>
+                        {naceOptionsMenuIsOpen ? (
+                          <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
+                            <button
+                              type="button"
+                              onClick={() => void toggleSensitive(naceQuestionId, !isNaceSensitive)}
+                              className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
+                            >
+                              {isNaceSensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
+                            </button>
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null;
+
+                    const naceHasAdditionalRows = b1NaceRows.length >= 1;
+
+                    const deleteMainNaceRow = () => {
+                      const [promoted] = b1NaceRows;
+                      if (!promoted) return;
+
+                      setAnswersById((prev) => ({
+                        ...prev,
+                        [naceQuestionId]: { ...(prev[naceQuestionId] ?? {}), value_text: promoted.code },
+                      }));
+                      void saveAnswer(naceQuestionId, (naceQuestion as any)?.answer_type, promoted.code);
+                      void deleteB1NaceRow(promoted.id);
+                    };
+
+                    const renderedNaceBlock = naceQuestion ? (
+                      <div className="relative isolate space-y-1.5 rounded-lg border border-gray-200 border-l-[3px] border-l-blue-400 bg-white px-3 py-2 shadow">
+                        <div className="grid grid-cols-[50px_minmax(0,1fr)_36px] gap-x-2 items-start">
+                          <div className="col-start-1 row-start-1 pt-0.5">
+                            <span className="mr-2 min-w-[3rem] shrink-0 text-[11px] font-medium leading-none text-gray-500">{naceQuestionIndex + 1}/{total}</span>
+                          </div>
+                          <div className="col-start-2 row-start-1 min-w-0">
+                            <span className="text-sm font-medium text-gray-800">{naceQuestionText}</span>
+                          </div>
+                          <div className="col-start-3 row-start-1 flex items-center justify-end">
+                            {naceQuestionOptionsMenu}
+                          </div>
+                        </div>
+
+                        <div className="w-full border-t border-gray-100 pt-2 pl-[52px]">
+                          {isNaceSensitive ? (
+                              <div className="mt-1 text-xs font-medium text-amber-700">Omitted due to sensitive/confidential information</div>
+                            ) : (
+                              <div>
+                                <div className="flex items-start gap-2 border-b border-gray-200 py-2">
+                                  <div className="w-full max-w-md">
+                                    <NaceSearchSelect
+                                      id={`b1-nace-main-${naceQuestionId}`}
+                                      valueCode={mainNaceCode}
+                                      onChangeCode={(nextCode) => {
+                                        setAnswersById((prev) => ({
+                                          ...prev,
+                                          [naceQuestionId]: { ...(prev[naceQuestionId] ?? {}), value_text: nextCode },
+                                        }));
+                                        void saveAnswer(naceQuestionId, (naceQuestion as any)?.answer_type, nextCode);
+                                      }}
+                                      excludedCodes={b1NaceRows.map((row) => row.code)}
+                                      inputStyle={naceSelectInputStyle}
+                                    />
+                                    {(isNaceSaving || naceSaveError || naceRecentlySaved) ? (
+                                      <div className="mt-1 text-xs leading-4">
+                                        {isNaceSaving ? <span className="text-gray-500">Saving…</span> : null}
+                                        {!isNaceSaving && naceSaveError ? <span className="text-red-600">Not saved</span> : null}
+                                        {!isNaceSaving && !naceSaveError && naceRecentlySaved ? <span className="text-emerald-600">Saved</span> : null}
+                                      </div>
+                                    ) : null}
+                                  </div>
+                                  {naceHasAdditionalRows ? (
+                                    <button
+                                      type="button"
+                                      onClick={deleteMainNaceRow}
+                                      className="mt-0.5 shrink-0 cursor-pointer whitespace-nowrap rounded border border-red-200 px-1.5 py-1 text-xs font-medium leading-none text-red-600 transition-colors duration-150 hover:bg-red-50"
+                                    >
+                                      Delete row
+                                    </button>
+                                  ) : null}
+                                </div>
+
+                                {b1NaceRows.map((row) => {
+                                  const rowErrorKey = `b1nace:${row.id}`;
+                                  const excluded = [
+                                    mainNaceCode,
+                                    ...b1NaceRows.filter((candidate) => candidate.id !== row.id).map((candidate) => candidate.code),
+                                  ];
+
+                                  return (
+                                    <div key={row.id} className="flex items-start gap-2 border-b border-gray-200 py-2">
+                                      <div className="w-full max-w-md">
+                                        <NaceSearchSelect
+                                          id={`b1-nace-additional-${row.id}`}
+                                          valueCode={row.code}
+                                          onChangeCode={(nextCode) => {
+                                            setB1NaceRows((prev) => prev.map((candidate) => (
+                                              candidate.id === row.id ? { ...candidate, code: nextCode } : candidate
+                                            )));
+                                          }}
+                                          onChangeSelection={(selection) => {
+                                            const nextCode = selection?.code ?? '';
+                                            setB1NaceRows((prev) => prev.map((candidate) => (
+                                              candidate.id === row.id ? { ...candidate, code: nextCode } : candidate
+                                            )));
+                                            void saveB1NaceRow({ ...row, code: nextCode }, naceQuestionId);
+                                          }}
+                                          excludedCodes={excluded}
+                                          inputStyle={naceSelectInputStyle}
+                                        />
+                                        {errorById[rowErrorKey] ? (
+                                          <div className="mt-1 text-[11px] text-red-600">{errorById[rowErrorKey]}</div>
+                                        ) : null}
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() => void deleteB1NaceRow(row.id)}
+                                        className="mt-0.5 shrink-0 cursor-pointer whitespace-nowrap rounded border border-red-200 px-1.5 py-1 text-xs font-medium leading-none text-red-600 transition-colors duration-150 hover:bg-red-50"
+                                      >
+                                        Delete row
+                                      </button>
+                                    </div>
+                                  );
+                                })}
+
+                                <div className="pt-2">
+                                  <button
+                                    type="button"
+                                    onClick={addB1NaceRow}
+                                    className="cursor-pointer rounded border border-gray-300 px-2 py-1 text-xs font-medium text-gray-700 transition-colors duration-150 hover:bg-gray-50"
+                                  >
+                                    + Add NACE code
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                    ) : null;
+
                     const standaloneStartIndex = runningIndex;
                     const renderedStandalone = otherStandaloneUnique.length > 0 ? (
                       <ul className="space-y-2">
@@ -15001,6 +15626,7 @@ export default function VsmeSectionClient() {
                     return (
                       <>
                         {companyInfoBlock}
+                        {renderedNaceBlock}
                         {renderedGroups}
                         {renderedSubsidiariesBlock}
                         {renderedStandalone}
@@ -15472,8 +16098,7 @@ export default function VsmeSectionClient() {
                                           </select>
                                           </td>
                                           <td className="px-2 py-2 border-b border-gray-200">
-                                          <input
-                                            type="number"
+                                          <FormattedNumberInput
                                             step="0.01"
                                             min="0"
                                             placeholder="e.g., 25.5"
@@ -16173,29 +16798,16 @@ export default function VsmeSectionClient() {
                       setB4Rows((prev) => prev.map((row) => (row.id === rowId ? { ...row, ...patch } : row)));
                     };
 
-                    // Create new repeatable B4 instance and add row to state
-                    const createNewPollutant = async () => {
-                      try {
-                        const { data, error } = await supabase.rpc('create_b4_pollutant_instance', {
-                          p_report_id: reportId,
-                          p_sort_order: null,
-                          p_label: null,
-                        });
-                        if (error) {
-                          console.error('Failed to create B4 pollutant instance:', error);
-                          return;
-                        }
-                        const instanceId = String(data ?? '').trim();
-                        setB4Rows((prev) => [...prev, { id: `b4-row-${crypto.randomUUID()}`, pollutant: '', amount: '', medium: '', instanceId }]);
-                      } catch (err) {
-                        console.error('Error creating B4 pollutant instance:', err);
-                      }
+                    // Add a local draft B4 row; the repeatable instance is created lazily on first real save
+                    const createNewPollutant = () => {
+                      setB4Rows((prev) => [...prev, { id: `b4-row-${crypto.randomUUID()}`, pollutant: '', amount: '', medium: '', instanceId: null }]);
                     };
 
                     // Save pollutant name (TypeOfPollutant) for a repeatable row
                     const saveB4Pollutant = async (rowId: string, pollutantValue: string) => {
                       const row = b4Rows.find((r) => r.id === rowId);
-                      if (!row || !row.instanceId) return;
+                      if (!row) return;
+                      if (!row.instanceId && !pollutantValue) return;
                       const typeOfPollutantQuestion = allB4Questions.find((q: any) =>
                         String(q?.vsme_datapoint_id ?? '').toUpperCase() === 'TYPEOFPOLLUTANT'
                       );
@@ -16203,10 +16815,12 @@ export default function VsmeSectionClient() {
                       const questionId = String(typeOfPollutantQuestion.question_id ?? '').trim();
                       if (!questionId) return;
                       try {
+                        const instanceId = row.instanceId ?? await ensureB4InstanceId(rowId);
+                        if (!instanceId) return;
                         await supabase.rpc('save_repeatable_b4_pollutant_answer', {
                           p_report_id: reportId,
                           p_question_id: questionId,
-                          p_repeatable_instance_id: row.instanceId,
+                          p_repeatable_instance_id: instanceId,
                           p_value_text: pollutantValue || null,
                           p_value_numeric: null,
                           p_value_integer: null,
@@ -16224,17 +16838,20 @@ export default function VsmeSectionClient() {
                     // Save amount for a repeatable row's medium
                     const saveB4Amount = async (rowId: string) => {
                       const row = b4Rows.find((r) => r.id === rowId);
-                      if (!row || !row.instanceId || !row.medium) return;
+                      if (!row || !row.medium) return;
                       const targetQuestion = amountQuestionByMedium[row.medium as Exclude<B4Medium, ''>];
                       if (!targetQuestion) return;
                       const questionId = String(targetQuestion.question_id ?? '').trim();
                       if (!questionId) return;
                       const amountValue = String(row.amount ?? '').trim();
+                      if (!row.instanceId && !amountValue) return;
                       try {
+                        const instanceId = row.instanceId ?? await ensureB4InstanceId(rowId);
+                        if (!instanceId) return;
                         await supabase.rpc('save_repeatable_b4_pollutant_answer', {
                           p_report_id: reportId,
                           p_question_id: questionId,
-                          p_repeatable_instance_id: row.instanceId,
+                          p_repeatable_instance_id: instanceId,
                           p_value_text: null,
                           p_value_numeric: amountValue ? parseFloat(amountValue) : null,
                           p_value_integer: null,
@@ -16252,17 +16869,20 @@ export default function VsmeSectionClient() {
                     // Change medium for a repeatable row
                     const changeB4Medium = async (rowId: string, newMedium: B4Medium) => {
                       const row = b4Rows.find((r) => r.id === rowId);
-                      if (!row || !row.instanceId || !newMedium) return;
+                      if (!row || !newMedium) return;
                       const targetQuestion = amountQuestionByMedium[newMedium as Exclude<B4Medium, ''>];
                       if (!targetQuestion) return;
                       const questionId = String(targetQuestion.question_id ?? '').trim();
                       if (!questionId) return;
                       const amountValue = String(row.amount ?? '').trim();
+                      if (!row.instanceId && !amountValue) return;
                       try {
+                        const instanceId = row.instanceId ?? await ensureB4InstanceId(rowId);
+                        if (!instanceId) return;
                         await supabase.rpc('save_repeatable_b4_pollutant_answer', {
                           p_report_id: reportId,
                           p_question_id: questionId,
-                          p_repeatable_instance_id: row.instanceId,
+                          p_repeatable_instance_id: instanceId,
                           p_value_text: null,
                           p_value_numeric: amountValue ? parseFloat(amountValue) : null,
                           p_value_integer: null,
@@ -16280,16 +16900,22 @@ export default function VsmeSectionClient() {
                     // Delete a repeatable B4 row
                     const deleteB4Row = async (rowId: string) => {
                       const row = b4Rows.find((r) => r.id === rowId);
-                      if (!row || !row.instanceId) return;
+                      if (!row) return;
+                      const nextRows = b4Rows.filter((candidate) => candidate.id !== rowId);
+                      const ensuredRows = nextRows.length > 0
+                        ? nextRows
+                        : [{ id: `b4-row-${crypto.randomUUID()}`, pollutant: '', amount: '', medium: '' as B4Medium, instanceId: null }];
+
+                      if (!row.instanceId) {
+                        setB4Rows(ensuredRows);
+                        return;
+                      }
+
                       try {
                         await supabase.rpc('delete_b4_pollutant_instance', {
                           p_report_id: reportId,
                           p_repeatable_instance_id: row.instanceId,
                         });
-                        const nextRows = b4Rows.filter((candidate) => candidate.id !== rowId);
-                        const ensuredRows = nextRows.length > 0
-                          ? nextRows
-                          : [{ id: `b4-row-${crypto.randomUUID()}`, pollutant: '', amount: '', medium: '' as B4Medium, instanceId: null }];
                         setB4Rows(ensuredRows);
                       } catch (err) {
                         console.error('Error deleting B4 pollutant instance:', err);
@@ -16343,72 +16969,31 @@ export default function VsmeSectionClient() {
                                 </thead>
                                 <tbody>
                                   {b4Rows.map((row, rowIndex) => {
-                                    const pollutantQuery = String(row.pollutant ?? '').trim().toLowerCase();
-                                    const filteredPollutantOptions = pollutantOptions.filter((opt: string) =>
-                                      String(opt ?? '').toLowerCase().includes(pollutantQuery),
-                                    );
-                                    const isPollutantOpen = b4OpenPollutantRowId === row.id;
-                                    const dropdownId = `b4-pollutant-dropdown-${row.id}`;
+                                    const excludedPollutantCodes = row.medium
+                                      ? b4Rows
+                                          .filter((candidate) => candidate.id !== row.id && candidate.medium === row.medium)
+                                          .map((candidate) => candidate.pollutant)
+                                          .filter((code) => String(code ?? '').trim().length > 0)
+                                      : [];
 
                                     return (
                                       <tr key={row.id} className="align-middle hover:bg-gray-50 transition-colors">
                                         <td className="relative px-2 py-2 border-b border-gray-200">
-                                          <input
-                                            type="text"
-                                            value={row.pollutant}
-                                            onChange={(e) => {
-                                              updateB4Row(row.id, { pollutant: e.target.value });
-                                              setB4OpenPollutantRowId(row.id);
-                                              void saveB4Pollutant(row.id, e.target.value);
+                                          <PollutantSearchSelect
+                                            id={`b4-pollutant-input-${row.id}`}
+                                            valueCode={row.pollutant}
+                                            onChangeCode={(nextCode) => {
+                                              updateB4Row(row.id, { pollutant: nextCode });
+                                              void saveB4Pollutant(row.id, nextCode);
                                             }}
-                                            onFocus={() => setB4OpenPollutantRowId(row.id)}
-                                            onBlur={() => {
-                                              window.setTimeout(() => {
-                                                setB4OpenPollutantRowId((current) => (current === row.id ? null : current));
-                                              }, 80);
-                                            }}
-                                            onKeyDown={(e) => {
-                                              if (e.key === 'Escape') {
-                                                setB4OpenPollutantRowId((current) => (current === row.id ? null : current));
-                                              }
-                                            }}
-                                            aria-expanded={isPollutantOpen}
-                                            aria-controls={dropdownId}
-                                            className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
-                                            placeholder="Search pollutant..."
-                                            autoComplete="off"
+                                            fallbackOptions={pollutantOptions}
+                                            excludedCodes={excludedPollutantCodes}
+                                            inputStyle={b4PollutantInputStyle}
                                           />
-                                          {isPollutantOpen ? (
-                                            <div
-                                              id={dropdownId}
-                                              role="listbox"
-                                              className="absolute left-2 right-2 top-[calc(100%+0.25rem)] z-40 max-h-60 overflow-y-auto rounded border border-gray-200 bg-white shadow-lg"
-                                            >
-                                              {filteredPollutantOptions.length > 0 ? filteredPollutantOptions.map((opt: string) => (
-                                                <button
-                                                  key={`${row.id}-${opt}`}
-                                                  type="button"
-                                                  role="option"
-                                                  onMouseDown={(e) => {
-                                                    e.preventDefault();
-                                                    updateB4Row(row.id, { pollutant: opt });
-                                                    void saveB4Pollutant(row.id, opt);
-                                                    setB4OpenPollutantRowId(null);
-                                                  }}
-                                                  className="block w-full px-2.5 py-1.5 text-left text-xs text-gray-900 hover:bg-blue-50"
-                                                >
-                                                  {opt}
-                                                </button>
-                                              )) : (
-                                                <div className="px-2.5 py-1.5 text-xs text-gray-500">No pollutants found</div>
-                                              )}
-                                            </div>
-                                          ) : null}
                                         </td>
                                         <td className="px-2 py-2 border-b border-gray-200">
                                           <div className="flex items-center gap-1.5">
-                                            <input
-                                              type="number"
+                                            <FormattedNumberInput
                                               value={row.amount}
                                               onChange={(e) => updateB4Row(row.id, { amount: e.target.value })}
                                               onBlur={() => { void saveB4Amount(row.id); }}
@@ -16690,27 +17275,15 @@ export default function VsmeSectionClient() {
 
                       const supabase = createSupabaseBrowserClient();
 
-                      const createNewPollutant = async () => {
-                        try {
-                          const { data, error } = await supabase.rpc('create_b4_pollutant_instance', {
-                            p_report_id: reportId,
-                            p_sort_order: null,
-                            p_label: null,
-                          });
-                          if (error) {
-                            console.error('Failed to create B4 pollutant instance:', error);
-                            return;
-                          }
-                          const instanceId = String(data ?? '').trim();
-                          setB4Rows((prev) => [...prev, { id: `b4-row-${crypto.randomUUID()}`, pollutant: '', amount: '', medium: '', instanceId }]);
-                        } catch (err) {
-                          console.error('Error creating B4 pollutant instance:', err);
-                        }
+                      // Add a local draft B4 row; the repeatable instance is created lazily on first real save
+                      const createNewPollutant = () => {
+                        setB4Rows((prev) => [...prev, { id: `b4-row-${crypto.randomUUID()}`, pollutant: '', amount: '', medium: '', instanceId: null }]);
                       };
 
                       const saveB4Pollutant = async (rowId: string, pollutantValue: string) => {
                         const row = b4Rows.find((r) => r.id === rowId);
-                        if (!row || !row.instanceId) return;
+                        if (!row) return;
+                        if (!row.instanceId && !pollutantValue) return;
                         const typeOfPollutantQuestion = allB4Questions.find((q: any) =>
                           String(q?.vsme_datapoint_id ?? '').toUpperCase() === 'TYPEOFPOLLUTANT'
                         );
@@ -16718,10 +17291,12 @@ export default function VsmeSectionClient() {
                         const questionId = String(typeOfPollutantQuestion.question_id ?? '').trim();
                         if (!questionId) return;
                         try {
+                          const instanceId = row.instanceId ?? await ensureB4InstanceId(rowId);
+                          if (!instanceId) return;
                           await supabase.rpc('save_repeatable_b4_pollutant_answer', {
                             p_report_id: reportId,
                             p_question_id: questionId,
-                            p_repeatable_instance_id: row.instanceId,
+                            p_repeatable_instance_id: instanceId,
                             p_value_text: pollutantValue || null,
                             p_value_numeric: null,
                             p_value_integer: null,
@@ -16739,17 +17314,20 @@ export default function VsmeSectionClient() {
 
                       const saveB4Amount = async (rowId: string) => {
                         const row = b4Rows.find((r) => r.id === rowId);
-                        if (!row || !row.instanceId || !row.medium) return;
+                        if (!row || !row.medium) return;
                         const targetQuestion = amountQuestionByMedium[row.medium as Exclude<B4Medium, ''>];
                         if (!targetQuestion) return;
                         const questionId = String(targetQuestion.question_id ?? '').trim();
                         if (!questionId) return;
                         const amountValue = String(row.amount ?? '').trim();
+                        if (!row.instanceId && !amountValue) return;
                         try {
+                          const instanceId = row.instanceId ?? await ensureB4InstanceId(rowId);
+                          if (!instanceId) return;
                           await supabase.rpc('save_repeatable_b4_pollutant_answer', {
                             p_report_id: reportId,
                             p_question_id: questionId,
-                            p_repeatable_instance_id: row.instanceId,
+                            p_repeatable_instance_id: instanceId,
                             p_value_text: null,
                             p_value_numeric: amountValue ? parseFloat(amountValue) : null,
                             p_value_integer: null,
@@ -16769,14 +17347,21 @@ export default function VsmeSectionClient() {
 
                       const changeB4Medium = async (rowId: string, newMedium: B4Medium) => {
                         const row = b4Rows.find((r) => r.id === rowId);
-                        if (!row || !row.instanceId || !newMedium) return;
+                        if (!row || !newMedium) return;
                         const previousMedium = (row.previousMedium || row.medium || '') as B4Medium;
                         const targetQuestion = amountQuestionByMedium[newMedium as Exclude<B4Medium, ''>];
                         if (!targetQuestion) return;
                         const nextQuestionId = String(targetQuestion.question_id ?? '').trim();
                         if (!nextQuestionId) return;
                         const amountValue = String(row.amount ?? '').trim();
+                        if (!row.instanceId && !amountValue) {
+                          updateB4Row(rowId, { previousMedium: newMedium });
+                          return;
+                        }
                         try {
+                          const instanceId = row.instanceId ?? await ensureB4InstanceId(rowId);
+                          if (!instanceId) return;
+
                           if (previousMedium && previousMedium !== newMedium) {
                             const previousQuestion = amountQuestionByMedium[previousMedium as Exclude<B4Medium, ''>];
                             const previousQuestionId = String(previousQuestion?.question_id ?? '').trim();
@@ -16784,7 +17369,7 @@ export default function VsmeSectionClient() {
                               await supabase.rpc('save_repeatable_b4_pollutant_answer', {
                                 p_report_id: reportId,
                                 p_question_id: previousQuestionId,
-                                p_repeatable_instance_id: row.instanceId,
+                                p_repeatable_instance_id: instanceId,
                                 p_value_text: null,
                                 p_value_numeric: null,
                                 p_value_integer: null,
@@ -16801,7 +17386,7 @@ export default function VsmeSectionClient() {
                             await supabase.rpc('save_repeatable_b4_pollutant_answer', {
                               p_report_id: reportId,
                               p_question_id: nextQuestionId,
-                              p_repeatable_instance_id: row.instanceId,
+                              p_repeatable_instance_id: instanceId,
                               p_value_text: null,
                               p_value_numeric: parseFloat(amountValue),
                               p_value_integer: null,
@@ -16962,16 +17547,22 @@ export default function VsmeSectionClient() {
 
                       const deleteB4Row = async (rowId: string) => {
                         const row = b4Rows.find((r) => r.id === rowId);
-                        if (!row || !row.instanceId) return;
+                        if (!row) return;
+                        const nextRows = b4Rows.filter((candidate) => candidate.id !== rowId);
+                        const ensuredRows = nextRows.length > 0
+                          ? nextRows
+                          : [{ id: `b4-row-${crypto.randomUUID()}`, pollutant: '', amount: '', medium: '' as B4Medium, instanceId: null }];
+
+                        if (!row.instanceId) {
+                          setB4Rows(ensuredRows);
+                          return;
+                        }
+
                         try {
                           await supabase.rpc('delete_b4_pollutant_instance', {
                             p_report_id: reportId,
                             p_repeatable_instance_id: row.instanceId,
                           });
-                          const nextRows = b4Rows.filter((candidate) => candidate.id !== rowId);
-                          const ensuredRows = nextRows.length > 0
-                            ? nextRows
-                            : [{ id: `b4-row-${crypto.randomUUID()}`, pollutant: '', amount: '', medium: '' as B4Medium, instanceId: null }];
                           setB4Rows(ensuredRows);
                         } catch (err) {
                           console.error('Error deleting B4 pollutant instance:', err);
@@ -17024,12 +17615,12 @@ export default function VsmeSectionClient() {
                                   </thead>
                                   <tbody>
                                     {b4Rows.map((row) => {
-                                      const pollutantQuery = String(row.pollutant ?? '').trim().toLowerCase();
-                                      const filteredPollutantOptions = pollutantOptions.filter((opt: string) =>
-                                        String(opt ?? '').toLowerCase().includes(pollutantQuery),
-                                      );
-                                      const isPollutantOpen = b4OpenPollutantRowId === row.id;
-                                      const dropdownId = `b4-pollutant-dropdown-${row.id}`;
+                                      const excludedPollutantCodes = row.medium
+                                        ? b4Rows
+                                            .filter((candidate) => candidate.id !== row.id && candidate.medium === row.medium)
+                                            .map((candidate) => candidate.pollutant)
+                                            .filter((code) => String(code ?? '').trim().length > 0)
+                                        : [];
 
                                       return (
                                         <tr key={row.id} className={[
@@ -17042,76 +17633,17 @@ export default function VsmeSectionClient() {
                                                 Omitted due to sensitive/confidential information
                                               </div>
                                             ) : (
-                                              <>
-                                                <input
-                                                  id={`b4-pollutant-input-${row.id}`}
-                                                  type="text"
-                                                  value={row.pollutant}
-                                                  onChange={(e) => {
-                                                    updateB4Row(row.id, { pollutant: e.target.value });
-                                                    setB4OpenPollutantRowId(row.id);
-                                                    void saveB4Pollutant(row.id, e.target.value);
-                                                  }}
-                                                  onFocus={() => setB4OpenPollutantRowId(row.id)}
-                                                  onBlur={() => {
-                                                    void saveB4Pollutant(row.id, row.pollutant);
-                                                    window.setTimeout(() => {
-                                                      setB4OpenPollutantRowId((current) => (current === row.id ? null : current));
-                                                    }, 80);
-                                                  }}
-                                                  onKeyDown={(e) => {
-                                                    if (e.key === 'Escape') {
-                                                      setB4OpenPollutantRowId((current) => (current === row.id ? null : current));
-                                                    }
-                                                  }}
-                                                  aria-expanded={isPollutantOpen}
-                                                  aria-controls={dropdownId}
-                                                  className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 pr-7 py-1 text-xs text-gray-900"
-                                                  placeholder="Search pollutant..."
-                                                  autoComplete="off"
-                                                />
-                                                <button
-                                                  type="button"
-                                                  aria-label="Open pollutant options"
-                                                  onMouseDown={(e) => {
-                                                    e.preventDefault();
-                                                    setB4OpenPollutantRowId(row.id);
-                                                    const input = document.getElementById(`b4-pollutant-input-${row.id}`) as HTMLInputElement | null;
-                                                    input?.focus();
-                                                  }}
-                                                  className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-500"
-                                                >
-                                                  <svg width="12" height="12" viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-                                                    <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                                                  </svg>
-                                                </button>
-                                                {isPollutantOpen ? (
-                                                  <div
-                                                    id={dropdownId}
-                                                    role="listbox"
-                                                    className="absolute left-2 right-2 top-[calc(100%+0.25rem)] z-40 max-h-60 overflow-y-auto rounded border border-gray-200 bg-white shadow-lg"
-                                                  >
-                                                    {filteredPollutantOptions.length > 0 ? filteredPollutantOptions.map((opt: string) => (
-                                                      <button
-                                                        key={`${row.id}-${opt}`}
-                                                        type="button"
-                                                        role="option"
-                                                        onMouseDown={(e) => {
-                                                          e.preventDefault();
-                                                          updateB4Row(row.id, { pollutant: opt });
-                                                          void saveB4Pollutant(row.id, opt);
-                                                          setB4OpenPollutantRowId(null);
-                                                        }}
-                                                        className="block w-full px-2.5 py-1.5 text-left text-xs text-gray-900 hover:bg-blue-50"
-                                                      >
-                                                        {opt}
-                                                      </button>
-                                                    )) : (
-                                                      <div className="px-2.5 py-1.5 text-xs text-gray-500">No pollutants found</div>
-                                                    )}
-                                                  </div>
-                                                ) : null}
-                                              </>
+                                              <PollutantSearchSelect
+                                                id={`b4-pollutant-input-${row.id}`}
+                                                valueCode={row.pollutant}
+                                                onChangeCode={(nextCode) => {
+                                                  updateB4Row(row.id, { pollutant: nextCode });
+                                                  void saveB4Pollutant(row.id, nextCode);
+                                                }}
+                                                fallbackOptions={pollutantOptions}
+                                                excludedCodes={excludedPollutantCodes}
+                                                inputStyle={b4PollutantInputStyle}
+                                              />
                                             )}
                                           </td>
                                           <td className="px-2 py-2 border-b border-gray-200">
@@ -17119,8 +17651,7 @@ export default function VsmeSectionClient() {
                                               <div className="h-8 flex items-center text-xs text-amber-700">—</div>
                                             ) : (
                                               <div className="flex items-center gap-1.5">
-                                                <input
-                                                  type="number"
+                                                <FormattedNumberInput
                                                   value={row.amount}
                                                   onChange={(e) => updateB4Row(row.id, { amount: e.target.value })}
                                                   onBlur={() => { void saveB4Amount(row.id); }}
@@ -17805,8 +18336,7 @@ export default function VsmeSectionClient() {
                                           Omitted
                                         </div>
                                       ) : (
-                                        <input
-                                          type="number"
+                                        <FormattedNumberInput
                                           step="0.01"
                                           min="0"
                                           placeholder="e.g., 50"

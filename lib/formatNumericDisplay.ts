@@ -16,3 +16,12 @@ export function formatNumericDisplay(value: unknown, fallback = '—'): string {
     useGrouping: true,
   }).replace(/,/g, ' ');
 }
+
+export function formatNumericInputDisplay(value: unknown): string {
+  if (value === null || value === undefined) return '';
+
+  const raw = String(value).trim();
+  if (raw === '') return '';
+
+  return formatNumericDisplay(raw, raw);
+}

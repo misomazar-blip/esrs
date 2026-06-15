@@ -7,6 +7,7 @@ type PollutantSearchSelectProps = {
   valueCode: string;
   onChangeCode: (nextCode: string) => void;
   fallbackOptions?: string[];
+  excludedCodes?: string[];
   disabled?: boolean;
   placeholder?: string;
   inputStyle?: React.CSSProperties;
@@ -25,12 +26,23 @@ function parsePollutantFallbackOption(rawValue: string): LookupOption | null {
   return { code, label, displayValue, searchText };
 }
 
-function buildFallbackOptions(fallbackOptions: string[] = []): LookupOption[] {
+function buildFallbackOptions(
+  fallbackOptions: string[] = [],
+  excludedCodes: string[] = [],
+  currentValueCode: string = "",
+): LookupOption[] {
   const seenCodes = new Set<string>();
+  const normalizedCurrentCode = String(currentValueCode ?? "").trim().toUpperCase();
+  const excluded = new Set(
+    excludedCodes
+      .map((code) => String(code ?? "").trim().toUpperCase())
+      .filter((code) => code.length > 0 && code !== normalizedCurrentCode),
+  );
 
   return fallbackOptions
     .map(parsePollutantFallbackOption)
     .filter((option): option is LookupOption => Boolean(option))
+    .filter((option) => !excluded.has(option.code))
     .filter((option) => {
       if (seenCodes.has(option.code)) return false;
       seenCodes.add(option.code);
@@ -51,10 +63,18 @@ export default function PollutantSearchSelect({
   valueCode,
   onChangeCode,
   fallbackOptions,
+  excludedCodes,
   disabled = false,
   placeholder = "Search pollutant code",
   inputStyle,
 }: PollutantSearchSelectProps) {
+  const normalizedCurrentCode = String(valueCode ?? "").trim().toUpperCase();
+  const excluded = new Set(
+    (excludedCodes ?? [])
+      .map((code) => String(code ?? "").trim().toUpperCase())
+      .filter((code) => code.length > 0 && code !== normalizedCurrentCode),
+  );
+
   return (
     <LookupSearchSelect
       id={id}
@@ -63,7 +83,11 @@ export default function PollutantSearchSelect({
       sourceCode="pollutant"
       versionCode="EFRAG_VSME_2025"
       locale="en"
-      buildFallbackOptions={() => buildFallbackOptions(fallbackOptions)}
+      buildFallbackOptions={() => buildFallbackOptions(fallbackOptions, excludedCodes, valueCode)}
+      filterOption={(option) => {
+        const code = String(option?.code ?? "").trim().toUpperCase();
+        return code.length > 0 && !excluded.has(code);
+      }}
       disabled={disabled}
       placeholder={placeholder}
       inputStyle={inputStyle}
