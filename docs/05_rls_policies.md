@@ -340,6 +340,44 @@ Current architectural stance:
 Even when these tables influence rendering or visibility,
 they do not authorize data access.
 
+## 9.4 Lookup catalogs
+
+Lookup catalogs contain reusable reference datasets and are not tenant-owned data.
+
+Current lookup tables:
+
+- lookup_source
+- lookup_version
+- lookup_option
+- lookup_option_translation
+
+Current datasets include:
+
+- Country
+- NACE
+- Waste Type
+- Pollutant
+
+Security stance:
+
+- readable as shared reference metadata
+- not company-owned
+- not report-owned
+- not a substitute for report authorization
+- not a substitute for topic authorization
+
+Important:
+
+Visibility of lookup catalogs does not imply visibility of report answers.
+
+Lookup catalogs provide selectable values only.
+
+Actual answer access remains governed by:
+
+- company membership
+- topic permissions
+- report authorization
+- disclosure_answer RLS policies
 ---
 
 # 10. RLS + RPC interaction rules
@@ -375,6 +413,11 @@ may expose different datasets for the same report,
 but both must remain bounded by the same tenant/topic access rules.
 
 Different progress totals must never imply broader visibility.
+The same principle applies to lookup helper RPCs.
+
+Lookup search RPCs may expose shared lookup metadata,
+but must never expose tenant-owned answer data,
+report data, or company-specific information.
 
 Legacy note:
 

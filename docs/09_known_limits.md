@@ -193,7 +193,34 @@ audit trail of prefill events
 
 field-level ownership reset mechanism
 
+5.1 NACE prefill ownership model
 
+Current B1 NACE implementation uses company_nace_code as a prefill source.
+
+Current rule:
+
+- company profile is a convenience source only
+- report answers remain authoritative
+- prefill executes only when report NACE state is effectively empty
+- existing report NACE answers must never be overwritten
+
+Known limitation:
+
+The platform intentionally uses a conservative prefill model.
+
+Changes to company NACE assignments do not automatically synchronize into reports that already contain report-specific NACE answers.
+
+Current rationale:
+
+- preserve report snapshot semantics
+- avoid user-data overwrite
+- maintain deterministic report ownership
+
+Future improvement may introduce:
+
+- explicit prefill reset actions
+- user-controlled re-synchronization
+- prefill audit visibility
 
 6) Prefill does not affect submitted reports
 Prefill RPC intentionally ignores reports where:
@@ -267,6 +294,13 @@ completion
 
 answer-state priority
 
+Additional clarification:
+
+Lookup-backed fields do not store translated labels inside value_jsonb.
+
+Lookup display labels are resolved from lookup catalogs.
+
+Canonical lookup option_code values remain stored in normal typed answer columns.
 
 RLS
 
@@ -408,6 +442,45 @@ deterministic exports
 Known exception:
 Render-layer activation is currently still evaluated in UI from authoritative metadata and current answers because render RPC does not expose explicit activation state.
 This is documented as transitional architecture, not permission to implement broader client-side scope logic.
+
+10.1 Lookup architecture rollout
+
+Large controlled-value datasets have been migrated from hardcoded UI dropdowns to shared lookup catalogs.
+
+Current migrated datasets:
+
+- Country
+- NACE
+- Waste Type
+- Pollutant
+
+Current persistence model:
+
+- UI displays translated labels
+- disclosure_answer stores canonical option_code values
+
+Known limitation:
+
+Lookup datasets are currently maintained through seeded catalog data.
+
+Changes to lookup datasets require catalog updates rather than frontend configuration changes.
+
+Current rationale:
+
+- translation support
+- versioned datasets
+- centralized maintenance
+- deterministic persistence
+
+Important:
+
+Lookup catalogs are reference metadata only.
+
+They are not:
+
+- reporting authority
+- scope authority
+- completion authority
 
 11) Render dataset vs completion dataset
 Two RPC datasets exist and are intentionally different.

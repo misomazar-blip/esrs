@@ -1050,6 +1050,22 @@ repeatable_instance_id
 
 The table does not create a row-level storage model.
 
+Additional clarification:
+
+The duplicate-prevention pattern used by repeatable flows is reusable.
+
+Typical implementations compute a set of excluded values from existing rows and prevent duplicate selection within the same logical table.
+
+Examples:
+
+- B5 Site assignment
+- B1 NACE assignment
+- B7 Waste type assignment
+
+The exclusion mechanism is a UI concern only.
+
+It must not redefine persistence semantics or completion logic.
+
 ---
 
 ## Unit-driven branch model

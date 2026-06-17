@@ -732,6 +732,23 @@ For this purpose:
 empty string counts as no typed value
 NULL counts as no typed value
 
+13.3 B1 NACE Prefill
+
+B1 NACE codes may be prefilled from company_nace_code.
+
+Current behavior:
+
+- company profile acts as a convenience source only
+- report answers remain authoritative
+- prefill executes only when B1 NACE state is effectively empty
+- existing report NACE answers must never be overwritten
+
+Important:
+
+Changes to company profile NACE assignments do not automatically update reports that already contain report-specific NACE answers.
+
+This preserves report snapshot semantics.
+
 14. Prefill Indicator
 
 If an answer originates from company profile data, the UI may show:
@@ -1613,6 +1630,41 @@ The current server-side B3 recompute RPC covers Scope 1 + Scope 2 totals and Sco
 
 It does not make the temporary Scope 3 excluded datapoints completion-active.
 
+21.1 Numeric Formatting
+
+Large numeric values use readability formatting.
+
+Edit mode:
+
+1000
+10000
+1000000
+
+Read mode:
+
+1 000
+10 000
+1 000 000
+
+Decimals:
+
+1234.56
+
+↓
+
+1 234.56
+
+Rules:
+
+- formatting applies on blur
+- raw value is shown while editing
+- no formatting while typing
+- persisted values remain unchanged
+
+Formatting is presentation-only.
+
+The stored numeric value remains authoritative.
+
 22. UX Design Principle
 
 The reporting experience should feel:
@@ -1694,9 +1746,36 @@ Omitted source inputs in derived computations must be handled carefully.
 
 Because Omitted means data may exist but is intentionally hidden, derived calculations must not indirectly disclose it.
 
-24. Omitted Summary Datapoint
+23.1 Omitted Disclosure Summary
 
-The product may expose a derived summary datapoint for omitted disclosures.
+Current datapoint:
+
+ListOfOmittedDisclosuresDeemedToBeClassifiedOrSensitiveInformation
+
+Location:
+
+B1
+
+Current behavior:
+
+- generated automatically
+- derived from current omitted disclosure_answer rows
+- displays reporting sections
+- each section appears only once
+- ordered by reporting structure
+
+Example output:
+
+B6 – Water
+B10 – Workforce – Remuneration, collective bargaining and training
+
+If no omitted disclosures exist:
+
+None
+
+The summary displays reporting sections rather than technical datapoint identifiers.
+
+24. Omitted Summary Datapoint
 
 Current datapoint:
 
@@ -1704,13 +1783,26 @@ ListOfOmittedDisclosuresDeemedToBeClassifiedOrSensitiveInformation
 
 Current behavior:
 
-auto-generated
-stored in value_text
-contains a list of omitted vsme_datapoint_id values
+- auto-generated
+- stored in value_text
+- displays reporting sections containing omitted disclosures
+- each reporting section appears only once
+- ordered according to reporting structure
 
-This supports report-level visibility of disclosures intentionally omitted for sensitive / confidential reasons.
+Example:
 
-Future UX improvements may make this list human-readable or grouped by section.
+B6 – Water
+B10 – Workforce – Remuneration, collective bargaining and training
+
+If no omitted disclosures exist:
+
+None
+
+The summary is generated from current disclosure_answer rows where:
+
+value_jsonb.omitted_sensitive = true
+
+The summary intentionally displays reporting sections rather than technical datapoint identifiers.
 
 25. Repeatable Entity Product Pattern
 
@@ -1769,6 +1861,45 @@ Important clarification:
 Sites prefill is field-level.
 
 The presence of one user-owned site field must not block prefill for another eligible field in the same site row.
+25.1.1 Lookup-backed Selection Pattern
+
+Large controlled-value datasets use the shared lookup architecture.
+
+Current lookup-backed datasets include:
+
+- Country
+- NACE
+- Waste Type
+- Pollutant
+
+Persistence model:
+
+- UI displays translated labels
+- disclosure_answer stores canonical option_code values
+
+Examples:
+
+Country:
+
+Display:
+Slovakia
+
+Stored:
+SK
+
+NACE:
+
+Display:
+C2562 – Machining
+
+Stored:
+C2562
+
+Important:
+
+Translated labels are presentation-only.
+
+Canonical option_code remains the authoritative stored answer value.
 
 25.2 Subsidiaries Product Pattern
 
@@ -1831,6 +1962,18 @@ The pollutant table is backed by these datapoints:
 - AmountOfEmissionToAir
 - AmountOfEmissionToWater
 - AmountOfEmissionToSoil
+
+Lookup source:
+
+pollutant
+EFRAG_VSME_2025
+
+Product behavior:
+
+- pollutant selection uses shared lookup architecture
+- users search by label
+- persistence stores canonical pollutant code
+- display uses lookup label
 
 Additional public metadata datapoints remain independent:
 
@@ -1951,6 +2094,22 @@ Three Air rows still count as:
 - Air Answered +1
 
 Completion semantics track disclosure coverage per medium, not row count.
+
+25.4.5.1 Pollutant Reuse Across Media
+
+The same pollutant may be reported across multiple media.
+
+Examples:
+
+- Benzene + Air
+- Benzene + Water
+- Benzene + Soil
+
+This is intentional.
+
+Duplicate-prevention applies only within the same logical row.
+
+No global pollutant uniqueness rule exists across media.
 
 25.4.6 Public Metadata Independence
 
@@ -2152,7 +2311,54 @@ Target UX feeling:
 
 The goal is to guide SMEs through biodiversity disclosure without creating heavy table-management complexity.
 
-25.6 B7 Relevant Materials Product Pattern
+25.6 B7 Waste Generated Product Pattern
+
+B7 Waste Generated uses a repeatable table-style UX pattern.
+
+The table captures waste generated during the reporting period.
+
+Current waste categories are selected using the shared lookup architecture.
+
+Lookup source:
+
+waste_type
+EFRAG_VSME_2025
+
+Persistence model:
+
+- UI displays waste labels
+- disclosure_answer stores canonical waste codes
+
+Current waste datapoints include:
+
+- TypeOfWaste
+- HazardousOrNonHazardous
+- WasteManagementMethod
+- WasteAmount
+
+Product behavior:
+
+- users may add multiple waste rows
+- duplicate waste types are prevented
+- lookup-backed search is used for waste selection
+- repeatable persistence remains datapoint-based
+
+Current derived totals:
+
+- TotalHazardousWasteGeneratedMass
+- TotalHazardousWasteGeneratedVolume
+- TotalNonHazardousWasteGeneratedMass
+- TotalNonHazardousWasteGeneratedVolume
+- TotalWasteGeneratedMass
+- TotalWasteGeneratedVolume
+
+Derived totals are recalculated automatically and persisted as report datapoints.
+
+Completion authority remains CTA v2.
+
+Repeatable rows remain a UX pattern only and do not create a second answer-state model.
+
+25.7 B7 Relevant Materials Product Pattern
 
 B7 Annual mass-flow of relevant materials uses a repeatable table-style UX pattern.
 
@@ -2173,7 +2379,7 @@ Derived datapoints:
 - TotalMassOfMaterialUsed
 - TotalVolumeOfMaterialUsed
 
-25.6.1 Repeatable Table Structure
+25.7.1 Repeatable Table Structure
 
 The table is implemented using:
 
@@ -2199,7 +2405,7 @@ Users may:
 
 The table supports standard table-level Not applicable behavior.
 
-25.6.2 Unit Semantics
+25.7.2 Unit Semantics
 
 Supported units:
 
@@ -2225,7 +2431,7 @@ kg and t are treated as Mass inputs.
 
 m3 is treated as a Volume input.
 
-25.6.3 Derived Totals
+25.7.3 Derived Totals
 
 The table maintains two derived totals:
 
@@ -2257,7 +2463,7 @@ Derived metadata:
 
 Derived totals are persisted server-side and are part of the report snapshot.
 
-25.6.4 Omitted Semantics
+25.7.4 Omitted Semantics
 
 Rows support Omitted (Sensitive / Confidential).
 
@@ -2296,7 +2502,7 @@ The omitted_sensitive flag is authoritative for disclosure semantics.
 
 UI and export must treat omitted_sensitive as the controlling state.
 
-25.6.5 Not Applicable Semantics
+25.7.5 Not Applicable Semantics
 
 The table supports table-level Not applicable.
 
@@ -2309,7 +2515,7 @@ Behavior:
 
 Removing Not applicable restores the previous values and rows.
 
-25.6.6 UX Behavior
+25.7.6 UX Behavior
 
 Current UX behavior:
 
@@ -2325,7 +2531,7 @@ The table should be completed only when material-flow reporting is relevant to t
 
 If not relevant, the user should mark the table as Not applicable.
 
-25.6.7 Completion Philosophy
+25.7.7 Completion Philosophy
 
 B7 Relevant Materials follows standard answer-state semantics.
 
@@ -2339,7 +2545,7 @@ Missing is the only incomplete state.
 
 Derived totals are persisted report datapoints and participate in report snapshot generation according to normal derived-datapoint rules.
 
-25.7 B8 Workforce Product Pattern
+25.8 B8 Workforce Product Pattern
 Employee Basis
 
 B8 workforce disclosures must use the same employee basis selected in Section B1.
@@ -2420,7 +2626,7 @@ exports
 
 Its purpose is to help users identify potentially inconsistent workforce reporting across sections.
 
-25.8 B9 Workforce Health & Safety Product Pattern
+25.9 B9 Workforce Health & Safety Product Pattern
 
 B9 Workforce Health & Safety collects basic health and safety indicators for the reporting period.
 
@@ -2535,7 +2741,7 @@ Expected helper message:
 
 The accident rate cannot be calculated because one or more required source values are unavailable (Section B1 workforce data or recordable accidents).
 
-25.9 B10 Workforce Remuneration, Training and Collective Bargaining Product Pattern
+25.10 B10 Workforce Remuneration, Training and Collective Bargaining Product Pattern
 
 B10 covers workforce remuneration, training hours and collective bargaining disclosures.
 
@@ -2723,7 +2929,7 @@ B10 datapoint catalog alignment:
 * All four training-hour gender datapoints belong to B10.
 * EmployeeTurnoverRate belongs to B8.
 
-25.10 B11 Convictions and Fines Product Pattern
+25.11 B11 Convictions and Fines Product Pattern
 
 B11 covers convictions and fines related to violations of anti-corruption and anti-bribery laws.
 

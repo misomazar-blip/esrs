@@ -196,6 +196,28 @@ Values stored in wrong typed columns are treated as Missing.
 
 UI widgets (dropdown, select, boolean toggle) do not change storage rules.
 
+Lookup-backed fields follow the same storage contract.
+
+When a lookup-backed field uses answer_type = text:
+
+- canonical lookup option_code is stored in value_text
+- translated labels are presentation-only
+- UI must never persist translated labels
+
+Examples:
+
+Country:
+SK
+
+NACE:
+C2562
+
+Waste Type:
+01 01 01
+
+Pollutant:
+BENZENE
+
 Storage always follows answer_type.
 
 Important clarification:
@@ -653,6 +675,17 @@ If switching from Omitted to typed answer:
 
 Recommended provenance behavior:
 
+Lookup-backed save clarification:
+
+For lookup-backed fields:
+
+- selected option_code is the persisted value
+- display label must not be persisted
+- changing UI language must not modify stored answers
+- lookup dataset translations must not trigger answer updates
+
+The persisted option_code remains the authoritative answer value.
+
 If user edits or manually enters a value, UI should set:
 
 value_jsonb.source = 'user'
@@ -983,6 +1016,15 @@ Additional source rules:
 - prefill should set source = 'company_profile'
 - system-generated writes may set source = 'system' where explicitly defined by product logic
 
+Lookup clarification:
+
+Lookup-backed answers do not store translated labels in metadata.
+
+Translations are resolved from lookup catalogs at render time.
+
+Answer authority remains the stored typed value
+(e.g. option_code in value_text).
+
 ---
 
 ## Legacy Rows (backward compatibility)
@@ -1109,6 +1151,17 @@ Legacy handling:
 - no source + value → not eligible
 
 This model is required so prefill is idempotent and does not overwrite user-controlled data.
+NACE prefill clarification:
+
+Company NACE values may be used as a prefill source for B1 NACE reporting answers.
+
+Current rule:
+
+- prefill executes only when report NACE state is effectively empty
+- existing report NACE answers always take precedence
+- company profile acts only as a convenience source
+
+This preserves report snapshot authority.
 
 ---
 
@@ -1303,6 +1356,19 @@ For select / enum fields, empty string is a cleared storage representation, not 
 
 UI must not confuse cleared storage with an allowed option value.
 
+---
+
+Lookup label persistence risk
+
+UI must never persist translated lookup labels.
+
+Persisting labels instead of option_code would:
+
+- break translations
+- break dataset versioning
+- create inconsistent report answers
+
+Lookup-backed answers must always persist canonical option_code values.
 ---
 
 Inactive stored-state risk

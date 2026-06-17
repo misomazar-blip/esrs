@@ -47,6 +47,10 @@ Non-negotiables:
 - prefill eligibility is per field, not per repeatable instance
 - clear behavior for prefillable fields must preserve user intent and source ownership
 - repeatable entity flows do not create a second answer-state model
+- lookup-backed fields persist canonical option_code values
+- translated lookup labels are presentation-only
+- lookup datasets are not reporting authority
+- lookup datasets must not become scope or completion authority
 - repeatable UI row count must never become completion authority
 - helper write RPCs must not become authorization bypasses
 
@@ -139,6 +143,10 @@ Critical rules:
 - source = user must not be overwritten by prefill.
 - repeatable flows remain disclosure_answer-backed and do not create a second answer model.
 - clear behavior for prefillable fields must not delete ownership metadata.
+- lookup-backed answers persist canonical option_code values
+- translated lookup labels are presentation-only
+- lookup datasets do not define scope or completion
+- report answers remain authoritative, not lookup catalogs
 
 Never mix these responsibilities.
 
@@ -179,6 +187,7 @@ Constraints:
 - Preserve Omitted hidden typed values unless explicitly changing product logic
 - Preserve non-destructive inactive child behavior
 - Minimal change limited to this file
+nd Patch Requ
 
 Goal:
 
@@ -216,6 +225,7 @@ Additional frontend rules:
 - If clearing non-prefillable fields, delete-row behavior may be acceptable only if no metadata must be preserved.
 - Repeatable row state must reconcile to DB row identity, not only local UI state.
 - Repeatable row count is not completion authority.
+Lookup-backed selections must continue to persist canonical option_code values.
 
 ---
 
@@ -857,6 +867,8 @@ Prefer:
 - explicit auditability
 - taxonomy version traceability
 - CTA as source of truth for displayed completion totals
+- shared lookup architecture for large controlled-value datasets
+- canonical code persistence with translated-label rendering
 - separation of render and completion concerns
 - preserving stored typed values when Omitted is set, unless product logic explicitly requires something else
 - preserving source metadata across answer-state transitions
@@ -879,5 +891,8 @@ Avoid:
 - deleting prefillable rows to represent clear
 - letting prefill overwrite user-owned answers
 - treating repeatable UI row count as completion denominator
+- hardcoded dropdown datasets where lookup architecture already exists
+- persistence of translated lookup labels
+- treating lookup datasets as reporting authority
 
 DB and RPC remain the single source of truth.

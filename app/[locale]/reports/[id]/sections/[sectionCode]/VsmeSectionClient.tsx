@@ -2533,34 +2533,52 @@ export default function VsmeSectionClient() {
     if (!reportId || normalizedSectionCode !== 'B7') return false;
 
     const supabase = createSupabaseBrowserClient();
-    const normalizeB7Unit = (unit: string | null | undefined) => String(unit ?? '').trim().toLowerCase();
-    const isMassRow = (unit: string | null | undefined) => {
-      const normalized = normalizeB7Unit(unit);
-      return normalized === 'kg' || normalized === 't';
-    };
-    const isVolumeRow = (unit: string | null | undefined) => normalizeB7Unit(unit) === 'm3';
 
-    const derivedQuestionIdByDatapoint = new Map<string, string>();
+    const questionIdByDatapoint = new Map<string, string>();
     for (const q of sectionQuestions as any[]) {
       const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
       const questionId = String((q as any)?.question_id ?? '').trim();
       if (!questionId) continue;
-      if (B7_MATERIAL_DERIVED_TOTAL_DATAPOINT_IDS.includes(datapointId as any)) {
-        derivedQuestionIdByDatapoint.set(datapointId, questionId);
+      if (B7_MATERIAL_DERIVED_TOTAL_DATAPOINT_IDS.includes(datapointId as any)
+        || datapointId === B7_MATERIAL_WEIGHT_DATAPOINT_ID
+        || datapointId === B7_MATERIAL_VOLUME_DATAPOINT_ID) {
+        questionIdByDatapoint.set(datapointId, questionId);
       }
     }
 
-    const massDerivedQuestionId = derivedQuestionIdByDatapoint.get(B7_MATERIAL_TOTAL_MASS_DATAPOINT_ID) ?? '';
-    const volumeDerivedQuestionId = derivedQuestionIdByDatapoint.get(B7_MATERIAL_TOTAL_VOLUME_DATAPOINT_ID) ?? '';
+    const massDerivedQuestionId = questionIdByDatapoint.get(B7_MATERIAL_TOTAL_MASS_DATAPOINT_ID) ?? '';
+    const volumeDerivedQuestionId = questionIdByDatapoint.get(B7_MATERIAL_TOTAL_VOLUME_DATAPOINT_ID) ?? '';
     const derivedQuestionIds = [massDerivedQuestionId, volumeDerivedQuestionId].filter(Boolean);
     if (derivedQuestionIds.length === 0) return false;
 
-    const shouldOmitMass = b7MaterialDraftRows.some((row) => (
-      row.isOmitted === true && isMassRow(row.unit)
-    ));
-    const shouldOmitVolume = b7MaterialDraftRows.some((row) => (
-      row.isOmitted === true && isVolumeRow(row.unit)
-    ));
+    const massInputQuestionId = questionIdByDatapoint.get(B7_MATERIAL_WEIGHT_DATAPOINT_ID) ?? '';
+    const volumeInputQuestionId = questionIdByDatapoint.get(B7_MATERIAL_VOLUME_DATAPOINT_ID) ?? '';
+
+    let shouldOmitMass = false;
+    if (massInputQuestionId) {
+      const { data: omittedMassRows } = await supabase
+        .from('disclosure_answer')
+        .select('id')
+        .eq('report_id', reportId)
+        .not('repeatable_instance_id', 'is', null)
+        .eq('question_id', massInputQuestionId)
+        .contains('value_jsonb', { omitted_sensitive: true })
+        .limit(1);
+      shouldOmitMass = (omittedMassRows?.length ?? 0) > 0;
+    }
+
+    let shouldOmitVolume = false;
+    if (volumeInputQuestionId) {
+      const { data: omittedVolumeRows } = await supabase
+        .from('disclosure_answer')
+        .select('id')
+        .eq('report_id', reportId)
+        .not('repeatable_instance_id', 'is', null)
+        .eq('question_id', volumeInputQuestionId)
+        .contains('value_jsonb', { omitted_sensitive: true })
+        .limit(1);
+      shouldOmitVolume = (omittedVolumeRows?.length ?? 0) > 0;
+    }
 
     const { data: derivedRows, error: derivedRowsError } = await supabase
       .from('disclosure_answer')
@@ -2612,7 +2630,7 @@ export default function VsmeSectionClient() {
     }
 
     return true;
-  }, [b7MaterialDraftRows, normalizedSectionCode, reportId, sectionQuestions]);
+  }, [normalizedSectionCode, reportId, sectionQuestions]);
 
   const saveB7RelevantMaterialsTableNa = useCallback(async (nextNa: boolean) => {
     if (!reportId) return false;
@@ -2843,15 +2861,9 @@ export default function VsmeSectionClient() {
 
     const supabase = createSupabaseBrowserClient();
 
-    const normalizeB7Unit = (unit: string | null | undefined) => String(unit ?? '').trim().toLowerCase();
-    const resolveB7BranchFromUnit = (unit: string | null | undefined): 'mass' | 'volume' | null => {
-      const normalized = normalizeB7Unit(unit);
-      if (normalized === 'm3') return 'volume';
-      if (normalized === 'kg' || normalized === 't') return 'mass';
-      return null;
-    };
-
     const derivedQuestionIdByDatapoint = new Map<string, string>();
+    const massInputQuestionIds: string[] = [];
+    const volumeInputQuestionIds: string[] = [];
 
     for (const q of sectionQuestions as any[]) {
       const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
@@ -2860,6 +2872,10 @@ export default function VsmeSectionClient() {
 
       if (B7_DERIVED_TOTAL_DATAPOINT_IDS.includes(datapointId as any)) {
         derivedQuestionIdByDatapoint.set(datapointId, questionId);
+      } else if (datapointId === B7_DIVERTED_MASS_DATAPOINT_ID || datapointId === B7_DISPOSAL_MASS_DATAPOINT_ID) {
+        massInputQuestionIds.push(questionId);
+      } else if (datapointId === B7_DIVERTED_VOLUME_DATAPOINT_ID || datapointId === B7_DISPOSAL_VOLUME_DATAPOINT_ID) {
+        volumeInputQuestionIds.push(questionId);
       }
     }
     const massDerivedQuestionIds = [
@@ -2876,13 +2892,31 @@ export default function VsmeSectionClient() {
 
     if (derivedQuestionIds.length === 0) return false;
 
-    const hasMassInputOmitted = b7WasteDraftRows.some((row) => (
-      row.isOmitted === true && resolveB7BranchFromUnit(row.unit) === 'mass'
-    ));
+    let hasMassInputOmitted = false;
+    if (massInputQuestionIds.length > 0) {
+      const { data: omittedMassRows } = await supabase
+        .from('disclosure_answer')
+        .select('id')
+        .eq('report_id', reportId)
+        .not('repeatable_instance_id', 'is', null)
+        .in('question_id', massInputQuestionIds)
+        .contains('value_jsonb', { omitted_sensitive: true })
+        .limit(1);
+      hasMassInputOmitted = (omittedMassRows?.length ?? 0) > 0;
+    }
 
-    const hasVolumeInputOmitted = b7WasteDraftRows.some((row) => (
-      row.isOmitted === true && resolveB7BranchFromUnit(row.unit) === 'volume'
-    ));
+    let hasVolumeInputOmitted = false;
+    if (volumeInputQuestionIds.length > 0) {
+      const { data: omittedVolumeRows } = await supabase
+        .from('disclosure_answer')
+        .select('id')
+        .eq('report_id', reportId)
+        .not('repeatable_instance_id', 'is', null)
+        .in('question_id', volumeInputQuestionIds)
+        .contains('value_jsonb', { omitted_sensitive: true })
+        .limit(1);
+      hasVolumeInputOmitted = (omittedVolumeRows?.length ?? 0) > 0;
+    }
 
     const { data: derivedRows, error: derivedRowsError } = await supabase
       .from('disclosure_answer')
@@ -2946,7 +2980,7 @@ export default function VsmeSectionClient() {
     }
 
     return true;
-  }, [b7WasteDraftRows, normalizedSectionCode, reportId, sectionQuestions]);
+  }, [normalizedSectionCode, reportId, sectionQuestions]);
 
   const saveB7WasteGeneratedTableNa = useCallback(async (nextNa: boolean) => {
     if (!reportId) return false;
@@ -4436,6 +4470,9 @@ export default function VsmeSectionClient() {
             return next;
           });
           await refreshCta();
+          if (sectionCode.toUpperCase() === 'B1') {
+            await syncOmittedSensitiveSummary();
+          }
         }
       } catch (e: any) {
         console.error('Load section failed:', e);
@@ -5965,6 +6002,7 @@ export default function VsmeSectionClient() {
 
       setOpenSiteInstanceOptionsId(null);
       await refreshCta();
+      await syncOmittedSensitiveSummary();
     } catch (e: any) {
       setSiteInstancesError(e?.message ?? 'Failed to update Site omit state');
     } finally {
@@ -7010,9 +7048,7 @@ export default function VsmeSectionClient() {
         .eq('vsme_datapoint_id', 'ListOfOmittedDisclosuresDeemedToBeClassifiedOrSensitiveInformation')
         .maybeSingle();
 
-      if (summaryQuestionErr || !(summaryQuestionRow as any)?.id) {
-        return;
-      }
+      if (summaryQuestionErr || !(summaryQuestionRow as any)?.id) return;
 
       summaryQuestionId = String((summaryQuestionRow as any).id ?? '').trim();
     }
@@ -7023,7 +7059,6 @@ export default function VsmeSectionClient() {
       .from('disclosure_answer')
       .select('question_id')
       .eq('report_id', reportId)
-      .is('repeatable_instance_id', null)
       .contains('value_jsonb', { omitted_sensitive: true });
 
     if (omittedAnswersErr) throw omittedAnswersErr;
@@ -7083,6 +7118,7 @@ export default function VsmeSectionClient() {
         value_jsonb: Object.keys(nextValueJsonb).length > 0 ? nextValueJsonb : {},
       });
     } catch (upsertErr) {
+      console.error('[syncOmittedSensitiveSummary] persistFlatDisclosureAnswer failed', upsertErr);
       throw upsertErr;
     }
 
@@ -7202,10 +7238,10 @@ export default function VsmeSectionClient() {
         }),
       );
 
-      await syncOmittedSensitiveSummary();
       await triggerB3DerivedRecompute(currentQuestion, { includeDerivedTargets: !nextSensitive });
       await maybeRecalculateB8TemporaryContracts(currentQuestion);
       await maybeRecalculateB9AccidentRate(currentQuestion);
+      await syncOmittedSensitiveSummary();
       await refreshCta();
 
       setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
@@ -7288,8 +7324,8 @@ export default function VsmeSectionClient() {
         };
       }));
 
-      await syncOmittedSensitiveSummary();
       await refreshCta();
+      await syncOmittedSensitiveSummary();
       setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
       setOpenQuestionOptionsId((current) => (current === questionId ? null : current));
     } catch (error: any) {
@@ -9683,6 +9719,7 @@ export default function VsmeSectionClient() {
         await persistB7RowOmitted(supabase, row.instanceId, nextOmitted, row.unit);
         setB7OpenRowMenuId(null);
         await recalculateAndRefreshB7Totals();
+        await syncOmittedSensitiveSummary();
       } catch (error) {
         console.error('B7 toggle row omitted failed', { error, rowId: row.rowId, instanceId: row.instanceId });
         setB7WasteDraftRows((prev) =>
@@ -9996,6 +10033,7 @@ export default function VsmeSectionClient() {
         await persistB7MaterialRowOmitted(supabase, row.instanceId, nextOmitted, row.unit);
         setB7OpenMaterialRowMenuId(null);
         await recalculateAndRefreshB7MaterialTotals();
+        await syncOmittedSensitiveSummary();
       } catch (error) {
         console.error('B7 toggle material row omitted failed', { error, rowId: row.rowId, instanceId: row.instanceId });
         setB7MaterialDraftRows((prev) => prev.map((r) => (
@@ -15935,7 +15973,13 @@ export default function VsmeSectionClient() {
                           ? { ...r, isOmitted: nextOmitted, ...(nextOmitted ? { isNa: false } : {}) }
                           : r
                       )));
-                      await saveB5Row(row, { isOmitted: nextOmitted });
+                      try {
+                        await saveB5Row(row, { isOmitted: nextOmitted });
+                        await syncOmittedSensitiveSummary();
+                      } catch (error) {
+                        console.error('B5 toggle omitted failed', error);
+                        setB5Rows((prev) => prev.map((r) => (r.id === row.id ? { ...r, isOmitted: !nextOmitted } : r)));
+                      }
                     };
 
                     const createNewB5Row = () => {
@@ -17478,7 +17522,7 @@ export default function VsmeSectionClient() {
                             const existing = existingByQuestionId.get(questionId);
 
                             if (nextOmitted) {
-                              await supabase.rpc('save_repeatable_b4_pollutant_answer', {
+                              const { error: rpcError1 } = await supabase.rpc('save_repeatable_b4_pollutant_answer', {
                                 p_report_id: reportId,
                                 p_question_id: questionId,
                                 p_repeatable_instance_id: row.instanceId,
@@ -17491,6 +17535,7 @@ export default function VsmeSectionClient() {
                                 p_set_omitted: true,
                                 p_clear: false,
                               });
+                              if (rpcError1) throw rpcError1;
                               continue;
                             }
 
@@ -17504,7 +17549,7 @@ export default function VsmeSectionClient() {
                               || existing?.value_boolean === false;
 
                             if (!hasTypedValue) {
-                              await supabase.rpc('save_repeatable_b4_pollutant_answer', {
+                              const { error: rpcError2 } = await supabase.rpc('save_repeatable_b4_pollutant_answer', {
                                 p_report_id: reportId,
                                 p_question_id: questionId,
                                 p_repeatable_instance_id: row.instanceId,
@@ -17517,10 +17562,11 @@ export default function VsmeSectionClient() {
                                 p_set_omitted: false,
                                 p_clear: true,
                               });
+                              if (rpcError2) throw rpcError2;
                               continue;
                             }
 
-                            await supabase.rpc('save_repeatable_b4_pollutant_answer', {
+                            const { error: rpcError3 } = await supabase.rpc('save_repeatable_b4_pollutant_answer', {
                               p_report_id: reportId,
                               p_question_id: questionId,
                               p_repeatable_instance_id: row.instanceId,
@@ -17535,11 +17581,14 @@ export default function VsmeSectionClient() {
                               p_set_omitted: false,
                               p_clear: false,
                             });
+                            if (rpcError3) throw rpcError3;
                           }
 
                           updateB4Row(rowId, { isOmitted: nextOmitted });
                           setB4OpenRowOptionsId((current) => (current === rowId ? null : current));
                           markB4RowSaved(rowId);
+                          await refreshCta();
+                          await syncOmittedSensitiveSummary();
                         } catch (err) {
                           console.error('Error toggling B4 row omitted state:', err);
                         }
@@ -18239,7 +18288,12 @@ export default function VsmeSectionClient() {
                       };
 
                       const toggleB5Omitted = async (row: B5SiteRow, nextOmitted: boolean) => {
-                        await saveB5Row(row, { isOmitted: nextOmitted });
+                        try {
+                          await saveB5Row(row, { isOmitted: nextOmitted });
+                          await syncOmittedSensitiveSummary();
+                        } catch (error) {
+                          console.error('B5 toggle omitted failed', error);
+                        }
                       };
 
                       const createNewB5Row = () => {

@@ -43,6 +43,12 @@ No implicit client-side filtering.
 
 No hidden heuristics for scope/progress/unit resolution.
 
+Lookup-backed fields must persist canonical lookup option codes, not translated labels.
+
+Lookup search RPCs are helper RPCs only.
+
+They do not define scope, progress, activation, completion, or answer-state semantics.
+
 Avoid select * in RPC return shapes (explicit columns only).
 
 RPC functions must not bypass RLS.
@@ -1050,6 +1056,135 @@ unit
 datapoint_kind
 existing answer metadata
 
+2.1 search_lookup_options(...)
+
+Status: Active / helper lookup RPC
+
+Used by:
+
+LookupSearchSelect
+CountrySearchSelect
+NaceSearchSelect
+WasteTypeSearchSelect
+PollutantSearchSelect
+
+Purpose
+
+Search reusable lookup datasets and return selectable options for UI controls.
+
+Current lookup-backed datasets include:
+
+- Country
+- NACE
+- Waste Type
+- Pollutant
+
+Current lookup table model:
+
+- lookup_source
+- lookup_version
+- lookup_option
+- lookup_option_translation
+
+Persistence Contract
+
+Lookup-backed fields persist canonical option_code values.
+
+The UI may display translated labels, but translated labels must never be stored as report answers.
+
+Example:
+
+Country display:
+
+Slovakia
+
+Stored value:
+
+SK
+
+NACE display:
+
+C2562 – Machining
+
+Stored value:
+
+C2562
+
+Important rule:
+
+The stored option_code remains the authoritative report answer value.
+
+Lookup labels are presentation-only.
+
+RPC Responsibility
+
+The lookup helper RPC may:
+
+- filter by source
+- filter by version
+- search by code
+- search by translated label
+- return option_code
+- return display label
+- return hierarchy metadata where applicable
+
+The lookup helper RPC must not:
+
+- define report scope
+- define completion scope
+- define activation
+- define answer state
+- compute progress
+- mutate disclosure_answer
+- infer reporting applicability
+
+Dataset Versioning
+
+Lookup queries must be version-aware.
+
+Examples:
+
+- country / ISO_3166_1_ALPHA2_CURRENT
+- nace / NACE_REV2_2025
+- waste_type / EFRAG_VSME_2025
+- pollutant / EFRAG_VSME_2025
+
+Return Shape
+
+Exact implementation may vary, but consumers expect at minimum:
+
+- option_code
+- label
+
+Optional fields may include:
+
+- description
+- parent_option_code
+- level
+- sort_order
+- metadata_jsonb
+
+Determinism Requirement
+
+Given the same:
+
+- source_code
+- version_code
+- language
+- search query
+- active lookup dataset
+
+the RPC must return deterministic option matches and ordering.
+
+Security / Catalog Contract
+
+Lookup catalogs are shared reference metadata.
+
+They are not tenant-owned report data.
+
+Lookup access must not expose tenant-owned disclosure_answer data.
+
+
 3. get_vsme_ctas_for_report(p_report_id uuid)
 
 Status: Legacy / backward compatibility
@@ -1595,6 +1730,17 @@ Updated ownership clarification:
 
 Prefill may overwrite prior prefill-owned values where source = 'company_profile',
 but must never overwrite user-owned values where source = 'user'.
+
+NACE Prefill Clarification
+
+Company NACE values may be used as a prefill source for B1 NACE answers.
+
+This follows the same conservative ownership principle:
+
+- report-specific NACE answers always take precedence
+- company profile acts only as a convenience source
+- prefill may run only when B1 NACE report state is effectively empty
+- prefill must not overwrite user-entered report NACE rows
 
 Return Value
 
@@ -2486,6 +2632,8 @@ must not use company table values as a live substitute for disclosure_answer
 must not compute displayed completion totals from raw render rows when CTA data exists
 must not persist exported/report-facing derived datapoints directly when a server-side recompute RPC owns them
 must not reintroduce B3 Energy helper calculation inputs into completion
+must not store translated lookup labels as report answers
+must not treat lookup datasets as scope or completion authority
 
 Company profile edits may trigger deterministic helper prefills, but disclosure_answer remains the report-facing snapshot.
 

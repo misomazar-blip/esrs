@@ -159,6 +159,18 @@ optional prefill/helper text
 Add row action
 repeatable row list
 
+For lookup-backed repeatable flows:
+
+- duplicate-prevention may be implemented through excluded-value filtering
+- excluded values must not be rendered as selectable options
+- filtering behavior must remain invisible and natural to the user
+
+Examples:
+
+- B1 NACE
+- B5 Site assignment
+- B7 Waste Type
+
 2.5 Repeatable Row Pattern
 
 Used for a single repeatable instance.
@@ -179,6 +191,33 @@ remove-row action must be clearly available when product logic allows removal
 Recommended visual interpretation:
 
 repeatable row = compact bordered child block inside the group card
+
+2.5.1 Lookup Search Pattern
+
+Used for:
+
+- Country
+- NACE
+- Waste Type
+- Pollutant
+
+Rules:
+
+- lookup search must visually behave as a normal select/input control
+- lookup search must not introduce a separate widget family
+- selected value displays human-readable label
+- persistence stores canonical option_code values
+- search interaction must remain lightweight and form-oriented
+
+Lookup controls must align visually with:
+
+- text inputs
+- numeric inputs
+- normal select controls
+
+The user should perceive them as part of the same form system.
+
+Large datasets should use lookup-backed search rather than large static dropdown lists.
 
 2.6 Composite Card Pattern
 
@@ -498,6 +537,31 @@ Additional clarification for select / enum fields:
 empty string is treated as cleared / no-selection storage state
 UI must present this as an empty placeholder state, not as a valid option label
 
+Additional numeric formatting clarification:
+
+Numeric values may be displayed using readability formatting when not actively edited.
+
+Examples:
+
+1000
+→
+1 000
+
+10000
+→
+10 000
+
+1234.56
+→
+1 234.56
+
+Rules:
+
+- formatting applies in read mode
+- raw value is shown while editing
+- formatting must not modify persisted values
+- formatting is presentation-only
+
 8. SPACING & DENSITY
 
 Goals:
@@ -799,6 +863,7 @@ Examples:
 derived summary values
 computed totals
 readonly informational datapoints
+omitted disclosure summary
 B3 Scope 1 + Scope 2 totals
 B3 GHG intensities
 B3 Energy computed total
@@ -834,6 +899,28 @@ computed value row → computed value, unit, N/A toggle
 helper/warning area → computation explanation or not-computable message
 
 If a derived value cannot be calculated, the card should show a calm warning/helper message, not an error-heavy visual state.
+
+15.1 Omitted Summary Pattern
+
+The omitted disclosure summary is a display-only informational datapoint.
+
+Current behavior:
+
+- generated automatically
+- displays reporting sections
+- read-only
+- no input controls
+- no N/A toggle
+- no advanced actions
+
+Rules:
+
+- use normal display-only rhythm
+- do not present as a warning
+- do not use alert styling
+- remain informational and secondary
+
+The summary must visually read as report metadata rather than a disclosure requiring user input.
 
 16. Prefill Hint Pattern
 
@@ -886,6 +973,17 @@ Field layout inside repeatable rows should still follow canonical question rhyth
 
 Label | Input | N/A toggle | utility/actions
 
+Lookup-backed repeatable fields should use the same search-input family as non-repeatable lookup fields.
+
+Examples:
+
+- Country
+- NACE
+- Waste Type
+- Pollutant
+
+Repeatable context must not create a separate lookup visual language.
+
 Additional clarification:
 
 Per-field N/A inside repeatable rows remains utility-tier.
@@ -899,9 +997,13 @@ Typical characteristics:
 
 prefill-supported fields
 multiple fields per row
-country select
+lookup-backed country select
 optional GPS logic
 company-profile provenance hinting
+
+Country selection follows the shared lookup-search pattern.
+
+The visual treatment must remain identical to other lookup-backed controls.
 
 Rules:
 
@@ -937,6 +1039,25 @@ Additional clarification:
 
 Even when Subsidiaries have fewer fields and simpler logic than Sites,
 they must not look visually “unfinished” or like a different product area.
+
+19.1 NACE Pattern
+
+B1 NACE uses a lookup-backed repeatable entity pattern.
+
+Characteristics:
+
+- searchable lookup
+- repeatable rows
+- duplicate prevention
+- Add NACE code action
+- Remove row action
+
+Rules:
+
+- NACE rows use the same repeatable-row family as Sites and Subsidiaries
+- lookup search uses the shared lookup-search pattern
+- NACE selection must not introduce a custom visual language
+- Add/Remove actions remain utility-tier controls
 
 20. Soft Validation / Partial Row Pattern
 

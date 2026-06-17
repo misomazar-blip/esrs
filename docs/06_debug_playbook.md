@@ -268,6 +268,54 @@ If present → rendering issue
 
 Never patch UI before verifying RPC output.
 
+2.4.1 Lookup value displays incorrectly
+
+Symptoms:
+
+selected value exists in DB
+dropdown appears empty
+wrong label displayed
+lookup search finds option but selection is not restored
+
+Check:
+
+stored value_text
+stored option_code
+lookup_source
+lookup_version
+lookup_option
+lookup_option_translation
+
+Verify:
+
+stored answer contains canonical option_code
+
+not translated label
+
+Examples:
+
+Country:
+
+stored:
+SK
+
+display:
+Slovakia
+
+NACE:
+
+stored:
+C2562
+
+display:
+C2562 – Machining
+
+Rule:
+
+Lookup-backed answers persist option_code.
+
+Display labels are resolved at render time.
+
 2.5 Prefilled value not visible
 
 Also check:
@@ -873,6 +921,39 @@ For cleared select:
 empty string means no selection / placeholder,
 not a valid selected option.
 
+6.19.1 Lookup mismatch
+
+Symptoms:
+
+lookup field saved successfully
+value exists in disclosure_answer
+field appears empty after reload
+
+Check:
+
+stored option_code
+active lookup version
+lookup search RPC response
+lookup dataset contents
+
+Verify:
+
+option_code exists in active lookup dataset
+
+Possible causes:
+
+lookup seed missing
+wrong version_code
+wrong source_code
+option deleted from dataset
+saved label instead of option_code
+
+Rule:
+
+Lookup datasets are display authorities.
+
+Stored option_code is persistence authority.
+
 6.20 Repeatable row bug
 
 Symptoms:
@@ -900,6 +981,36 @@ Each field still persists as disclosure_answer.
 
 Do not debug repeatables as pure UI state.
 Verify DB row identity.
+
+6.20.1 Lookup-backed repeatable rows
+
+Examples:
+
+B1 NACE
+B4 Pollutants
+B7 Waste
+B8 Workforce Countries
+
+Symptoms:
+
+selection disappears after refresh
+duplicate-prevention behaves incorrectly
+wrong row excluded
+saved value not restored
+
+Check:
+
+repeatable_instance_id
+stored option_code
+excludedCodes computation
+lookup dataset source/version
+
+Verify:
+
+row identity first
+lookup rendering second
+
+Do not debug these issues as pure UI dropdown problems.
 
 6.21 Repeatable completion mismatch
 
@@ -948,6 +1059,138 @@ Omitted input blocks computation
 → derived should usually be Missing unless explicitly defined otherwise
 
 Do not globally propagate Omitted into derived datapoints.
+
+6.23 Omitted summary mismatch
+
+Symptoms:
+
+B1 omitted summary still shows section after unomit
+section disappears only after refresh
+summary contains stale sections
+
+Check:
+
+select
+  value_jsonb
+from disclosure_answer
+where report_id = '<report_id>'
+and value_jsonb->>'omitted_sensitive' = 'true';
+
+Verify:
+
+section still contains at least one active omitted datapoint
+
+Important:
+
+Summary is generated from current omitted disclosure_answer rows.
+
+Expected behavior:
+
+- section appears once
+- section disappears when last omitted datapoint is cleared
+- output shows reporting sections, not datapoint IDs
+
+If omitted state is correct in DB but summary is stale:
+
+→ sync issue
+
+If omitted rows still exist:
+
+→ persistence issue
+
+6.24 Numeric formatting confusion
+
+Symptoms:
+
+value changes from:
+
+1000
+
+to:
+
+1 000
+
+after blur
+
+User assumes value changed.
+
+Check:
+
+stored numeric value
+input focus state
+read mode vs edit mode
+
+Rule:
+
+Formatting is presentation-only.
+
+Persistence remains unchanged.
+
+Examples:
+
+stored:
+1000
+
+display:
+1 000
+
+stored:
+1234.56
+
+display:
+1 234.56
+
+6.25 Omitted Summary Timing Dependency
+
+Symptoms:
+
+- reporting section remains visible in omitted summary after unomit
+- issue disappears after refresh
+- disclosure_answer state appears correct in DB
+- summary remains stale
+
+Root cause pattern:
+
+syncOmittedSensitiveSummary executed before derived datapoint recalculation completed.
+
+Examples:
+
+- B8 Temporary Contracts
+- B9 Accident Rate
+
+Problem sequence:
+
+unomit source datapoint
+↓
+syncOmittedSensitiveSummary
+↓
+derived datapoint still has omitted_sensitive = true
+↓
+section incorrectly remains in summary
+↓
+derived recalculation executes
+
+Correct sequence:
+
+derived recalculations
+↓
+syncOmittedSensitiveSummary
+
+Verification:
+
+Check derived datapoint rows directly in disclosure_answer.
+
+If a derived datapoint still contains:
+
+value_jsonb.omitted_sensitive = true
+
+during summary generation,
+
+the section may incorrectly remain present in the omitted summary.
+
+Rule:
+
+Summary synchronization must execute only after all relevant derived-state recalculations have completed.
 
 7. ROLE-BASED TEST MATRIX
 

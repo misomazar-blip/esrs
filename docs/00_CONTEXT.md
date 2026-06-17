@@ -527,6 +527,20 @@ Additional current structures used in repeatable flows:
 report_repeatable_instance
 disclosure_answer.repeatable_instance_id
 
+Additional lookup structures:
+
+lookup_source
+lookup_version
+lookup_option
+lookup_option_translation
+
+Lookup datasets provide reusable, versioned selection catalogs
+for large controlled-value lists (e.g. Country, NACE, Waste Type,
+Pollutant).
+
+Lookup values are persisted as option_code while UI displays
+translated labels.
+
 These extend persistence shape for repeatable entities,
 but do not create a second answer-state model.
 
@@ -972,6 +986,15 @@ company_profile
 user
 system
 
+Additional clarification:
+
+Lookup-backed fields persist canonical lookup codes in typed answer
+columns while human-readable labels are resolved through lookup
+metadata.
+
+The stored answer value remains the authoritative persistence value.
+Translated labels are presentation-only.
+
 source does not affect:
 
 scope
@@ -1010,6 +1033,14 @@ Rules:
 company profile never rewrites submitted reports
 open reports may receive deterministic prefills
 users may override prefills
+
+Prefill execution is intentionally conservative.
+
+If report-specific answer data already exists,
+report state always takes precedence over company profile values.
+
+Prefill mechanisms are allowed to populate only fields that are
+effectively empty according to the relevant prefill contract.
 
 A report may also contain derived or system-generated values in disclosure_answer where explicitly defined by product logic.
 

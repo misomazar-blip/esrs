@@ -68,6 +68,42 @@ They are not company-owned data.
 
 They represent the static reporting catalog aligned with the VSME taxonomy.
 
+### B2) Shared lookup/reference catalogs
+
+Global reusable lookup datasets.
+
+Readable by authenticated users.
+
+Tables:
+
+- lookup_source
+- lookup_version
+- lookup_option
+- lookup_option_translation
+
+These define reusable controlled-value lists used by the questionnaire UI.
+
+Current migrated datasets include:
+
+- Country
+- NACE
+- Waste Type
+- Pollutant
+
+Lookup catalogs are not company-owned data.
+
+They are shared reference metadata.
+
+Important rule:
+
+The UI displays translated lookup labels, but persisted answers store canonical `option_code` values.
+
+Lookup catalogs do not define scope.
+
+Lookup catalogs do not define progress.
+
+Lookup catalogs do not define export inclusion.
+
 ---
 
 ### C) Questionnaire UX metadata
@@ -298,6 +334,23 @@ This does not change answer-state semantics.
 
 Each field still resolves through the same Answered / N/A / Omitted / Missing model while ACTIVE.
 
+Lookup-backed answer note:
+
+Some text/select answers may store lookup `option_code` values.
+
+In these cases:
+
+- the stored value remains the canonical answer value
+- translated labels are resolved only for presentation
+- UI must not persist translated labels
+- answer-state semantics remain unchanged
+
+Examples:
+
+- country code
+- NACE code
+- waste type code
+- pollutant code
 ---
 
 ## report_repeatable_instance
@@ -334,6 +387,47 @@ Framework catalog tables define what is asked, not what is answered.
 They represent the reporting taxonomy and metadata.
 
 ---
+## Lookup catalog tables
+
+Lookup catalog tables provide reusable, versioned reference datasets for large controlled-value selections.
+
+Tables:
+
+- `lookup_source`
+- `lookup_version`
+- `lookup_option`
+- `lookup_option_translation`
+
+Current sources include:
+
+- `country`
+- `nace`
+- `waste_type`
+- `pollutant`
+
+Current versions include:
+
+- `ISO_3166_1_ALPHA2_CURRENT`
+- `NACE_REV2_2025`
+- `EFRAG_VSME_2025`
+
+Persistence rule:
+
+- UI displays translated labels
+- `disclosure_answer` stores canonical `option_code`
+
+This ensures:
+
+- stable persistence
+- translation support
+- centralized dataset maintenance
+- consistent search UX
+- dataset versioning
+
+Lookup-backed fields remain normal report answers.
+
+They do not introduce a second answer model or second persistence model.
+
 
 ## disclosure_question
 
@@ -775,6 +869,40 @@ Row presence in render dataset does not imply:
 
 ---
 
+## Lookup search helper RPC
+
+Helper RPC used by lookup-backed search components.
+
+Purpose:
+
+- search reusable lookup datasets
+- return option codes and display labels
+- support dataset versioning
+- support translated UI labels where available
+
+Current usage includes:
+
+- Country
+- NACE
+- Waste Type
+- Pollutant
+
+Important:
+
+This RPC is a lookup helper only.
+
+It does not define scope.
+
+It does not define completion.
+
+It does not define activation.
+
+It does not change answer-state semantics.
+
+Selected lookup values are persisted as canonical `option_code` values in normal `disclosure_answer` rows.
+
+--- 
+
 ## get_vsme_ctas_for_report_v2(report_id)
 
 Responsible for:
@@ -1204,6 +1332,7 @@ Uses:
 
 - `get_vsme_questions_for_report_v2`
 - `get_vsme_ctas_for_report_v2`
+- lookup search helper RPCs for lookup-backed fields where applicable
 
 Responsible for:
 
@@ -1236,6 +1365,17 @@ For repeatable entity flows such as Sites and Subsidiaries, the UI may construct
 - repeatable instances
 - answer rows linked by repeatable_instance_id
 - product-specific row helpers
+
+For lookup-backed fields, the UI may render specialized search components such as:
+
+- Country search
+- NACE search
+- Waste type search
+- Pollutant search
+
+These components are presentation helpers.
+
+They resolve labels for users but persist canonical codes in `disclosure_answer`.
 
 Important:
 
@@ -1452,6 +1592,18 @@ Important rules:
 - fully empty repeatable rows should not export
 - completion remains CTA/RPC-authoritative
 
+Repeatable rows may contain lookup-backed fields.
+
+Examples:
+
+- B1 Sites may use Country lookup
+- B1 NACE rows use NACE lookup
+- B4 pollutant rows use Pollutant lookup
+- B7 waste rows use Waste Type lookup
+- B8 workforce country rows use Country lookup
+
+Lookup-backed repeatable fields still persist normal `disclosure_answer` rows linked to `repeatable_instance_id` where applicable.
+
 Sites:
 
 Current site fields include:
@@ -1513,6 +1665,7 @@ Application architecture follows these rules:
 3. UI renders state
 4. Interaction metadata shapes UX only
 5. Render dataset and completion dataset are separate concepts
+6. Lookup datasets provide reusable reference values, not reporting authority
 
 UI must not redefine:
 
@@ -1521,6 +1674,7 @@ UI must not redefine:
 - completion totals
 - unit resolution
 - taxonomy alignment
+- lookup persistence values
 
 All business logic for reporting state must remain in the database layer.
 
@@ -1545,6 +1699,14 @@ Completion activation is authoritative in CTA v2 RPC.
 
 Target architecture is DB/RPC-authoritative activation for render, completion, and export.
 
+Additional lookup principle:
+
+Large controlled-value lists should use the shared lookup architecture instead of section-specific hardcoded dropdown datasets.
+
+Specialized UI components may wrap the shared lookup search pattern, but they must follow the same persistence model:
+
+- display label
+- persist `option_code`
 ---
 
 END OF SCHEMA MAP

@@ -205,6 +205,29 @@ Additional clarification:
 
 Repeatable entity flows do not change unit ownership.
 
+Additional clarification:
+
+Lookup-backed fields do not change unit ownership.
+
+Examples:
+
+- Country lookup
+- NACE lookup
+- Waste Type lookup
+- Pollutant lookup
+
+Lookup datasets provide selectable values only.
+
+They do not define units.
+
+Unit authority remains:
+
+vsme_datapoint.unit
+
+where a unit is applicable.
+
+Lookup catalogs must not become an alternative unit source.
+
 A datapoint inside a repeatable row still resolves its unit from the same RPC/datapoint contract as a non-repeatable datapoint.
 
 Examples:
@@ -255,6 +278,11 @@ repeatable row structure
 value_jsonb.source
 prefill origin
 clear behavior
+lookup catalogs
+lookup labels
+lookup option metadata
+lookup dataset versioning
+
 
 Grouped/table-style rendering does not redefine unit authority.
 

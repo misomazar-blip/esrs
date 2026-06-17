@@ -107,6 +107,28 @@ Stable core tables include:
 
 Repeatable persistence, where present, must still use the same answer-state model.
 
+Lookup-backed reference datasets are supported.
+
+Current lookup tables:
+
+- lookup_source
+- lookup_version
+- lookup_option
+- lookup_option_translation
+
+Current migrated datasets:
+
+- Country
+- NACE
+- Waste Type
+- Pollutant
+
+Lookup datasets provide reusable reference metadata only.
+
+They are not reporting authority.
+They are not completion authority.
+They are not scope authority.
+
 Repeatable entity tables / columns such as:
 
 - report_repeatable_instance
@@ -265,6 +287,26 @@ Typed value columns include:
 - value_integer
 - value_date
 - value_boolean
+
+Lookup-backed fields follow the same storage contract.
+
+Persistence stores canonical lookup option_code values.
+
+Examples:
+
+Country:
+SK
+
+NACE:
+C2562
+
+Waste Type:
+01 01 01
+
+Pollutant:
+BENZENE
+
+Translated labels are presentation-only and must never be persisted as report answers.
 
 Optional metadata is stored in:
 
@@ -627,6 +669,17 @@ Prefilled from company profile.
 
 Prefill does not affect scope or progress.
 
+Current NACE clarification:
+
+Company NACE assignments may be used as a prefill source.
+
+Rules:
+
+- report answers remain authoritative
+- company profile acts as a convenience source only
+- prefill executes only when B1 NACE state is effectively empty
+- existing report NACE answers must never be overwritten
+
 ---
 
 # Prefill Overwrite Prohibition (CRITICAL)
@@ -898,6 +951,22 @@ Rules:
 - fully empty repeatable rows should not export
 - completion remains CTA/RPC-authoritative
 
+Some repeatable flows may contain lookup-backed fields.
+
+Examples:
+
+- B1 NACE
+- B4 Pollutants
+- B7 Waste Type
+- B8 Workforce Country
+
+Rules:
+
+- display label
+- persist option_code
+- repeatable rows remain projection-only UI structures
+- answer authority remains disclosure_answer
+
 Sites:
 
 - may use field-level prefill
@@ -1168,12 +1237,15 @@ When proposing changes:
 - never reinterpret omitted or na logic in UI
 - preserve value_jsonb metadata
 - preserve source ownership semantics
+- preserve lookup option_code persistence
+- never replace option_code persistence with label persistence
 - avoid destructive parent-child mutations
 - avoid destructive clear behavior for prefillable fields
 - do not persist B3 derived values directly in UI
 - use recompute_b3_derived_values for B3 derived persistence
 - do not reintroduce partial B3 GHG total computation
 - do not reintroduce B3 Energy breakdown inputs into completion
+-When omitted-state propagation affects derived datapoints, summary synchronization must occur after derived recalculation.
 
 Always include verification steps.
 

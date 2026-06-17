@@ -116,6 +116,16 @@ Site row:
 
 → prefill may update address, but must not touch city
 
+Additional clarification:
+
+Some prefill flows may use section-specific eligibility rules.
+
+Example:
+
+B1 NACE prefill evaluates the effective state of the NACE disclosure group rather than individual NACE codes.
+
+Such exceptions must be explicitly documented and remain deterministic.
+
 ---
 
 ## 3.2 Legacy Row Handling
@@ -276,6 +286,16 @@ Prefill assists with initial population only.
 After a value exists in the report snapshot,
 that value becomes authoritative for the report.
 
+Additional clarification:
+
+Some prefill flows may use section-specific eligibility rules.
+
+Example:
+
+B1 NACE prefill evaluates the effective state of the NACE disclosure group rather than individual NACE codes.
+
+Such exceptions must be explicitly documented and remain deterministic.
+
 This also applies when a report answer is intentionally marked as Omitted:
 the report snapshot remains authoritative and must not be changed by prefill.
 
@@ -317,6 +337,37 @@ These typically correspond to B1 onboarding questions.
 
 Mapping is intentionally limited to avoid unintended overwrites.
 
+## 10.1 B1 NACE Prefill
+
+Current implementation supports company NACE prefill.
+
+Source:
+
+company_nace_code
+
+Target:
+
+B1 NACE reporting answers
+
+Current behavior:
+
+- report answers remain authoritative
+- company profile acts as a convenience source only
+- prefill executes only when B1 NACE report state is effectively empty
+- existing report NACE answers must never be overwritten
+
+Important clarification:
+
+The existence of one populated B1 NACE answer is sufficient to treat the report NACE state as user-owned.
+
+Partial synchronization is intentionally avoided.
+
+Current rationale:
+
+- preserve report snapshot ownership
+- avoid accidental overwrite
+- maintain deterministic prefill behavior
+
 ---
 
 # 11. Future Prefill Extensions
@@ -326,8 +377,14 @@ Additional prefill mappings may include:
 - employee count
 - balance sheet total
 - net turnover
-- industry classification
 - company size indicators
+
+Implemented mappings already include:
+
+- company identity fields
+- company address fields
+- registration identifiers
+- company NACE classifications
 
 All mappings must follow the same overwrite protection rules.
 

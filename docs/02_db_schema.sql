@@ -50,6 +50,11 @@
 -- - source metadata does affect helper write behavior such as prefill overwrite protection
 -- - Repeatable entity flows such as Sites and Subsidiaries still use the same disclosure_answer answer-state model
 -- - Repeatable persistence may use report_repeatable_instance and disclosure_answer.repeatable_instance_id where present in the current implementation
+-- - Lookup-backed reference datasets are stored in lookup_source, lookup_version,
+--   lookup_option and lookup_option_translation
+-- - Lookup-backed answers persist canonical option_code values while translated
+--   labels are resolved at render time
+-- - Current lookup-backed datasets include Country, NACE, Waste Type and Pollutant
 -- - Empty repeatable UI rows are not reporting facts and should not be exported
 -- - Current activation model is split: render activation may be evaluated in UI, completion activation is authoritative in CTA v2 RPC
 -- - Target activation architecture is DB/RPC-authoritative activation for render, completion, and export
@@ -67,6 +72,12 @@
 --
 -- Supporting (repeatable entity flows, if present in current schema):
 -- report_repeatable_instance
+--
+-- Supporting (shared lookup catalogs):
+-- lookup_source
+-- lookup_version
+-- lookup_option
+-- lookup_option_translation
 --
 -- ESRS/XBRL/Future (exists, not required for VSME MVP):
 -- esrs_version, datapoint_version_mapping, report_topic, vsme_question,
@@ -432,6 +443,71 @@
 --
 -- Important:
 -- Confirm exact columns and constraints from Supabase/Postgres introspection before patching schema or RPC logic.
+
+-- --------------------------
+-- lookup_source
+-- --------------------------
+-- Purpose:
+-- Logical lookup dataset registry.
+--
+-- Examples:
+-- country
+-- nace
+-- waste_type
+-- pollutant
+--
+-- Notes:
+-- - defines lookup dataset identity
+-- - supports reusable reference catalogs
+-- - shared across sections and questionnaires
+
+-- --------------------------
+-- lookup_version
+-- --------------------------
+-- Purpose:
+-- Versioning layer for lookup datasets.
+--
+-- Examples:
+-- ISO_3166_1_ALPHA2_CURRENT
+-- NACE_REV2_2025
+-- EFRAG_VSME_2025
+--
+-- Notes:
+-- - allows controlled dataset evolution
+-- - preserves auditability of lookup selections
+-- - multiple versions may exist for the same source
+
+-- --------------------------
+-- lookup_option
+-- --------------------------
+-- Purpose:
+-- Canonical lookup values.
+--
+-- Notes:
+-- - option_code is the persistence value
+-- - supports hierarchy via parent_option_id
+-- - supports sort_order
+-- - supports level metadata
+-- - may be reused by multiple UI components
+
+-- Architecture rule:
+-- disclosure_answer stores option_code values.
+-- UI must not persist translated labels.
+
+-- --------------------------
+-- lookup_option_translation
+-- --------------------------
+-- Purpose:
+-- Localized labels and descriptions for lookup options.
+--
+-- Notes:
+-- - supports multilingual UI rendering
+-- - does not affect persistence
+-- - labels are presentation-only
+--
+-- Architecture rule:
+-- translated labels are resolved at render time.
+-- option_code remains the authoritative stored value.
 
 -- --------------------------
 -- report_pack (pack catalog)

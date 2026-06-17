@@ -285,6 +285,54 @@ non-prefillable fields
 
 without introducing a second persistence model.
 
+Additional clarification:
+
+Company-profile prefill is intentionally conservative.
+
+Report-specific answers always take precedence over company profile data.
+
+Prefill mechanisms may populate only fields that are effectively empty
+according to the applicable prefill contract.
+
+Company profile acts as a convenience source only and never becomes
+a second reporting authority.
+
+3.6.1 Lookup-backed reference data
+
+The platform supports reusable lookup datasets for large controlled-value
+lists.
+
+Lookup architecture is based on:
+
+lookup_source
+lookup_version
+lookup_option
+lookup_option_translation
+
+Examples currently migrated:
+
+Country
+NACE
+Waste Type
+Pollutant
+
+Architecture rule:
+
+UI displays translated labels.
+
+Persistence stores canonical option_code values.
+
+Benefits:
+
+centralized maintenance
+dataset versioning
+translation support
+consistent persistence model
+shared search UX
+
+Lookup-backed fields remain normal disclosure_answer values and do not
+introduce a separate persistence model.
+
 3.7 Answer-state model vs activation model
 
 The architecture distinguishes between:
@@ -607,6 +655,15 @@ Additional clarification:
 Some repeatable flows may also use render-time splitting of the render dataset
 rather than direct question_group-driven rendering.
 This is still a UI structuring concern only.
+Additional clarification:
+
+Repeatable flows may combine conditional rendering with lookup-backed
+selection controls.
+
+Lookup rendering is a presentation concern only.
+
+Lookup datasets must not become scope, completion, or activation
+authorities.
 
 5.4 Conditional child behaviour
 
@@ -686,6 +743,14 @@ Additional clarification:
 
 Repeatable entity flows may also consume a subset of standalone questions into a dedicated repeatable renderer.
 This is still a render-model concern only and must not redefine answer-state or completion counting.
+Additional clarification:
+
+Large controlled-value selections should use the shared lookup-search
+pattern rather than section-specific hardcoded dropdown datasets.
+
+Specialized wrappers may exist for individual datasets
+(Country, NACE, Waste Type, Pollutant),
+but all follow the same lookup architecture.
 
 7. Composite / multi-member datapoint pattern
 
@@ -1175,6 +1240,15 @@ no source + no typed value
 no source + typed value
 → treat as user-entered / protected from overwrite
 
+Current NACE clarification:
+
+Company NACE prefill follows the same ownership principles.
+
+Report-specific NACE answers always take precedence.
+
+Company NACE values may be used only to populate an effectively empty
+report state.
+
 14. Progress calculation
 
 Progress must be deterministic.
@@ -1270,6 +1344,7 @@ navigation
 informational hints
 triggering deterministic helper RPCs
 non-authoritative display previews
+lookup search rendering
 
 UI must never replicate scope logic.
 
@@ -1360,5 +1435,9 @@ repeatable entity UX must not create a second answer-state model
 helper write flows must remain deterministic
 persisted/exported derived datapoints must be server-computed where a recompute contract exists
 UI must not persist B3 derived totals or intensity directly
+
+lookup-backed fields must persist canonical option_code values
+translated labels are presentation-only
+lookup datasets must not become a second source of truth
 
 END OF DOCUMENT
