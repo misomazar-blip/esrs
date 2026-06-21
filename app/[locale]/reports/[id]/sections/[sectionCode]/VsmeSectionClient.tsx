@@ -5393,6 +5393,7 @@ export default function VsmeSectionClient() {
       debugInfo(`${debugPrefix} effect early return`, {
         reason: 'no_site_instances',
       });
+      sitePrefillDoneRef.current = true;
       return;
     }
 

@@ -47,7 +47,8 @@ export default function NaceSearchSelect({
       locale="en"
       disabled={disabled}
       placeholder="Search NACE code"
-      inputStyle={inputStyle}
+      inputStyle={{ ...inputStyle, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+      formatDisplayValue={(code, label) => `${code} · ${label.replace(/^[A-Z]\s*-\s*\d+\.\d+\s*/i, "").trim()}`}
       entityLabel="NACE code"
       emptyMatchText="No matching NACE codes found"
       unavailableText="NACE code search is temporarily unavailable."

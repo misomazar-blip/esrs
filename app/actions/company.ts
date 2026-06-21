@@ -20,7 +20,6 @@ export async function createCompanyAction(data: {
 }) {
   const supabase = await createSupabaseServerClient();
 
-  // Get authenticated user from session
   const {
     data: { user },
   } = await supabase.auth.getUser();
@@ -29,55 +28,35 @@ export async function createCompanyAction(data: {
     throw new Error("User not authenticated");
   }
 
-  // Insert company with explicit user_id
-  const { data: company, error: companyError } = await supabase
-    .from("company")
-    .insert({
-      name: data.name.trim(),
-      country_code: data.country_code.trim(),
-      address: data.address?.trim() || null,
-      city: data.city?.trim() || null,
-      postal_code: data.postal_code?.trim() || null,
-      identification_number: data.identification_number?.trim() || null,
-      vat_number: data.vat_number?.trim() || null,
-      phone: data.phone?.trim() || null,
-      email: data.email?.trim() || null,
-      website: data.website?.trim() || null,
-      industry_code: data.industry_code?.trim() || null,
-      employee_count: data.employee_count || null,
-      balance_sheet_total_k: data.balance_sheet_total_k || null,
-      net_turnover_k: data.net_turnover_k || null,
-      user_id: user.id, // Explicitly set, never rely on auth.uid() in SQL
-    })
-    .select('id, name')
-    .single();
+  const { data: rpcResult, error: rpcError } = await supabase.rpc("create_company", {
+    p_name: data.name.trim(),
+    p_country_code: data.country_code.trim(),
+    p_address: data.address?.trim() || null,
+    p_city: data.city?.trim() || null,
+    p_postal_code: data.postal_code?.trim() || null,
+    p_identification_number: data.identification_number?.trim() || null,
+    p_vat_number: data.vat_number?.trim() || null,
+    p_phone: data.phone?.trim() || null,
+    p_email: data.email?.trim() || null,
+    p_website: data.website?.trim() || null,
+    p_industry_code: data.industry_code?.trim() || null,
+    p_employee_count: data.employee_count ?? null,
+    p_balance_sheet_total_k: data.balance_sheet_total_k ?? null,
+    p_net_turnover_k: data.net_turnover_k ?? null,
+  });
 
-  if (companyError) {
-    throw new Error(`Failed to create company: ${companyError.message}`);
+  if (rpcError) {
+    throw new Error(`Failed to create company: ${rpcError.message}`);
   }
 
-  if (!company) {
+  const result = rpcResult as { company_id: string; company_name: string } | null;
+  if (!result?.company_id) {
     throw new Error("Company creation returned no data");
-  }
-
-  // Insert owner membership with explicitly verified user_id
-  const { error: memberError } = await supabase
-    .from("company_member")
-    .insert({
-      company_id: company.id,
-      user_id: user.id, // Explicitly set, guaranteed non-null from auth check above
-      role: "owner",
-    });
-
-  if (memberError) {
-    // Cleanup: delete the company if membership insertion fails
-    await supabase.from("company").delete().eq("id", company.id);
-    throw new Error(`Failed to create company membership: ${memberError.message}`);
   }
 
   return {
     success: true,
-    companyId: company.id,
-    companyName: company.name,
+    companyId: result.company_id,
+    companyName: result.company_name,
   };
 }

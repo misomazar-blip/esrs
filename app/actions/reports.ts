@@ -99,6 +99,14 @@ export async function createVsmeReportAction(formData: FormData) {
     reportId = report.id;
   }
 
+  // Prefill eligible B1 flat fields from company profile (idempotent, skips user-owned answers)
+  const { error: prefillError } = await supabase.rpc('prefill_company_profile_into_open_reports', {
+    p_company_id: companyId,
+  });
+  if (prefillError) {
+    console.error('prefill_company_profile_into_open_reports failed', { companyId, reportId, error: prefillError });
+  }
+
   // Insert disclosure answers for onboarding data
   // Using specific question IDs for employees, turnover, assets
   const answers = [

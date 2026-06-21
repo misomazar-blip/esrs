@@ -124,6 +124,8 @@ export default function LookupSearchSelect({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const requestIdRef = useRef(0);
   const lookupCacheRef = useRef<Record<string, LookupOption[]>>({});
+  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [resolvedCurrentOption, setResolvedCurrentOption] = useState<LookupOption | null>(null);
 
   const fallbackOptions = useMemo(() => {
     if (Array.isArray(options) && options.length > 0) {
@@ -152,8 +154,10 @@ export default function LookupSearchSelect({
     const normalizedCode = String(rawCode ?? "").trim().toUpperCase();
     if (!normalizedCode) return "";
 
-    const found = effectiveOptions.find((option) => option.code === normalizedCode)
-      ?? fallbackOptions.find((option) => option.code === normalizedCode);
+    const found =
+      effectiveOptions.find((option) => option.code === normalizedCode) ??
+      fallbackOptions.find((option) => option.code === normalizedCode) ??
+      (resolvedCurrentOption?.code === normalizedCode ? resolvedCurrentOption : null);
 
     if (!found) return normalizedCode;
     return formatDisplayValue ? formatDisplayValue(found.code, found.label) : `${found.code} — ${found.label}`;
@@ -277,9 +281,67 @@ export default function LookupSearchSelect({
   }, [displayValue, open, typedSinceOpen]);
 
   useEffect(() => {
+    if (!open || !typedSinceOpen) return;
+    const query = String(inputValue ?? "").trim();
+    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+    searchDebounceRef.current = setTimeout(() => {
+      void fetchLookupOptions(query);
+    }, 220);
+    return () => {
+      if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+    };
+  }, [inputValue, open, typedSinceOpen]);
+
+  useEffect(() => {
     if (lookupCacheRef.current[""]) return;
     void fetchLookupOptions("");
   }, [locale, sourceCode, versionCode]);
+
+  // When the current value code is not present in any loaded batch, fetch its label
+  // by exact code so the closed input can show "<code> · <label>" immediately.
+  useEffect(() => {
+    if (!normalizedCode) {
+      setResolvedCurrentOption(null);
+      return;
+    }
+    // Already resolved for this exact code — nothing to do.
+    if (resolvedCurrentOption?.code === normalizedCode) return;
+    // Check whether the option is already present in a loaded batch.
+    const inBatch =
+      effectiveOptions.find((o) => o.code === normalizedCode) ??
+      fallbackOptions.find((o) => o.code === normalizedCode);
+    if (inBatch) {
+      setResolvedCurrentOption(inBatch);
+      return;
+    }
+    // Not found — do a targeted lookup for this specific code.
+    void (async () => {
+      try {
+        const supabase = createSupabaseBrowserClient();
+        const { data } = await supabase.rpc("search_lookup_options", {
+          p_source_code: sourceCode,
+          p_query: normalizedCode,
+          p_version_code: versionCode,
+          p_language_code: locale,
+          p_limit: 5,
+        });
+        const match = ((data as any[]) ?? []).find(
+          (item) => String(item?.option_code ?? "").trim().toUpperCase() === normalizedCode,
+        );
+        if (match) {
+          setResolvedCurrentOption(
+            toLookupOption(
+              String(match.option_code ?? ""),
+              String(match.label ?? ""),
+              typeof match.level === "number" ? match.level : null,
+            ),
+          );
+        }
+      } catch {
+        // best-effort; bare code is shown if the label fetch fails
+      }
+    })();
+  }, [normalizedCode, sourceCode, versionCode, locale]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const filtered = useMemo(() => {
     const query = String(inputValue ?? "").trim().toLowerCase();
