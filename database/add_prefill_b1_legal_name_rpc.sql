@@ -312,7 +312,7 @@ BEGIN
     SELECT
       er.report_id,
       'B1',
-      UPPER(sg.group_code),  -- match client convention: sitesGroupCode always uppercased
+      sg.group_code,         -- canonical: use exact question_group.code (client no longer uppercases)
       'IdentifierOfSiteTypedAxis_' || gen_random_uuid()::TEXT,
       1
     FROM eligible_reports er
@@ -378,11 +378,11 @@ IS 'Prefills overlapping company-profile fields into open/non-submitted VSME B1 
 
 GRANT EXECUTE ON FUNCTION public.prefill_company_profile_into_open_reports(UUID) TO authenticated;
 
--- One-time data fix: normalize group_code to uppercase for any B1 site instances
--- created before the UPPER() fix above.  The UI always queries with uppercase
--- (sitesGroupCode = String(code).trim().toUpperCase()), so lowercase rows are invisible.
+-- One-time data fix: downcase any B1 site instances that were previously stored with
+-- an uppercase group_code (created by the brief UPPER() patch).  Canonical value is
+-- the raw question_group.code, which the live DB stores as lowercase ('sites').
 UPDATE public.report_repeatable_instance
-SET    group_code = UPPER(group_code)
+SET    group_code = LOWER(group_code)
 WHERE  section_code = 'B1'
-  AND  LOWER(group_code) IN ('list_of_sites', 'sites')
-  AND  group_code <> UPPER(group_code);
+  AND  UPPER(group_code) IN ('LIST_OF_SITES', 'SITES')
+  AND  group_code <> LOWER(group_code);

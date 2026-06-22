@@ -177,6 +177,26 @@ function normalizeDatapointId(value: unknown) {
   return String(value ?? '').trim().toUpperCase();
 }
 
+function isEmptyRepeatableInstance(answers: Record<string, LocalAnswer>): boolean {
+  const values = Object.values(answers);
+  // Company-profile owned instances are never considered empty — even if optional
+  // fields like GPS are blank, the prefilled site must always be preserved.
+  if (values.some((a) => a.source === 'company_profile')) return false;
+  // Zero answers: user-created instance that was never filled (company_profile case
+  // was already handled above, so this is safe to treat as empty).
+  if (values.length === 0) return true;
+  // Has answers: empty only if every answer is blank with no omit/na state.
+  return values.every((a) => {
+    if (a.omitted_sensitive === true) return false;
+    if (a.na === true) return false;
+    if (typeof a.value_text === 'string' && a.value_text.trim() !== '') return false;
+    if (typeof a.value_numeric === 'string' && a.value_numeric.trim() !== '') return false;
+    if (typeof a.value_date === 'string' && a.value_date.trim() !== '') return false;
+    if (a.value_boolean !== null && a.value_boolean !== undefined) return false;
+    return true;
+  });
+}
+
 function logDuplicateKeysInList<T>(params: {
   sourceList: string;
   items: T[];
@@ -1284,6 +1304,11 @@ export default function VsmeSectionClient() {
   const b8CountryInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const [b8CountryDropdownPos, setB8CountryDropdownPos] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
   const [openSiteInstanceOptionsId, setOpenSiteInstanceOptionsId] = useState<string | null>(null);
+  const [openSubsidiaryInstanceOptionsId, setOpenSubsidiaryInstanceOptionsId] = useState<string | null>(null);
+  const [subsidiaryInstances, setSubsidiaryInstances] = useState<RepeatableSiteInstance[]>([]);
+  const [subsidiaryAnswersByInstance, setSubsidiaryAnswersByInstance] = useState<Record<string, Record<string, LocalAnswer>>>({});
+  const [loadingSubsidiaryInstances, setLoadingSubsidiaryInstances] = useState(false);
+  const [subsidiaryInstancesError, setSubsidiaryInstancesError] = useState<string | null>(null);
   const [subsidiaryRowCount, setSubsidiaryRowCount] = useState(1);
   const [subsidiaryUiAnswersByKey, setSubsidiaryUiAnswersByKey] = useState<Record<string, LocalAnswer>>({});
   const [openSubsidiaryFieldOptionsKey, setOpenSubsidiaryFieldOptionsKey] = useState<string | null>(null);
@@ -1322,6 +1347,9 @@ export default function VsmeSectionClient() {
   const b1NaceRowsHydratedRef = useRef(false);
   const b1NacePrefillDoneRef = useRef(false);
   const sitePrefillDoneRef = useRef(false);
+  // Tracks whether the site load effect has already called the server-side prefill
+  // RPC in this session. Prevents repeated RPC calls when the effect re-runs.
+  const siteRePrefillAttemptedRef = useRef(false);
   const [b9HoursPerFteDraft, setB9HoursPerFteDraft] = useState<string>('');
   const [reportCurrency, setReportCurrency] = useState<string | null>(null);
   const [scrolledPastThreshold, setScrolledPastThreshold] = useState(false);
@@ -1343,6 +1371,7 @@ export default function VsmeSectionClient() {
 
   useEffect(() => {
     sitePrefillDoneRef.current = false;
+    siteRePrefillAttemptedRef.current = false;
   }, [normalizedSectionCode, reportId]);
 
   useEffect(() => {
@@ -3307,12 +3336,13 @@ export default function VsmeSectionClient() {
   }, [currentGroup]);
 
   useEffect(() => {
-    if (!openQuestionOptionsId && !openSiteInstanceOptionsId && !openSubsidiaryFieldOptionsKey) return;
+    if (!openQuestionOptionsId && !openSiteInstanceOptionsId && !openSubsidiaryFieldOptionsKey && !openSubsidiaryInstanceOptionsId) return;
 
     const onDocumentPointerDown = (event: MouseEvent) => {
       const target = event.target as Element | null;
       if (target?.closest('[data-question-options-root]')) return;
       if (target?.closest('[data-site-instance-options-root]')) return;
+      if (target?.closest('[data-subsidiary-instance-options-root]')) return;
 
       if (openQuestionOptionsId) {
         setOpenQuestionOptionsId(null);
@@ -3326,6 +3356,10 @@ export default function VsmeSectionClient() {
         setOpenSiteInstanceOptionsId(null);
       }
 
+      if (openSubsidiaryInstanceOptionsId) {
+        setOpenSubsidiaryInstanceOptionsId(null);
+      }
+
       if (openSubsidiaryFieldOptionsKey) {
         setOpenSubsidiaryFieldOptionsKey(null);
       }
@@ -3336,7 +3370,7 @@ export default function VsmeSectionClient() {
     return () => {
       document.removeEventListener('mousedown', onDocumentPointerDown);
     };
-  }, [openQuestionOptionsId, openSiteInstanceOptionsId, openSubsidiaryFieldOptionsKey]);
+  }, [openQuestionOptionsId, openSiteInstanceOptionsId, openSubsidiaryFieldOptionsKey, openSubsidiaryInstanceOptionsId]);
 
   useEffect(() => {
     if (normalizedSectionCode !== 'B3') {
@@ -5160,8 +5194,46 @@ export default function VsmeSectionClient() {
 
   const sitesGroupCode = useMemo(() => {
     if (!sitesGroup) return '';
-    return String(sitesGroup.code ?? '').trim().toUpperCase();
+    return String(sitesGroup.code ?? '').trim();
   }, [sitesGroup]);
+
+  const subsidiaryGroup = useMemo(() => {
+    if (!isB1Section || !sectionRenderModel) return null;
+    return (sectionRenderModel.grouped as any[]).find(
+      (g: any) => String(g?.code ?? '').trim().toLowerCase() === 'subsidiaries',
+    ) ?? null;
+  }, [isB1Section, sectionRenderModel]);
+
+  const subsidiaryQuestions = useMemo(() => {
+    const qs = Array.isArray((subsidiaryGroup as any)?.visibleQuestions)
+      ? (subsidiaryGroup as any).visibleQuestions
+      : Array.isArray((subsidiaryGroup as any)?.questions)
+        ? (subsidiaryGroup as any).questions
+        : [];
+    const SUBSIDIARY_TECHNICAL = new Set(['SUBSIDIARIESTYPEDAXIS', 'LISTOFSUBSIDIARIESTABLE']);
+    return (qs as any[]).filter((q: any) => {
+      const dp = normalizeDatapointId(q?.vsme_datapoint_id);
+      return dp && !SUBSIDIARY_TECHNICAL.has(dp);
+    });
+  }, [subsidiaryGroup]);
+
+  const subsidiaryQuestionIds = useMemo(
+    () => subsidiaryQuestions.map((q: any) => String(q?.question_id ?? '').trim()).filter(Boolean),
+    [subsidiaryQuestions],
+  );
+  const subsidiaryQuestionIdsKey = subsidiaryQuestionIds.join(',');
+
+  const subsidiaryNaQuestion = useMemo(() => {
+    if (!isB1Section) return null;
+    // LISTOFSUBSIDIARIESTABLE/SUBSIDIARIESTYPEDAXIS are structural XBRL elements that may
+    // not have disclosure_question rows. Use NameOfTheSubsidiary as the NA carrier — it IS
+    // in sectionQuestions, and its flat row (repeatable_instance_id IS NULL) carries NA state
+    // for the whole subsidiaries section in the completion model.
+    return (sectionQuestions as any[]).find((q: any) => {
+      const dp = normalizeDatapointId(q?.vsme_datapoint_id);
+      return dp === 'NAMEOFTHESUBSIDIARY';
+    }) ?? null;
+  }, [isB1Section, sectionQuestions]);
 
   const siteQuestions = useMemo(() => {
     if (!sitesGroup) return [] as VsmeQuestion[];
@@ -5217,21 +5289,33 @@ export default function VsmeSectionClient() {
 
         if (instancesError) throw instancesError;
 
-        const normalizedInstances = ((instancesData as any[]) ?? [])
-          .map((row: any) => ({
-            id: String(row?.id ?? '').trim(),
-            sort_order: Number.isFinite(Number(row?.sort_order)) ? Number(row?.sort_order) : Number.MAX_SAFE_INTEGER,
-            label: row?.label == null ? null : String(row.label),
-            created_at: row?.created_at == null ? null : String(row.created_at),
-          }))
-          .filter((row) => row.id)
-          .sort((a, b) => {
-            if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order;
-            const at = a.created_at ?? '';
-            const bt = b.created_at ?? '';
-            if (at !== bt) return at.localeCompare(bt);
-            return a.id.localeCompare(b.id);
-          });
+        const normalizeInstanceRows = (rows: any[]) =>
+          (rows ?? [])
+            .map((row: any) => ({
+              id: String(row?.id ?? '').trim(),
+              sort_order: Number.isFinite(Number(row?.sort_order)) ? Number(row?.sort_order) : Number.MAX_SAFE_INTEGER,
+              label: row?.label == null ? null : String(row.label),
+              created_at: row?.created_at == null ? null : String(row.created_at),
+            }))
+            .filter((row) => row.id)
+            .sort((a, b) => {
+              if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order;
+              const at = a.created_at ?? '';
+              const bt = b.created_at ?? '';
+              if (at !== bt) return at.localeCompare(bt);
+              return a.id.localeCompare(b.id);
+            });
+
+        const normalizedInstances = normalizeInstanceRows(instancesData as any[]);
+
+        console.log('[B1 Sites load] fetched instances', {
+          reportId,
+          sitesGroupCode,
+          rawCount: (instancesData as any[])?.length ?? 0,
+          normalizedCount: normalizedInstances.length,
+          companyId: reportInfo.companyId,
+          siteRePrefillAttempted: siteRePrefillAttemptedRef.current,
+        });
 
         const instanceIds = normalizedInstances.map((row) => row.id);
         const nextAnswers: Record<string, Record<string, LocalAnswer>> = {};
@@ -5271,8 +5355,117 @@ export default function VsmeSectionClient() {
         }
 
         if (!cancelled) {
-          setSiteInstances(normalizedInstances);
-          setSiteAnswersByInstance(nextAnswers);
+          const ghostSiteIds = normalizedInstances
+            .filter((inst) => isEmptyRepeatableInstance(nextAnswers[inst.id] ?? {}))
+            .map((inst) => inst.id);
+          let visibleSiteInstances = normalizedInstances.filter(
+            (inst) => !isEmptyRepeatableInstance(nextAnswers[inst.id] ?? {}),
+          );
+          let finalAnswers = nextAnswers;
+
+          console.log('[B1 Sites load] after filter', {
+            normalizedCount: normalizedInstances.length,
+            ghostCount: ghostSiteIds.length,
+            visibleCount: visibleSiteInstances.length,
+          });
+
+          // Await ghost deletion so the prefill RPC's NOT EXISTS guard is not
+          // blocked by ghost rows when it runs immediately after.
+          if (ghostSiteIds.length > 0 && !cancelled) {
+            try {
+              await supabase
+                .from('disclosure_answer')
+                .delete()
+                .eq('report_id', reportId)
+                .in('repeatable_instance_id', ghostSiteIds);
+              await supabase
+                .from('report_repeatable_instance')
+                .delete()
+                .eq('report_id', reportId)
+                .in('id', ghostSiteIds);
+              console.log('[B1 Sites load] ghost cleanup done', { ghostSiteIds });
+            } catch (cleanupErr) {
+              console.warn('[B1 Sites load] ghost cleanup failed', cleanupErr);
+            }
+          }
+
+          // After ghosts are deleted, if no visible instances remain call the
+          // server-side prefill RPC to re-create the company-profile site.
+          if (visibleSiteInstances.length === 0 && !siteRePrefillAttemptedRef.current) {
+            const companyId = reportInfo.companyId;
+            console.log('[B1 Sites load] no visible sites, attempting re-prefill', {
+              companyId,
+              siteRePrefillAttempted: siteRePrefillAttemptedRef.current,
+            });
+            if (companyId && !cancelled) {
+              siteRePrefillAttemptedRef.current = true;
+              const { data: rpcResult, error: rpcError } = await supabase.rpc(
+                'prefill_company_profile_into_open_reports',
+                { p_company_id: companyId },
+              );
+              console.log('[B1 Sites load] prefill RPC result', {
+                rpcResult,
+                rpcError: rpcError?.message ?? null,
+              });
+
+              if (!rpcError && !cancelled) {
+                // Re-fetch instances created by the RPC
+                const { data: newInstancesData } = await supabase
+                  .from('report_repeatable_instance')
+                  .select('id, sort_order, label, created_at')
+                  .eq('report_id', reportId)
+                  .eq('section_code', normalizedSectionCode)
+                  .eq('group_code', sitesGroupCode)
+                  .order('sort_order', { ascending: true })
+                  .order('created_at', { ascending: true })
+                  .order('id', { ascending: true });
+
+                const newNormalized = normalizeInstanceRows(newInstancesData as any[]);
+                console.log('[B1 Sites load] post-RPC refetch count', newNormalized.length);
+
+                if (newNormalized.length > 0 && !cancelled) {
+                  const newInstanceIds = newNormalized.map((r) => r.id);
+                  const newAnswers: Record<string, Record<string, LocalAnswer>> = {};
+                  for (const id of newInstanceIds) newAnswers[id] = {};
+
+                  const { data: newAnswersData } = await supabase
+                    .from('disclosure_answer')
+                    .select('question_id, repeatable_instance_id, value_text, value_numeric, value_date, value_boolean, value_jsonb')
+                    .eq('report_id', reportId)
+                    .in('repeatable_instance_id', newInstanceIds)
+                    .in('question_id', siteQuestionIds);
+
+                  for (const row of (newAnswersData as any[]) ?? []) {
+                    const iid = String(row?.repeatable_instance_id ?? '').trim();
+                    const qid = String(row?.question_id ?? '').trim();
+                    if (!iid || !qid) continue;
+                    const perInstance = newAnswers[iid] ?? {};
+                    perInstance[qid] = {
+                      value_text: typeof row?.value_text === 'string' ? row.value_text : '',
+                      value_numeric: row?.value_numeric != null ? String(row.value_numeric) : '',
+                      value_date: typeof row?.value_date === 'string' ? row.value_date : '',
+                      value_boolean: typeof row?.value_boolean === 'boolean' ? row.value_boolean : null,
+                      na: row?.value_jsonb?.na === true,
+                      omitted_sensitive: row?.value_jsonb?.omitted_sensitive === true,
+                      source: (row?.value_jsonb?.source === 'company_profile' || row?.value_jsonb?.source === 'user')
+                        ? row.value_jsonb.source
+                        : undefined,
+                    };
+                    newAnswers[iid] = perInstance;
+                  }
+
+                  visibleSiteInstances = newNormalized.filter(
+                    (inst) => !isEmptyRepeatableInstance(newAnswers[inst.id] ?? {}),
+                  );
+                  finalAnswers = newAnswers;
+                  console.log('[B1 Sites load] post-RPC visible count', visibleSiteInstances.length);
+                }
+              }
+            }
+          }
+
+          setSiteInstances(visibleSiteInstances);
+          setSiteAnswersByInstance(finalAnswers);
         }
       } catch (e: any) {
         if (!cancelled) {
@@ -5292,7 +5485,139 @@ export default function VsmeSectionClient() {
     return () => {
       cancelled = true;
     };
-  }, [isB1Section, normalizedSectionCode, reportId, siteQuestionIdsKey, sitesGroupCode]);
+  }, [isB1Section, normalizedSectionCode, reportId, reportInfo.companyId, siteQuestionIdsKey, sitesGroupCode]);
+
+  useEffect(() => {
+    if (!reportId || !isB1Section || !subsidiaryGroup) {
+      setSubsidiaryInstances([]);
+      setSubsidiaryAnswersByInstance({});
+      setSubsidiaryInstancesError(null);
+      return;
+    }
+
+    let cancelled = false;
+
+    const run = async () => {
+      setLoadingSubsidiaryInstances(true);
+      setSubsidiaryInstancesError(null);
+
+      try {
+        const supabase = createSupabaseBrowserClient();
+
+        const { data: instancesData, error: instancesError } = await supabase
+          .from('report_repeatable_instance')
+          .select('id, sort_order, label, created_at')
+          .eq('report_id', reportId)
+          .eq('section_code', normalizedSectionCode)
+          .eq('group_code', 'subsidiaries')
+          .order('sort_order', { ascending: true })
+          .order('created_at', { ascending: true })
+          .order('id', { ascending: true });
+
+        if (instancesError) throw instancesError;
+
+        const normalizedInstances = ((instancesData as any[]) ?? [])
+          .map((row: any) => ({
+            id: String(row?.id ?? '').trim(),
+            sort_order: Number.isFinite(Number(row?.sort_order)) ? Number(row?.sort_order) : Number.MAX_SAFE_INTEGER,
+            label: row?.label == null ? null : String(row.label),
+            created_at: row?.created_at == null ? null : String(row.created_at),
+          }))
+          .filter((row) => row.id)
+          .sort((a, b) => {
+            if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order;
+            const at = a.created_at ?? '';
+            const bt = b.created_at ?? '';
+            if (at !== bt) return at.localeCompare(bt);
+            return a.id.localeCompare(b.id);
+          });
+
+        const instanceIds = normalizedInstances.map((row) => row.id);
+        const nextAnswers: Record<string, Record<string, LocalAnswer>> = {};
+        for (const instanceId of instanceIds) {
+          nextAnswers[instanceId] = {};
+        }
+
+        if (instanceIds.length > 0 && subsidiaryQuestionIds.length > 0) {
+          const { data: answersData, error: answersError } = await supabase
+            .from('disclosure_answer')
+            .select('question_id, repeatable_instance_id, value_text, value_jsonb')
+            .eq('report_id', reportId)
+            .in('repeatable_instance_id', instanceIds)
+            .in('question_id', subsidiaryQuestionIds);
+
+          if (answersError) throw answersError;
+
+          for (const row of (answersData as any[]) ?? []) {
+            const instanceId = String(row?.repeatable_instance_id ?? '').trim();
+            const questionId = String(row?.question_id ?? '').trim();
+            if (!instanceId || !questionId) continue;
+            const perInstance = nextAnswers[instanceId] ?? {};
+            perInstance[questionId] = {
+              value_text: typeof row?.value_text === 'string' ? row.value_text : '',
+              value_numeric: '',
+              value_date: '',
+              value_boolean: null,
+              na: row?.value_jsonb?.na === true,
+              omitted_sensitive: row?.value_jsonb?.omitted_sensitive === true,
+              source: (row?.value_jsonb?.source === 'company_profile' || row?.value_jsonb?.source === 'user')
+                ? row.value_jsonb.source
+                : undefined,
+            };
+            nextAnswers[instanceId] = perInstance;
+          }
+        }
+
+        if (!cancelled) {
+          const visibleSubsidiaryInstances = normalizedInstances.filter(
+            (inst) => !isEmptyRepeatableInstance(nextAnswers[inst.id] ?? {}),
+          );
+          const ghostSubsidiaryIds = normalizedInstances
+            .filter((inst) => isEmptyRepeatableInstance(nextAnswers[inst.id] ?? {}))
+            .map((inst) => inst.id);
+
+          setSubsidiaryInstances(visibleSubsidiaryInstances);
+          setSubsidiaryAnswersByInstance(nextAnswers);
+
+          if (ghostSubsidiaryIds.length > 0) {
+            void (async () => {
+              try {
+                const supabaseClean = createSupabaseBrowserClient();
+                await supabaseClean
+                  .from('disclosure_answer')
+                  .delete()
+                  .eq('report_id', reportId)
+                  .in('repeatable_instance_id', ghostSubsidiaryIds);
+                await supabaseClean
+                  .from('report_repeatable_instance')
+                  .delete()
+                  .eq('report_id', reportId)
+                  .in('id', ghostSubsidiaryIds);
+              } catch {
+                // Non-fatal: ghost instances remain in DB but are hidden from UI.
+              }
+            })();
+          }
+        }
+      } catch (e: any) {
+        if (!cancelled) {
+          setSubsidiaryInstances([]);
+          setSubsidiaryAnswersByInstance({});
+          setSubsidiaryInstancesError(e?.message ?? 'Failed to load Subsidiary instances');
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingSubsidiaryInstances(false);
+        }
+      }
+    };
+
+    void run();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isB1Section, normalizedSectionCode, reportId, subsidiaryQuestionIdsKey, subsidiaryGroup]);
 
   useEffect(() => {
     const debugPrefix = '[SitesPrefillDebug]';
@@ -5393,7 +5718,10 @@ export default function VsmeSectionClient() {
       debugInfo(`${debugPrefix} effect early return`, {
         reason: 'no_site_instances',
       });
-      sitePrefillDoneRef.current = true;
+      // Do NOT mark done here: the site load effect may still be calling the
+      // server-side prefill RPC which will create an instance and re-set
+      // siteInstances. The loadingSiteInstances guard above prevents this branch
+      // from firing while that async work is in flight.
       return;
     }
 
@@ -5731,9 +6059,18 @@ export default function VsmeSectionClient() {
     if (!reportId || !isB1Section || !sitesGroupCode) return;
 
     const supabase = createSupabaseBrowserClient();
-    const nextSortOrder = siteInstances.length === 0
-      ? 1
-      : Math.max(...siteInstances.map((row) => Number.isFinite(row.sort_order) ? row.sort_order : 0)) + 1;
+
+    // Query DB for authoritative max sort_order — avoids conflicts when the
+    // client state is stale or a prefilled instance was filtered from display.
+    const { data: maxData } = await supabase
+      .from('report_repeatable_instance')
+      .select('sort_order')
+      .eq('report_id', reportId)
+      .eq('group_code', sitesGroupCode)
+      .order('sort_order', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    const nextSortOrder = ((maxData as any)?.sort_order ?? 0) + 1;
     const nextAxisIdentifier = `${REPEATABLE_SITES_AXIS_CODE}_${crypto.randomUUID()}`;
 
     setSiteInstancesError(null);
@@ -5769,13 +6106,20 @@ export default function VsmeSectionClient() {
 
     setSiteInstances((prev) => [...prev, nextInstance].sort((a, b) => a.sort_order - b.sort_order || a.id.localeCompare(b.id)));
     setSiteAnswersByInstance((prev) => ({ ...prev, [nextInstance.id]: prev[nextInstance.id] ?? {} }));
-  }, [isB1Section, normalizedSectionCode, reportId, siteInstances, sitesGroupCode]);
+  }, [isB1Section, normalizedSectionCode, reportId, sitesGroupCode]);
 
   const removeSiteInstance = useCallback(async (instanceId: string) => {
     if (!reportId || !instanceId) return;
 
     const supabase = createSupabaseBrowserClient();
     setSiteInstancesError(null);
+
+    // Delete answers before the instance to avoid FK violations and leave no orphans.
+    await supabase
+      .from('disclosure_answer')
+      .delete()
+      .eq('report_id', reportId)
+      .eq('repeatable_instance_id', instanceId);
 
     const { error: deleteInstanceError } = await supabase
       .from('report_repeatable_instance')
@@ -6016,6 +6360,187 @@ export default function VsmeSectionClient() {
       });
     }
   }, [refreshCta, reportId, siteQuestions]);
+
+  const addSubsidiaryInstance = useCallback(async () => {
+    if (!reportId || !isB1Section) return;
+
+    const supabase = createSupabaseBrowserClient();
+
+    const { data: maxData } = await supabase
+      .from('report_repeatable_instance')
+      .select('sort_order')
+      .eq('report_id', reportId)
+      .eq('group_code', 'subsidiaries')
+      .order('sort_order', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    const nextSortOrder = ((maxData as any)?.sort_order ?? 0) + 1;
+
+    setSubsidiaryInstancesError(null);
+
+    const { data, error: insertError } = await supabase
+      .from('report_repeatable_instance')
+      .insert({
+        report_id: reportId,
+        section_code: normalizedSectionCode,
+        group_code: 'subsidiaries',
+        axis_identifier: `SubsidiariesTypedAxis_${crypto.randomUUID()}`,
+        sort_order: nextSortOrder,
+      })
+      .select('id, sort_order, created_at')
+      .single();
+
+    if (insertError) {
+      setSubsidiaryInstancesError(insertError.message ?? 'Failed to add Subsidiary instance');
+      return;
+    }
+
+    const nextInstance: RepeatableSiteInstance = {
+      id: String((data as any)?.id ?? '').trim(),
+      sort_order: Number.isFinite(Number((data as any)?.sort_order)) ? Number((data as any)?.sort_order) : nextSortOrder,
+      label: null,
+      created_at: (data as any)?.created_at == null ? null : String((data as any)?.created_at),
+    };
+
+    if (!nextInstance.id) {
+      setSubsidiaryInstancesError('Failed to create Subsidiary instance');
+      return;
+    }
+
+    setSubsidiaryInstances((prev) => [...prev, nextInstance].sort((a, b) => a.sort_order - b.sort_order || a.id.localeCompare(b.id)));
+    setSubsidiaryAnswersByInstance((prev) => ({ ...prev, [nextInstance.id]: prev[nextInstance.id] ?? {} }));
+  }, [isB1Section, normalizedSectionCode, reportId]);
+
+  const removeSubsidiaryInstance = useCallback(async (instanceId: string) => {
+    if (!reportId || !instanceId) return;
+
+    const supabase = createSupabaseBrowserClient();
+    setSubsidiaryInstancesError(null);
+
+    await supabase
+      .from('disclosure_answer')
+      .delete()
+      .eq('report_id', reportId)
+      .eq('repeatable_instance_id', instanceId);
+
+    const { error: deleteInstanceError } = await supabase
+      .from('report_repeatable_instance')
+      .delete()
+      .eq('report_id', reportId)
+      .eq('id', instanceId);
+
+    if (deleteInstanceError) {
+      setSubsidiaryInstancesError(deleteInstanceError.message ?? 'Failed to remove Subsidiary instance');
+      return;
+    }
+
+    setSubsidiaryInstances((prev) => prev.filter((row) => row.id !== instanceId));
+    setSubsidiaryAnswersByInstance((prev) => {
+      const next = { ...prev };
+      delete next[instanceId];
+      return next;
+    });
+  }, [reportId]);
+
+  const toggleSubsidiaryOmitted = useCallback(async (instanceId: string, nextOmitted: boolean) => {
+    if (!reportId || !instanceId) return;
+
+    const questionIds = subsidiaryQuestionIds;
+    if (questionIds.length === 0) return;
+
+    setSavingById((prev) => {
+      const next = { ...prev };
+      for (const questionId of questionIds) next[`subsidiary:${instanceId}:${questionId}`] = true;
+      return next;
+    });
+    setErrorById((prev) => {
+      const next = { ...prev };
+      for (const questionId of questionIds) next[`subsidiary:${instanceId}:${questionId}`] = null;
+      return next;
+    });
+
+    try {
+      const supabase = createSupabaseBrowserClient();
+      for (const questionId of questionIds) {
+        const { error: rpcError } = await supabase.rpc('save_repeatable_subsidiary_answer', {
+          p_report_id: reportId,
+          p_question_id: questionId,
+          p_repeatable_instance_id: instanceId,
+          p_value_text: null,
+          p_set_omitted: nextOmitted,
+          p_clear: false,
+        });
+        if (rpcError) throw rpcError;
+      }
+
+      setSubsidiaryAnswersByInstance((prev) => {
+        const currentInstance = { ...(prev[instanceId] ?? {}) };
+        for (const questionId of questionIds) {
+          currentInstance[questionId] = { ...(currentInstance[questionId] ?? {}), omitted_sensitive: nextOmitted };
+        }
+        return { ...prev, [instanceId]: currentInstance };
+      });
+
+      setOpenSubsidiaryInstanceOptionsId(null);
+      await refreshCta();
+    } catch (e: any) {
+      setSubsidiaryInstancesError(e?.message ?? 'Failed to update Subsidiary omit state');
+    } finally {
+      setSavingById((prev) => {
+        const next = { ...prev };
+        for (const questionId of questionIds) next[`subsidiary:${instanceId}:${questionId}`] = false;
+        return next;
+      });
+    }
+  }, [refreshCta, reportId, subsidiaryQuestionIds]);
+
+  const saveSubsidiaryAnswer = useCallback(async (
+    instanceId: string,
+    question: any,
+    value: string | undefined,
+  ) => {
+    if (!reportId || !instanceId) return;
+
+    const questionId = String(question?.question_id ?? '').trim();
+    if (!questionId) return;
+
+    const savingKey = `subsidiary:${instanceId}:${questionId}`;
+
+    setSavingById((prev) => ({ ...prev, [savingKey]: true }));
+    setErrorById((prev) => ({ ...prev, [savingKey]: null }));
+
+    try {
+      const isEmpty = value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
+      const supabase = createSupabaseBrowserClient();
+
+      const { error: rpcError } = await supabase.rpc('save_repeatable_subsidiary_answer', {
+        p_report_id: reportId,
+        p_question_id: questionId,
+        p_repeatable_instance_id: instanceId,
+        p_value_text: isEmpty ? null : String(value),
+        p_clear: isEmpty,
+      });
+
+      if (rpcError) throw rpcError;
+
+      setSubsidiaryAnswersByInstance((prev) => ({
+        ...prev,
+        [instanceId]: {
+          ...(prev[instanceId] ?? {}),
+          [questionId]: {
+            ...(prev[instanceId]?.[questionId] ?? {}),
+            value_text: isEmpty ? '' : String(value),
+          },
+        },
+      }));
+
+      await refreshCta();
+    } catch (e: any) {
+      setErrorById((prev) => ({ ...prev, [savingKey]: e?.message ?? 'Failed to save' }));
+    } finally {
+      setSavingById((prev) => ({ ...prev, [savingKey]: false }));
+    }
+  }, [refreshCta, reportId]);
 
   const b3ComputedTotalsModel = useMemo(() => {
     if (normalizedSectionCode !== 'B3') {
@@ -13562,32 +14087,177 @@ export default function VsmeSectionClient() {
                     const groupTitle = String(group?.title ?? '').trim().toUpperCase();
                     const isCompanySizeGroup = normalizedSectionCode === 'B1' && (groupCode === 'COMPANY_SIZE' || groupTitle === 'COMPANY SIZE');
                     const isRepeatableSubsidiariesGroupForRender = normalizedSectionCode === 'B1' && groupCodeRaw === 'subsidiaries';
-                    const isRepeatableSitesGroupForRender = normalizedSectionCode === 'B1' && !!sitesGroupCode && groupCode === sitesGroupCode;
+                    const isRepeatableSitesGroupForRender = normalizedSectionCode === 'B1' && !!sitesGroupCode && groupCodeRaw === sitesGroupCode;
 
                     if (isRepeatableSubsidiariesGroupForRender) {
+                      const subsidiaryNaQuestionId = String((subsidiaryNaQuestion as any)?.question_id ?? '').trim();
+                      const isSubsidiaryNa = subsidiaryNaQuestionId ? answersById[subsidiaryNaQuestionId]?.na === true : false;
+                      const anySubsidiaryInstanceOmitted = subsidiaryInstances.some((instance) => {
+                        const instanceAnswers = subsidiaryAnswersByInstance[instance.id] ?? {};
+                        return subsidiaryQuestions.some((q: any) => {
+                          const qid = String(q?.question_id ?? '').trim();
+                          return qid ? instanceAnswers[qid]?.omitted_sensitive === true : false;
+                        });
+                      });
+
                       return (
-                        <div key={group.key} className={[
-                          (normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2') ? 'space-y-1.5 rounded-lg border bg-white px-3 py-2' : 'space-y-3 rounded-xl border bg-white p-4 shadow-sm',
-                          (normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2') ? 'border-gray-300 border-l-[3px] border-l-blue-400' : 'border-gray-300',
-                          isCompanySizeGroup ? 'mx-auto max-w-[640px]' : '',
-                        ].join(' ')}>
-                          <div className="flex items-center justify-between gap-2 px-1 pb-2 text-base font-semibold text-gray-900 border-b border-gray-100">
-                            <div>{group.title}</div>
-                            <button
-                              type="button"
-                              className="rounded border border-gray-300 px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50"
-                            >
-                              Add subsidiary
-                            </button>
+                        <div key={group.key} className="space-y-2 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
+                          <div className="flex items-center justify-between gap-2 border-b border-gray-100 px-1 pb-2">
+                            <div className="text-base font-semibold text-gray-900">{group.title}</div>
+                            {subsidiaryNaQuestionId ? (
+                              <label className={`inline-flex select-none items-center gap-2 whitespace-nowrap ${anySubsidiaryInstanceOmitted ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
+                                <span className="text-xs font-normal text-gray-500">Not applicable</span>
+                                <div className={`relative ${anySubsidiaryInstanceOmitted ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
+                                  <input
+                                    type="checkbox"
+                                    checked={isSubsidiaryNa}
+                                    onChange={(e) => { void toggleNA(subsidiaryNaQuestionId, e.target.checked); }}
+                                    disabled={anySubsidiaryInstanceOmitted}
+                                    className="peer sr-only"
+                                  />
+                                  <div className="h-4 w-8 rounded-full bg-gray-300 transition-colors peer-checked:bg-blue-600 peer-disabled:opacity-50" />
+                                  <div className="absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white shadow transition-transform peer-checked:translate-x-4 peer-disabled:opacity-50" />
+                                </div>
+                              </label>
+                            ) : null}
                           </div>
 
-                          <div className="px-1 text-xs leading-relaxed text-gray-500">
-                            If you report only for your own company, mark the subsidiaries fields as Not applicable. If your report includes subsidiaries, add them below and provide their details.
-                          </div>
+                          {isSubsidiaryNa ? (
+                            <div className="px-1 py-2">
+                              <div className="w-full rounded border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-medium leading-5 text-slate-700">
+                                Marked as Not applicable (answer preserved).
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              <div className="px-1 text-xs leading-relaxed text-gray-500">
+                                {subsidiaryNaQuestionId
+                                  ? 'If your report includes subsidiaries, add them below. If not applicable, use the toggle above.'
+                                  : 'If your report includes subsidiaries, add them below and provide their details.'}
+                              </div>
 
-                          <div className="rounded border border-gray-200 bg-gray-50/60 px-2 py-2">
-                            <div className="text-sm font-semibold text-gray-800">Subsidiary 1</div>
-                          </div>
+                              {subsidiaryInstancesError ? (
+                                <div className="rounded border border-red-200 bg-red-50 px-2 py-1 text-xs text-red-700">{subsidiaryInstancesError}</div>
+                              ) : null}
+
+                              {loadingSubsidiaryInstances ? (
+                                <div className="px-1 py-1 text-xs text-gray-500">Loading subsidiaries...</div>
+                              ) : subsidiaryInstances.length > 0 ? (
+                                <div className="space-y-3">
+                                  {subsidiaryInstances.map((instance, instanceIndex) => {
+                                    const instanceLabel = `Subsidiary ${instanceIndex + 1}`;
+                                    const instanceAnswers = subsidiaryAnswersByInstance[instance.id] ?? {};
+                                    const isSubsidiaryInstanceOmitted = subsidiaryQuestions.some((q: any) => {
+                                      const qid = String(q?.question_id ?? '').trim();
+                                      return qid ? instanceAnswers[qid]?.omitted_sensitive === true : false;
+                                    });
+                                    const inputCls = 'h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400 outline-none focus:border-blue-400';
+
+                                    return (
+                                      <div key={instance.id} className="space-y-2 rounded border border-gray-200 bg-gray-50 px-2 py-2">
+                                        <div className="flex items-center justify-between gap-2">
+                                          <div className="text-xs font-semibold text-gray-900">{instanceLabel}</div>
+                                          <div className="flex items-center gap-2">
+                                            <button
+                                              type="button"
+                                              onClick={() => { void removeSubsidiaryInstance(instance.id); }}
+                                              className="cursor-pointer rounded border border-red-200 px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50"
+                                            >
+                                              Remove subsidiary
+                                            </button>
+
+                                            <div className="relative" data-subsidiary-instance-options-root>
+                                              <button
+                                                type="button"
+                                                onClick={() => setOpenSubsidiaryInstanceOptionsId((prev) => prev === instance.id ? null : instance.id)}
+                                                className="group inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
+                                                aria-label="Subsidiary options"
+                                              >
+                                                <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
+                                                  <span className="h-1 w-1 rounded-full bg-current" />
+                                                  <span className="h-1 w-1 rounded-full bg-current" />
+                                                  <span className="h-1 w-1 rounded-full bg-current" />
+                                                </span>
+                                              </button>
+
+                                              {openSubsidiaryInstanceOptionsId === instance.id ? (
+                                                <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => { void toggleSubsidiaryOmitted(instance.id, !isSubsidiaryInstanceOmitted); }}
+                                                    className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
+                                                  >
+                                                    {isSubsidiaryInstanceOmitted ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
+                                                  </button>
+                                                </div>
+                                              ) : null}
+                                            </div>
+                                          </div>
+                                        </div>
+
+                                        {isSubsidiaryInstanceOmitted ? (
+                                          <div className="rounded border border-amber-200 bg-amber-50 px-2 py-2 text-xs font-medium text-amber-800">
+                                            Subsidiary omitted due to sensitive/confidential information.
+                                          </div>
+                                        ) : (
+                                          <div className="divide-y divide-gray-100">
+                                            {subsidiaryQuestions.map((q: any) => {
+                                              const questionId = String(q?.question_id ?? '').trim();
+                                              if (!questionId) return null;
+                                              const a = instanceAnswers[questionId] ?? {};
+                                              const savingKey = `subsidiary:${instance.id}:${questionId}`;
+                                              const isSaving = savingById[savingKey] === true;
+                                              const saveError = errorById[savingKey] ?? null;
+                                              const fieldLabel = String(q?.question_text ?? q?.title ?? '').trim();
+
+                                              return (
+                                                <div key={`${instance.id}-${questionId}`} className="relative grid grid-cols-[minmax(120px,180px)_minmax(0,1fr)] items-center gap-x-3 py-1.5">
+                                                  <div className="pl-1 text-xs font-medium leading-snug text-gray-700">{fieldLabel}</div>
+                                                  <div className="min-w-0">
+                                                    <input
+                                                      type="text"
+                                                      value={a.value_text ?? ''}
+                                                      onChange={(e) => {
+                                                        const v = e.target.value;
+                                                        setSubsidiaryAnswersByInstance((prev) => ({
+                                                          ...prev,
+                                                          [instance.id]: {
+                                                            ...(prev[instance.id] ?? {}),
+                                                            [questionId]: { ...(prev[instance.id]?.[questionId] ?? {}), value_text: v },
+                                                          },
+                                                        }));
+                                                      }}
+                                                      onBlur={(e) => { void saveSubsidiaryAnswer(instance.id, q, e.target.value); }}
+                                                      className={inputCls}
+                                                      placeholder={fieldLabel}
+                                                      disabled={isSaving}
+                                                    />
+                                                    {!isSaving && saveError ? (
+                                                      <div className="mt-0.5 text-[11px] text-red-600">{saveError}</div>
+                                                    ) : null}
+                                                  </div>
+                                                </div>
+                                              );
+                                            })}
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              ) : null}
+
+                              <div className="px-1 pt-1">
+                                <button
+                                  type="button"
+                                  onClick={() => { void addSubsidiaryInstance(); }}
+                                  className="cursor-pointer rounded border border-gray-300 px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                                >
+                                  Add subsidiary
+                                </button>
+                              </div>
+                            </>
+                          )}
                         </div>
                       );
                     }
@@ -13667,7 +14337,7 @@ export default function VsmeSectionClient() {
                                                 onClick={() => { void toggleSiteOmitted(instance.id, !isSiteOmitted); }}
                                                 className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
                                               >
-                                                {isSiteOmitted ? 'Unmark site as sensitive/confidential' : 'Mark site as sensitive/confidential'}
+                                                {isSiteOmitted ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
                                               </button>
                                             </div>
                                           ) : null}
@@ -15403,7 +16073,7 @@ export default function VsmeSectionClient() {
                       return true;
                     });
 
-                    const renderedSubsidiariesBlock = subsidiariesStandalone.length > 0 ? (
+                    const renderedSubsidiariesBlock = subsidiariesStandalone.length > 0 && !subsidiaryGroup ? (
                       <div className={[
                         normalizedSectionCode === 'B1' ? 'space-y-1.5 rounded-lg border bg-white px-3 py-2' : 'space-y-3 rounded-xl border bg-white p-4 shadow-sm',
                         normalizedSectionCode === 'B1' ? 'border-gray-300 border-l-[3px] border-l-blue-400' : 'border-gray-300',
