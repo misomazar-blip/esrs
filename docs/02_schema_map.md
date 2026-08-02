@@ -446,6 +446,7 @@ Key fields:
 - section_code
 - vsme_datapoint_id
 
+
 Additional UX metadata:
 
 - guidance_text
@@ -483,6 +484,26 @@ Additional clarification:
 Standalone rendering, grouped rendering, composite rendering, and repeatable rendering are all UI interpretations of the catalog.
 
 They do not change the fact that `disclosure_question` remains the atomic question/datapoint prompt model.
+
+### section_code ownership
+
+`section_code` is an application section ownership identifier.
+
+It is not limited to official EFRAG chapter names.
+
+The application may introduce additional first-class sections when this results
+in cleaner ownership of rendering, navigation, completion and export.
+
+Current examples:
+
+- BGEA
+- BENA
+- BSOA
+- BGOA
+
+These sections own the four "Disclosure of any other..." datapoints.
+
+Visible section names are a presentation concern and may differ from the
 
 ---
 
@@ -747,6 +768,16 @@ Includes sections:
 `B*`
 
 These sections contain the baseline VSME dataset.
+
+This intentionally includes application-owned B sections such as:
+
+- BGEA
+- BENA
+- BSOA
+- BGOA
+
+Core scope is therefore derived from application section ownership rather than
+strictly from official EFRAG chapter names.
 
 ---
 
@@ -1383,6 +1414,14 @@ These metadata tables and local models shape the UX, not the authoritative compl
 
 Displayed section totals must come from CTA/progress dataset, not local raw question counts.
 
+
+Additional Information sections use the same page architecture as every other
+section.
+
+The only presentation difference is that the UI may replace internal
+application section codes with user-friendly display names.
+
+This does not affect routing, persistence or completion logic.
 ---
 
 ## Report Settings page
@@ -1489,6 +1528,31 @@ For rendering within a section, the UI may construct an internal render model th
 This affects presentation only.
 
 It must not redefine authoritative completion totals.
+
+### Additional Information sections
+
+The four "Disclosure of any other..." datapoints are implemented as native
+application sections.
+
+Current section ownership:
+
+- BGEA → Additional information — General
+- BENA → Additional information — Environment
+- BSOA → Additional information — Social
+- BGOA → Additional information — Governance
+
+These sections participate in:
+
+- routing
+- section navigation
+- CTA/progress
+- render scope
+- export
+
+exactly like standard B/C sections.
+
+No virtual sections, synthetic completion buckets or cross-section rendering
+are used.
 
 ---
 

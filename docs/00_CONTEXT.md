@@ -81,6 +81,8 @@ A question/datapoint is considered in scope if:
 
 report.framework = 'VSME'
 included by report.vsme_mode
+Application-specific section codes (for example BGEA, BENA, BSOA and BGOA)
+are treated identically to standard B sections for Core scope evaluation.
 OR included via selected datapoint packs (report.vsme_pack_codes)
 user has topic permission (enforced via RLS)
 activation rules evaluate to ACTIVE
@@ -215,6 +217,20 @@ the absence of current visible value must not be confused with permission to rep
 Questions are defined in:
 
 disclosure_question
+
+Questions are owned by their application section through
+disclosure_question.section_code.
+
+The application may introduce additional navigation sections that are not
+official EFRAG chapter names when this results in cleaner ownership of
+rendering, navigation, completion and export.
+
+Example:
+
+BGEA
+BENA
+BSOA
+BGOA
 
 Each question contains:
 
@@ -608,6 +624,12 @@ This guarantees:
 consistent progress
 correct exclusion of technical datapoints
 deterministic completion counts.
+
+Section display names are a presentation concern.
+
+Internal application section codes may be replaced by user-friendly labels
+during rendering while preserving the original section_code for routing,
+completion, navigation and persistence.
 
 17. Render Dataset vs Completion Dataset (CRITICAL)
 

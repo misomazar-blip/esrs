@@ -627,6 +627,39 @@ section render logic
 
 Fix rendering logic, not scope logic.
 
+6.51 Additional Information display mismatch
+
+Symptoms:
+
+- Additional Information section displays raw code (BGEA/BENA/BSOA/BGOA)
+- sticky header and Sections panel show different titles
+- routing works but displayed section name is incorrect
+
+Check:
+
+section_code
+display-name override mapping
+header rendering
+Sections panel rendering
+
+Verify:
+
+routing still uses the original section_code
+
+Display names are presentation-only.
+
+Expected labels:
+
+Additional information — General
+Additional information — Environment
+Additional information — Social
+Additional information — Governance
+
+Do not change section_code values.
+
+Do not use display labels for routing, completion,
+navigation or persistence.
+
 6.6 Composite card mismatch
 
 Symptoms:

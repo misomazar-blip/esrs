@@ -1216,6 +1216,15 @@ Additional clarification:
 
 Provenance metadata such as source belongs to disclosure_answer and must not be inferred from disclosure_question or from UI-only state.
 
+Additional Information ownership clarification:
+
+Application-owned sections (for example BGEA, BENA, BSOA and BGOA) do not
+introduce any special answer storage behavior.
+
+Answers belonging to these sections use the same disclosure_answer contract,
+typed value storage rules, answer-state priority, metadata handling and
+completion semantics as every other VSME section.
+
 ---
 
 # 14. Support / Debug Views (Settings Page)
@@ -1252,6 +1261,12 @@ Omitted > N/A > Answered > Missing
 Important clarification:
 
 If the debug panel shows stored rows for INACTIVE datapoints, those rows are for inspection only and must not be interpreted as evidence that the datapoint currently counts toward completion.
+
+For application-owned sections, debug views should continue to display the
+underlying section_code (for example BGEA or BENA).
+
+User-friendly section titles are a presentation concern and must not replace
+the stored section_code in diagnostic or developer tooling.
 
 ---
 

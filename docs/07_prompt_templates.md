@@ -35,6 +35,9 @@ Non-negotiables:
 - UI must never reinterpret Omitted / N/A semantics independently of DB/RPC contracts
 - Technical / structural datapoints may exist in render dataset but must not automatically be treated as standalone user-facing question cards
 - Questionnaire metadata tables shape UX only
+- section_code is an application ownership identifier, not necessarily an official EFRAG chapter code
+- UI may replace internal section codes with user-friendly display names
+- display names must never be used for routing, persistence, CTA lookup or export
 - Cross-section derived datapoints remain part of disclosure_answer snapshot semantics if persisted
 - Only ACTIVE datapoints participate in completion/progress totals
 - INACTIVE datapoints must not be counted as Missing or Completed
@@ -188,6 +191,9 @@ Constraints:
 - Preserve non-destructive inactive child behavior
 - Minimal change limited to this file
 nd Patch Requ
+- Preserve application section ownership.
+- Do not change section_code values to achieve UI changes.
+- Prefer centralized display-name mappings over scattered conditional rendering.
 
 Goal:
 
@@ -364,6 +370,8 @@ Constraints:
 - must not directly affect progress
 - must remain read-only in UI
 - must respect enforce_vsme_question_type_match trigger
+- section_code changes affect application section ownership and navigation
+- visible section names are a UI concern and must not be stored in disclosure_question
 
 Return:
 

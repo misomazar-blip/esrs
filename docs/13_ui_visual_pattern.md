@@ -135,6 +135,12 @@ Rules:
 Must visually match a group card
 MUST include blue left accent
 
+Standalone narrative disclosures such as Additional Information follow this
+pattern.
+
+Input type may differ (for example textarea instead of text input), but the
+overall shell and visual hierarchy remain unchanged.
+
 2.4 Repeatable Block Pattern
 
 Used for repeatable entity collections inside the Form Layer.
@@ -1888,3 +1894,72 @@ already established in:
 B11 must not introduce a separate governance-specific visual language.
 
 Question numbering may be visually suppressed using the existing neutral decorative placeholder pattern rather than a visible question index.
+
+31. Additional Information Visual Pattern
+
+The four "Disclosure of any other..." datapoints are presented as standalone
+narrative sections.
+
+Current visible section titles:
+
+- Additional information — General
+- Additional information — Environment
+- Additional information — Social
+- Additional information — Governance
+
+These sections use the canonical standalone-question visual language.
+
+No dedicated visual component family is introduced.
+
+31.1 Question Card Pattern
+
+The disclosure uses the canonical standalone question-card shell.
+
+Required characteristics:
+
+- blue left accent
+- canonical border radius
+- canonical spacing
+- canonical typography
+- standard internal completion indicator
+- advanced actions menu
+- standard N/A placement
+
+No additional wrapper is introduced.
+
+31.2 Input Pattern
+
+The disclosure uses a multiline textarea.
+
+Rules:
+
+- textarea replaces the standard single-line input
+- textarea follows the same input family
+- no dropdown/select control
+- no custom narrative widget
+- same spacing rhythm as other questions
+
+The textarea is intended for longer narrative disclosures while remaining part
+of the standard form language.
+
+31.3 Section Title Pattern
+
+The UI intentionally hides internal application section codes.
+
+Visible titles:
+
+- Additional information — General
+- Additional information — Environment
+- Additional information — Social
+- Additional information — Governance
+
+Internal identifiers remain implementation details.
+
+Display names must not influence:
+
+- routing
+- completion
+- navigation
+- persistence
+- export
+

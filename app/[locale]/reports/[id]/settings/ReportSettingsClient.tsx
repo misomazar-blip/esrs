@@ -23,10 +23,14 @@ const GROUP_ORDER = ['General Information', 'Environment', 'Social', 'Governance
 
 const SECTION_GROUP_OVERRIDE: Record<string, SectionGroup> = {
   B1: 'General Information', B2: 'General Information', C1: 'General Information', C2: 'General Information',
+  BGEA: 'General Information',
   B3: 'Environment', B4: 'Environment', B5: 'Environment', B6: 'Environment', B7: 'Environment',
   C3: 'Environment', C4: 'Environment',
+  BENA: 'Environment',
   B8: 'Social', B9: 'Social', B10: 'Social', C5: 'Social', C6: 'Social', C7: 'Social',
+  BSOA: 'Social',
   B11: 'Governance', C8: 'Governance', C9: 'Governance',
+  BGOA: 'Governance',
 };
 
 function resolveSectionGroup(sc: string): SectionGroup {

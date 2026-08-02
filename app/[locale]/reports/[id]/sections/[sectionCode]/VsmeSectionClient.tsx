@@ -240,7 +240,10 @@ const OMITTED_DISCLOSURES_NONE_TEXT = 'None';
 
 const OMITTED_DISCLOSURES_SECTION_ORDER = [
   'B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7', 'B8', 'B9', 'B10', 'B11',
-  'C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7', 'C8', 'C9',
+  'C1', 'C2', 'BGEA',
+  'C3', 'C4', 'BENA',
+  'C5', 'C6', 'C7', 'BSOA',
+  'C8', 'C9', 'BGOA',
 ];
 
 const OMITTED_DISCLOSURES_SECTION_LABELS: Record<string, string> = {
@@ -257,13 +260,17 @@ const OMITTED_DISCLOSURES_SECTION_LABELS: Record<string, string> = {
   B11: 'B11 – Convictions and fines for corruption and bribery',
   C1: 'C1 – Strategy: Business Model and Sustainability – Related Initiatives',
   C2: 'C2 – Description of practices, policies and future initiatives for transitioning towards a more sustainable economy',
+  BGEA: 'Additional information – General',
   C3: 'C3 – GHG reduction targets and climate transition',
   C4: 'C4 – Climate risks',
+  BENA: 'Additional information – Environmental',
   C5: 'C5 – Additional (general) workforce characteristics',
   C6: 'C6 – Additional own workforce information - Human rights policies and processes',
   C7: 'C7 – Severe negative human rights incidents',
+  BSOA: 'Additional information – Social',
   C8: 'C8 – Revenues from certain sectors and exclusion from EU reference benchmarks',
   C9: 'C9 – Gender diversity ratio in the governance body',
+  BGOA: 'Additional information – Governance',
 };
 
 const REPEATABLE_SITES_GROUP_CODES = new Set(['LIST_OF_SITES', 'SITES']);
@@ -335,6 +342,23 @@ const B9_FATALITIES_DATAPOINT_ID = 'NUMBEROFFATALITIESASARESULTOFWORKRELATEDINJU
 const B9_HOURS_PER_FTE_DATAPOINT_ID = 'NUMBEROFHOURSWORKEDBYONEFULLTIMEEMPLOYEEINREPORTINGPERIOD';
 const B9_ACCIDENT_RATE_DATAPOINT_ID = 'RATEOFRECORDABLEWORKRELATEDACCIDENTSINTHEREPORTINGPERIOD';
 const B9_HOURS_PER_FTE_DEFAULT = 2000;
+const DISCLOSURE_OTHER_GENERAL_DATAPOINT_ID      = 'DISCLOSUREOFANYOTHERGENERALANDORENTITYSPECIFICINFORMATION';
+const DISCLOSURE_OTHER_ENVIRONMENTAL_DATAPOINT_ID = 'DISCLOSUREOFANYOTHERENVIRONMENTALANDORENTITYSPECIFICENVIRONMENTALDISCLOSURES';
+const DISCLOSURE_OTHER_SOCIAL_DATAPOINT_ID        = 'DISCLOSUREOFANYOTHERSOCIALANDORENTITYSPECIFICSOCIALDISCLOSURES';
+const DISCLOSURE_OTHER_GOVERNANCE_DATAPOINT_ID    = 'DISCLOSUREOFANYOTHERGOVERNANCEANDORENTITYSPECIFICGOVERNANCEDISCLOSURES';
+const DISCLOSURE_OTHER_DATAPOINT_IDS = new Set([
+  DISCLOSURE_OTHER_GENERAL_DATAPOINT_ID,
+  DISCLOSURE_OTHER_ENVIRONMENTAL_DATAPOINT_ID,
+  DISCLOSURE_OTHER_SOCIAL_DATAPOINT_ID,
+  DISCLOSURE_OTHER_GOVERNANCE_DATAPOINT_ID,
+]);
+const ADDITIONAL_INFO_SECTION_CODES = new Set(['BGEA', 'BENA', 'BSOA', 'BGOA']);
+const SECTION_DISPLAY_NAME_OVERRIDES: Record<string, string> = {
+  BGEA: 'Additional information — General',
+  BENA: 'Additional information — Environment',
+  BSOA: 'Additional information — Social',
+  BGOA: 'Additional information — Governance',
+};
 const B10_MINIMUM_WAGE_DATAPOINT_ID = 'EMPLOYEESRECEIVEPAYEQUALORABOVEMINIMUMWAGEDETERMINEDBYNATIONALLAWORCOLLECTIVEAGREEMENT';
 const B10_PAY_GAP_DATAPOINT_ID = 'PERCENTAGEGAPINPAYBETWEENFEMALEANDMALEEMPLOYEES';
 const B10_COLLECTIVE_BARGAINING_DATAPOINT_ID = 'PERCENTAGEOFEMPLOYEESCOVEREDBYCOLLECTIVEBARGAININGAGREEMENTS';
@@ -578,6 +602,7 @@ const SECTION_GROUP_OVERRIDE: Record<string, SectionGroup> = {
   B2: 'General Information',
   C1: 'General Information',
   C2: 'General Information',
+  BGEA: 'General Information',
 
   B3: 'Environment',
   B4: 'Environment',
@@ -586,6 +611,7 @@ const SECTION_GROUP_OVERRIDE: Record<string, SectionGroup> = {
   B7: 'Environment',
   C3: 'Environment',
   C4: 'Environment',
+  BENA: 'Environment',
 
   B8: 'Social',
   B9: 'Social',
@@ -593,9 +619,12 @@ const SECTION_GROUP_OVERRIDE: Record<string, SectionGroup> = {
   C5: 'Social',
   C6: 'Social',
   C7: 'Social',
+  BSOA: 'Social',
+
   B11: 'Governance',
   C8: 'Governance',
   C9: 'Governance',
+  BGOA: 'Governance',
 };
 
 function isSectionGroup(value: string): value is SectionGroup {
@@ -631,6 +660,7 @@ export default function VsmeSectionClient() {
 
   const sectionMeta = VSME_SECTION_META[sectionCode];
   const sectionTitle = sectionMeta?.title || sectionCode;
+  const sectionDisplayTitle = SECTION_DISPLAY_NAME_OVERRIDES[normalizedSectionCode] ?? `${sectionCode} — ${sectionTitle}`;
 
   // State
   const [allQuestions, setAllQuestions] = useState<VsmeQuestion[]>([]);
@@ -12420,7 +12450,8 @@ export default function VsmeSectionClient() {
       const isTrainingOther = matchesB10Datapoint(q, B10_TRAINING_OTHER_GENDER_DATAPOINT_ID);
       const isTrainingNonReported = matchesB10Datapoint(q, B10_TRAINING_NON_REPORTED_GENDER_DATAPOINT_ID);
       const isTurnoverArtifact = matchesB10Datapoint(q, B8_EMPLOYEE_TURNOVER_RATE_DATAPOINT_ID);
-      return !isMinimumWage && !isPayGap && !isCollective && !isTrainingMale && !isTrainingFemale && !isTrainingOther && !isTrainingNonReported && !isTurnoverArtifact;
+      const isDisclosureOther = matchesB10Datapoint(q, DISCLOSURE_OTHER_SOCIAL_DATAPOINT_ID);
+      return !isMinimumWage && !isPayGap && !isCollective && !isTrainingMale && !isTrainingFemale && !isTrainingOther && !isTrainingNonReported && !isTurnoverArtifact && !isDisclosureOther;
     });
 
     return (
@@ -12757,7 +12788,8 @@ export default function VsmeSectionClient() {
         || normalizedQuestionCode === B1_SUSTAINABILITY_CERTIFICATIONS_DATAPOINT_ID
       )
     );
-    const isTextarea = inputVariant === 'textarea' || isB1SustainabilityCertificationsQuestion;
+    const isDisclosureOtherNarrativeQuestion = DISCLOSURE_OTHER_DATAPOINT_IDS.has(normalizedQuestionDatapointId);
+    const isTextarea = inputVariant === 'textarea' || isB1SustainabilityCertificationsQuestion || isDisclosureOtherNarrativeQuestion;
     const textareaRowsRaw = Number(q?.config_jsonb?.textarea_rows);
     const textareaRows = isB1SustainabilityCertificationsQuestion
       ? 4
@@ -13989,7 +14021,7 @@ export default function VsmeSectionClient() {
                             <span className={[
                               'leading-tight',
                                'text-sm font-normal text-gray-900',
-                            ].join(' ')}>{section.code} — {section.title}</span>
+                            ].join(' ')}>{SECTION_DISPLAY_NAME_OVERRIDES[section.code] ?? `${section.code} — ${section.title}`}</span>
                           </Link>
                           <div className="grid grid-cols-[64px_40px] gap-x-2 shrink-0 text-right tabular-nums">
                             <div className="text-xs font-normal text-gray-500">{section.completed}/{section.total}</div>
@@ -14010,7 +14042,7 @@ export default function VsmeSectionClient() {
         <div className="sticky top-16 z-50 mb-4 mx-auto max-w-[640px] bg-white backdrop-blur-sm border-b border-gray-300">
           <div className="flex items-center justify-between px-3 py-2">
             <div className="min-w-0 text-base font-semibold text-gray-900 truncate">
-              {sectionCode} — {sectionTitle}
+              {sectionDisplayTitle}
             </div>
             <button
               type="button"
@@ -14076,6 +14108,23 @@ export default function VsmeSectionClient() {
                   : orderedQuestions,
                 sectionQuestions as any[],
               )
+            ) : ADDITIONAL_INFO_SECTION_CODES.has(normalizedSectionCode) ? (
+              (() => {
+                const question = (sectionQuestions as any[])[0] ?? null;
+                if (!question) return (
+                  <div className="bg-yellow-50 border border-yellow-200 rounded p-4 text-yellow-900">
+                    No question found for this section.
+                  </div>
+                );
+                return (
+                  <ul className="mx-auto max-w-[640px] space-y-2">
+                    {renderQuestionCard(question, 0, 1, 'full', {
+                      hideProgressCounter: true,
+                      showProgressPlaceholder: true,
+                    })}
+                  </ul>
+                );
+              })()
             ) : isBSection && b1GroupedRenderModel?.hasMetadata && sectionRenderModel ? (
               <div className={(normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2') ? 'mx-auto max-w-[640px] space-y-4' : (normalizedSectionCode === 'B11' ? 'mx-auto max-w-[640px] space-y-8' : 'space-y-8')}>
                 {(() => {
@@ -17009,7 +17058,10 @@ export default function VsmeSectionClient() {
 
                     const b6WithdrawalQuestions = allB6Questions.filter((q: any) => classifyB6Question(q) === 'withdrawal');
                     const b6ProcessQuestions = allB6Questions.filter((q: any) => classifyB6Question(q) === 'processes');
-                    const b6OtherQuestions = allB6Questions.filter((q: any) => classifyB6Question(q) === 'other');
+                    const b6OtherQuestions = allB6Questions.filter((q: any) =>
+                      classifyB6Question(q) === 'other' &&
+                      normalizeDatapointId(q?.vsme_datapoint_id) !== DISCLOSURE_OTHER_ENVIRONMENTAL_DATAPOINT_ID
+                    );
 
                     const b6QuestionIndexById: Record<string, number> = {};
                     allB6Questions.forEach((q: any, idx: number) => {
@@ -17084,7 +17136,10 @@ export default function VsmeSectionClient() {
                       !!q?.config_jsonb?.b2_policy_role;
 
                     const policyQuestions = allB2Questions.filter(isPolicyQuestion);
-                    const nonPolicyQuestions = allB2Questions.filter((q: any) => !isPolicyQuestion(q));
+                    const nonPolicyQuestions = allB2Questions.filter((q: any) =>
+                      !isPolicyQuestion(q) &&
+                      normalizeDatapointId(q?.vsme_datapoint_id) !== DISCLOSURE_OTHER_GENERAL_DATAPOINT_ID
+                    );
 
                     type B2PolicyTopicRow = {
                       topicKey: string;
@@ -17831,7 +17886,9 @@ export default function VsmeSectionClient() {
                   });
 
                   const standaloneStartIndex = runningIndex;
-                  const standaloneForGenericRender = normalizedSectionCode === 'B5' ? filteredStandaloneQuestions : standaloneQuestions;
+                  const standaloneForGenericRender = (
+                    normalizedSectionCode === 'B5' ? filteredStandaloneQuestions : standaloneQuestions
+                  ) as any[];
 
                   const renderedStandalone = standaloneForGenericRender.length > 0 ? (
                     <ul className="space-y-2">

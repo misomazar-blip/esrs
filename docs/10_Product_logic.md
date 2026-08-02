@@ -524,6 +524,21 @@ General Information
 → B1 – Basis for preparation
 → B2 – Practices, policies & future initiatives
 
+Application-owned sections may use user-friendly display titles instead of
+their internal section identifiers.
+
+Current examples:
+
+- Additional information — General
+- Additional information — Environment
+- Additional information — Social
+- Additional information — Governance
+
+This is a presentation decision only.
+
+Navigation, routing and completion continue to use the underlying application
+section identifiers.
+
 Sections can be expanded or collapsed.
 
 Section visibility rules:
@@ -869,6 +884,12 @@ Sections with:
 must not appear in navigation.
 
 Prev / Next navigation must follow the same in-scope section list.
+
+Application-owned sections participate in visibility using the same rules as
+standard reporting sections.
+
+If an Additional Information section has completion-eligible questions,
+it appears in navigation and progress exactly like any other section.
 
 18. Deterministic Scope
 
@@ -1803,6 +1824,15 @@ The summary is generated from current disclosure_answer rows where:
 value_jsonb.omitted_sensitive = true
 
 The summary intentionally displays reporting sections rather than technical datapoint identifiers.
+Application-owned Additional Information sections are displayed using their
+user-facing titles.
+
+Example:
+
+Additional information — Environment
+
+Internal application section codes (for example BENA) must not be exposed in
+the omitted summary.
 
 25. Repeatable Entity Product Pattern
 
@@ -2987,5 +3017,39 @@ Both datapoints support normal answer-state behavior:
 Completion semantics follow standard CTA v2 rules.
 
 B11 completion total = 2.
+
+25.12 Additional Information Product Pattern
+
+The four VSME "Disclosure of any other..." datapoints are presented as
+independent product sections.
+
+Current sections:
+
+- Additional information — General
+- Additional information — Environment
+- Additional information — Social
+- Additional information — Governance
+
+These sections use normal section navigation, completion tracking and
+report persistence.
+
+Each section currently contains a single narrative disclosure.
+
+Rendering uses the standard question-card layout.
+
+The input control is a multiline textarea to support longer narrative
+disclosures.
+
+The sections participate in completion exactly like every other reporting
+section.
+
+Answer-state semantics remain unchanged:
+
+- Answered
+- N/A
+- Omitted
+- Missing
+
+Completion authority remains CTA v2.
 
 END OF DOCUMENT

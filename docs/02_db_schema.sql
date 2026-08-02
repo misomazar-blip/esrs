@@ -192,6 +192,15 @@
 --
 -- These columns are editable from the Report Settings page and drive
 -- deterministic render-scope computation in RPC functions.
+--
+ Core scope is currently derived from application section ownership.
+--
+-- Current Core rule:
+--   disclosure_question.section_code LIKE 'B%'
+--
+-- This intentionally includes application-owned sections such as
+-- BGEA, BENA, BSOA and BGOA.
+
 
 -- Columns (confirmed)
 -- id uuid pk default gen_random_uuid()
@@ -271,6 +280,19 @@
 -- - Some disclosure_question rows represent helper / member / structural datapoints used by grouped UI flows.
 -- - question.answer_type determines the correct disclosure_answer typed value column.
 -- - UI widget choice may be richer than answer_type, e.g. select rendered from config_jsonb.allowed_values while storage remains value_text.
+-- section_code is an application section ownership identifier.
+-- It is not limited to official EFRAG chapter names.
+--
+-- Current application-owned sections include:
+--   BGEA
+--   BENA
+--   BSOA
+--   BGOA
+--
+-- These participate in routing, CTA, navigation and export exactly like
+-- standard B/C sections.
+--
+-- Visible section names are a UI concern and may differ from section_code.
 
 -- Constraints (confirmed subset)
 -- PRIMARY KEY (id)
@@ -683,6 +705,9 @@
 -- - CTA/progress totals are authoritative for displayed section counts
 -- - frontend must not override them by recomputing totals from raw render rows
 -- - source metadata does not affect completion classification
+-- Application-owned sections participate in CTA exactly like standard
+-- sections.
+-- No synthetic completion buckets or virtual sections are used.
 
 -- get_vsme_ctas_for_report(report_id)
 -- -----------------------------------

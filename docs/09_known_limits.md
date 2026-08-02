@@ -846,6 +846,42 @@ completion
 
 export
 
+19b) Additional Information application sections
+The four VSME "Disclosure of any other..." datapoints are intentionally
+implemented as application-owned sections rather than using the original
+EFRAG chapter ownership.
+
+Current application sections:
+
+- BGEA
+- BENA
+- BSOA
+- BGOA
+
+Current rationale:
+
+- native section ownership
+- native routing
+- native CTA ownership
+- native navigation
+- native export ownership
+
+Known limitation:
+
+These section codes are internal application identifiers and therefore differ
+from official EFRAG section names.
+
+The UI intentionally hides these codes and displays user-friendly section
+titles instead.
+
+Future direction:
+
+If future taxonomy versions introduce official section identifiers for these
+disclosures, the application ownership model may be revisited.
+
+Until then:
+
+Application section ownership remains authoritative.
 
 
 20) Stored answer vs effective state

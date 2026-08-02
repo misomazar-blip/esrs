@@ -95,6 +95,10 @@ const SECTION_TO_TOPIC: Record<string, TopicKey> = {
   B9: "social",
   B10: "social",
   B11: "governance",
+  BGEA: "general",
+  BENA: "environmental",
+  BSOA: "social",
+  BGOA: "governance",
 };
 
 const TOPIC_TITLES: Record<TopicKey, string> = {

@@ -257,6 +257,18 @@ pack expansion via vsme_datapoint_pack
 
 No client-side scope logic is allowed.
 
+Application-owned sections participate in render scope exactly like standard
+VSME sections.
+
+Current examples include:
+
+- BGEA
+- BENA
+- BSOA
+- BGOA
+
+No special-case render logic or virtual section expansion is required.
+
 Where interaction logic or parent / child logic is in effect, the render dataset may still contain rows required for deterministic rendering while UI decides visibility using authoritative metadata and interaction rules.
 
 Current implementation note:
@@ -1329,6 +1341,19 @@ Displayed totals must come from this RPC, not from client-side recomputation ove
 Dataset Authority
 
 get_vsme_ctas_for_report_v2 is completion-aware and is not identical to the raw render dataset.
+
+Completion aggregation is based on application section ownership.
+
+Application-owned sections such as:
+
+- BGEA
+- BENA
+- BSOA
+- BGOA
+
+participate in CTA aggregation exactly like ordinary B/C sections.
+
+No synthetic completion buckets are used.
 
 Current counted-scope logic is based on the render/question dataset with additional exclusions.
 
@@ -2592,6 +2617,19 @@ left: Sections
 right: Completion
 
 No alternative global total should be shown there unless it is CTA-derived.
+
+Visible section titles are a presentation concern.
+
+The UI may replace internal application section codes with user-friendly
+display names while preserving the original section_code for:
+
+- routing
+- CTA lookup
+- navigation
+- export
+- persistence
+
+Display-name overrides must not affect RPC contracts.
 
 10. Security Model
 

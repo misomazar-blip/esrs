@@ -154,6 +154,22 @@ core_plus
 comprehensive
 → core + questions where section_code LIKE C%
 
+Application section codes are intentionally included in this scope model.
+
+In particular:
+
+BGEA → Additional information — General
+BENA → Additional information — Environment
+BSOA → Additional information — Social
+BGOA → Additional information — Governance
+
+These are first-class application sections whose section_code values match B%.
+
+They are therefore available in Core without requiring special activation
+overrides or client-side scope logic.
+
+The underlying VSME datapoints remain unchanged.
+
 Important UI rule:
 
 UI must never infer scope from static metadata alone.
@@ -252,6 +268,28 @@ example_answer
 config_jsonb
 
 These are informational only and never stored in disclosure_answer.
+
+Additional section ownership rule:
+
+disclosure_question.section_code is an application section ownership and
+navigation identifier.
+
+It is not required to map 1:1 to an official EFRAG chapter code.
+
+The application may introduce first-class section codes when this provides
+cleaner ownership of rendering, completion, navigation and export.
+
+Current example:
+
+BGEA
+BENA
+BSOA
+BGOA
+
+These section codes own the four "Disclosure of any other..." datapoints.
+
+This avoids cross-section rendering and keeps each question owned by the
+same section across render, CTA, navigation and export layers.
 
 3.6 Company profile vs report answers
 
@@ -752,6 +790,26 @@ Specialized wrappers may exist for individual datasets
 (Country, NACE, Waste Type, Pollutant),
 but all follow the same lookup architecture.
 
+Additional Information sections:
+
+The four "Disclosure of any other..." datapoints use native section
+ownership rather than virtual or cross-section rendering.
+
+Current section ownership:
+
+BGEA → General
+BENA → Environment
+BSOA → Social
+BGOA → Governance
+
+These sections use the normal render dataset and normal section routing.
+
+No virtual section codes, synthetic CTA buckets, cross-section question
+injection, or local completion calculation are used.
+
+The current question renderer uses a textarea because these datapoints are
+narrative disclosures.
+
 7. Composite / multi-member datapoint pattern
 
 Some VSME datapoints use a composite rendering pattern.
@@ -1161,6 +1219,32 @@ Important:
 Displayed section totals may differ from raw render dataset row counts.
 
 This is expected and correct.
+
+Section identity and section display name are separate concerns.
+
+Internal application section codes may use explicit UI display-name
+overrides while retaining the original section_code for all system logic.
+
+Current overrides:
+
+BGEA → Additional information — General
+BENA → Additional information — Environment
+BSOA → Additional information — Social
+BGOA → Additional information — Governance
+
+The internal codes BGEA / BENA / BSOA / BGOA must not be exposed to
+end users.
+
+Official VSME section codes such as B1–B11 and C1–C9 remain visible.
+
+Display-name overrides must not change:
+
+routing
+CTA ownership
+section grouping
+ordering
+persistence
+export ownership
 
 12. Section navigation
 

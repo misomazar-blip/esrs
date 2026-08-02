@@ -1,4 +1,5 @@
 import { DisclosureAnswerRow, getStatus, isNaRow } from '@/lib/vsme/answers/answerState';
+import { VSME_SECTION_META } from '@/config/vsmeSections';
 
 export function renderVsmeHtml({ questions, answers, completion_pct }: {
   questions: any[];
@@ -22,7 +23,8 @@ export function renderVsmeHtml({ questions, answers, completion_pct }: {
   });
 
   Object.entries(sectionMap).forEach(([section, qs]) => {
-    html += `<h2>${section}</h2>`;
+    const sectionTitle = VSME_SECTION_META[section]?.title ?? section;
+    html += `<h2>${sectionTitle}</h2>`;
     html += `<table border='1' cellpadding='4' style='border-collapse:collapse;width:100%'>`;
     html += `<tr><th>#</th><th>Code</th><th>Question</th><th>Answer</th><th>Unit</th></tr>`;
     qs.forEach((q, idx) => {
