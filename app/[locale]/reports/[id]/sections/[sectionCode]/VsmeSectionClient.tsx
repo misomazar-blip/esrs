@@ -12,6 +12,8 @@ import FormattedNumberInput from '@/components/FormattedNumberInput';
 import { formatNumericDisplay } from '@/lib/formatNumericDisplay';
 import type { VsmeQuestion } from '@/types/vsme';
 import { VSME_SECTION_META } from '@/config/vsmeSections';
+import { getAnswerStatePolicy } from '@/lib/vsme/answerStatePolicy';
+import { NaToggle, OmitMenuAction } from '@/components/vsme/AnswerStateControls';
 
 const b4PollutantInputStyle = {
   height: '2rem',
@@ -2694,6 +2696,22 @@ export default function VsmeSectionClient() {
   const saveB7RelevantMaterialsTableNa = useCallback(async (nextNa: boolean) => {
     if (!reportId) return false;
 
+    if (nextNa) {
+      const relevantB7MaterialQuestions = (sectionQuestions as any[]).filter((q: any) => {
+        const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
+        return (
+          datapointId === B7_MATERIAL_NAME_DATAPOINT_ID
+          || datapointId === B7_MATERIAL_WEIGHT_DATAPOINT_ID
+          || datapointId === B7_MATERIAL_VOLUME_DATAPOINT_ID
+          || B7_MATERIAL_DERIVED_TOTAL_DATAPOINT_IDS.includes(datapointId as any)
+        );
+      });
+      if (!relevantB7MaterialQuestions.every((q: any) => getAnswerStatePolicy(q).allowNa)) {
+        console.error('saveB7RelevantMaterialsTableNa blocked: not all materials table questions allow_na');
+        return false;
+      }
+    }
+
     const supabase = createSupabaseBrowserClient();
     const repeatableQuestionIds: string[] = [];
     const derivedTotalQuestionIds: string[] = [];
@@ -3043,6 +3061,23 @@ export default function VsmeSectionClient() {
 
   const saveB7WasteGeneratedTableNa = useCallback(async (nextNa: boolean) => {
     if (!reportId) return false;
+
+    if (nextNa) {
+      const relevantB7WasteQuestions = (sectionQuestions as any[]).filter((q: any) => {
+        const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
+        return (
+          datapointId === B7_DIVERTED_MASS_DATAPOINT_ID
+          || datapointId === B7_DISPOSAL_MASS_DATAPOINT_ID
+          || datapointId === B7_DIVERTED_VOLUME_DATAPOINT_ID
+          || datapointId === B7_DISPOSAL_VOLUME_DATAPOINT_ID
+          || B7_DERIVED_TOTAL_DATAPOINT_IDS.includes(datapointId as any)
+        );
+      });
+      if (!relevantB7WasteQuestions.every((q: any) => getAnswerStatePolicy(q).allowNa)) {
+        console.error('saveB7WasteGeneratedTableNa blocked: not all waste table questions allow_na');
+        return false;
+      }
+    }
 
     const supabase = createSupabaseBrowserClient();
     const repeatableQuestionIds: string[] = [];
@@ -6316,6 +6351,11 @@ export default function VsmeSectionClient() {
   ) => {
     if (!reportId || !instanceId) return;
 
+    if (nextOmitted && !siteQuestions.every((question: any) => getAnswerStatePolicy(question).allowOmit)) {
+      console.error('toggleSiteOmitted blocked: not all site questions allow_omit');
+      return;
+    }
+
     const questionIds = siteQuestions
       .map((question: any) => String(question?.question_id ?? '').trim())
       .filter(Boolean);
@@ -6475,6 +6515,11 @@ export default function VsmeSectionClient() {
   const toggleSubsidiaryOmitted = useCallback(async (instanceId: string, nextOmitted: boolean) => {
     if (!reportId || !instanceId) return;
 
+    if (nextOmitted && !subsidiaryQuestions.every((question: any) => getAnswerStatePolicy(question).allowOmit)) {
+      console.error('toggleSubsidiaryOmitted blocked: not all subsidiary questions allow_omit');
+      return;
+    }
+
     const questionIds = subsidiaryQuestionIds;
     if (questionIds.length === 0) return;
 
@@ -6522,7 +6567,7 @@ export default function VsmeSectionClient() {
         return next;
       });
     }
-  }, [refreshCta, reportId, subsidiaryQuestionIds]);
+  }, [refreshCta, reportId, subsidiaryQuestionIds, subsidiaryQuestions]);
 
   const saveSubsidiaryAnswer = useCallback(async (
     instanceId: string,
@@ -7479,6 +7524,12 @@ export default function VsmeSectionClient() {
     const currentQuestion = (allQuestions as any[]).find(
       (q: any) => String(q?.question_id ?? '') === questionId,
     );
+
+    if (nextNa && !getAnswerStatePolicy(currentQuestion).allowNa) {
+      console.error('toggleNA blocked: allow_na is false for this question', questionId);
+      return;
+    }
+
     const previousState = resolveAnswerState(currentQuestion, answersById[questionId]);
 
     if (nextNa) {
@@ -7714,6 +7765,16 @@ export default function VsmeSectionClient() {
     if (!reportId) return;
     const clearNaOnMark = options?.clearNaOnMark === true;
 
+    if (nextSensitive) {
+      const questionForPolicy = (allQuestions as any[]).find(
+        (q: any) => String(q?.question_id ?? '') === questionId,
+      );
+      if (!getAnswerStatePolicy(questionForPolicy).allowOmit) {
+        console.error('toggleSensitive blocked: allow_omit is false for this question', questionId);
+        return;
+      }
+    }
+
     setSavingById((prev) => ({ ...prev, [questionId]: true }));
     setErrorById((prev) => ({ ...prev, [questionId]: null }));
 
@@ -7830,6 +7891,17 @@ export default function VsmeSectionClient() {
   ) => {
     if (!reportId) return;
 
+    if (nextNa || nextOmitted) {
+      const targetQuestion = (allQuestions as any[]).find(
+        (q: any) => String(q?.question_id ?? '') === questionId,
+      );
+      const policy = getAnswerStatePolicy(targetQuestion);
+      if ((nextNa && !policy.allowNa) || (nextOmitted && !policy.allowOmit)) {
+        console.error('setB8CountryEmploymentTableState blocked: answer_state_policy disallows this state', questionId, { nextNa, nextOmitted });
+        return;
+      }
+    }
+
     console.log('[B8 DEBUG] setB8CountryEmploymentTableState called', {
       questionId,
       reportId,
@@ -7899,7 +7971,7 @@ export default function VsmeSectionClient() {
     } finally {
       setSavingById((prev) => ({ ...prev, [questionId]: false }));
     }
-  }, [refreshCta, reportId, syncOmittedSensitiveSummary]);
+  }, [allQuestions, refreshCta, reportId, syncOmittedSensitiveSummary]);
 
   const resolveB8CountryTableCarrierQuestionId = useCallback(async () => {
     const target = B8_COUNTRY_TABLE_CARRIER_DATAPOINT_ID;
@@ -8620,6 +8692,7 @@ export default function VsmeSectionClient() {
       const isSensitive = localAnswer?.omitted_sensitive === true;
       const optionsMenuOpen = openQuestionOptionsId === questionId;
       const showSensitiveConfirm = pendingSensitiveConfirmById[questionId] === true;
+      const answerStatePolicy = getAnswerStatePolicy(question);
 
       return (
         <>
@@ -8685,22 +8758,14 @@ export default function VsmeSectionClient() {
                 </div>
               ) : null}
 
-              <label className={`inline-flex select-none items-center gap-2 whitespace-nowrap ${isSensitive ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
-                  <span className={`text-xs font-normal text-gray-500 ${isSensitive ? 'cursor-not-allowed' : 'cursor-pointer'}`}>Not applicable</span>
-                  <div className={`relative ${isSensitive ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
-                    <input
-                      type="checkbox"
-                      checked={isNa}
-                      onChange={(e) => {
-                        void toggleNA(questionId, e.target.checked);
-                      }}
-                      disabled={isSensitive}
-                      className="peer sr-only"
-                    />
-                    <div className="h-4 w-8 rounded-full bg-gray-300 transition-colors peer-checked:bg-blue-600 peer-disabled:opacity-50" />
-                    <div className="absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white shadow transition-transform peer-checked:translate-x-4 peer-disabled:opacity-50" />
-                  </div>
-                </label>
+              <NaToggle
+                allowed={answerStatePolicy.allowNa}
+                checked={isNa}
+                disabled={isSensitive}
+                onChange={(nextChecked) => {
+                  void toggleNA(questionId, nextChecked);
+                }}
+              />
 
               <div className="relative shrink-0" data-question-options-root>
                 <button
@@ -8727,19 +8792,17 @@ export default function VsmeSectionClient() {
 
                 {optionsMenuOpen && !showSensitiveConfirm ? (
                   <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                    <button
-                      type="button"
-                      onClick={() => {
+                    <OmitMenuAction
+                      allowed={answerStatePolicy.allowOmit}
+                      isOmitted={isSensitive}
+                      onToggle={() => {
                         if (!isSensitive && isNa) {
                           setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
                           return;
                         }
                         void toggleSensitive(questionId, !isSensitive);
                       }}
-                      className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
-                    >
-                      {isSensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
-                    </button>
+                    />
                   </div>
                 ) : null}
               </div>
@@ -8882,23 +8945,15 @@ export default function VsmeSectionClient() {
                           </div>
                         ) : null}
 
-                        <label className={`inline-flex select-none items-center gap-2 whitespace-nowrap ${permanentIsSensitive ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
-                            <span className={`text-xs font-normal text-gray-500 ${permanentIsSensitive ? 'cursor-not-allowed' : 'cursor-pointer'}`}>Not applicable</span>
-                            <div className={`relative ${permanentIsSensitive ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
-                              <input
-                                type="checkbox"
-                                checked={permanentIsNa}
-                                onChange={(e) => {
-                                  if (!permanentQuestionId) return;
-                                  void toggleNA(permanentQuestionId, e.target.checked);
-                                }}
-                                disabled={permanentIsSensitive}
-                                className="peer sr-only"
-                              />
-                              <div className="h-4 w-8 rounded-full bg-gray-300 transition-colors peer-checked:bg-blue-600 peer-disabled:opacity-50" />
-                              <div className="absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white shadow transition-transform peer-checked:translate-x-4 peer-disabled:opacity-50" />
-                            </div>
-                          </label>
+                        <NaToggle
+                          allowed={getAnswerStatePolicy(permanentQuestion).allowNa}
+                          checked={permanentIsNa}
+                          disabled={permanentIsSensitive}
+                          onChange={(nextChecked) => {
+                            if (!permanentQuestionId) return;
+                            void toggleNA(permanentQuestionId, nextChecked);
+                          }}
+                        />
 
                         <div className="relative shrink-0" data-question-options-root>
                           <button
@@ -8926,9 +8981,10 @@ export default function VsmeSectionClient() {
 
                           {permanentOptionsMenuOpen && !showPermanentSensitiveConfirm ? (
                             <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                              <button
-                                type="button"
-                                onClick={() => {
+                              <OmitMenuAction
+                                allowed={getAnswerStatePolicy(permanentQuestion).allowOmit}
+                                isOmitted={permanentIsSensitive}
+                                onToggle={() => {
                                   if (!permanentQuestionId) return;
                                   if (!permanentIsSensitive && permanentIsNa) {
                                     setPendingSensitiveConfirmById((prev) => ({ ...prev, [permanentQuestionId]: true }));
@@ -8936,10 +8992,7 @@ export default function VsmeSectionClient() {
                                   }
                                   void toggleSensitive(permanentQuestionId, !permanentIsSensitive);
                                 }}
-                                className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
-                              >
-                                {permanentIsSensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
-                              </button>
+                              />
                             </div>
                           ) : null}
                         </div>
@@ -9121,39 +9174,30 @@ export default function VsmeSectionClient() {
                 </div>
               ) : null}
 
-              <label className={`inline-flex select-none items-center gap-2 whitespace-nowrap ${(countryTableIsSensitive || (effectiveCountryTableCarrierQuestionId ? savingById[effectiveCountryTableCarrierQuestionId] === true : false)) ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
-                  <span className={`text-xs font-normal text-gray-500 ${(countryTableIsSensitive || (effectiveCountryTableCarrierQuestionId ? savingById[effectiveCountryTableCarrierQuestionId] === true : false)) ? 'cursor-not-allowed' : 'cursor-pointer'}`}>Not applicable</span>
-                  <div className={`relative ${(countryTableIsSensitive || (effectiveCountryTableCarrierQuestionId ? savingById[effectiveCountryTableCarrierQuestionId] === true : false)) ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
-                    <input
-                      type="checkbox"
-                      checked={countryTableIsNa}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        void (async () => {
-                          const resolvedQuestionId = effectiveCountryTableCarrierQuestionId || (await resolveB8CountryTableCarrierQuestionId());
-                          console.log('[B8 DEBUG] N/A toggle onChange', {
-                            checked,
-                            countryTableCarrierQuestionId,
-                            effectiveCountryTableCarrierQuestionId,
-                            resolvedQuestionId,
-                            countryTableIsSensitive,
-                            countryTableCarrierState,
-                            countryTableLocked,
-                          });
-                          if (!resolvedQuestionId) {
-                            console.warn('[B8 DEBUG] N/A toggle ignored: missing countryTableCarrierQuestionId');
-                            return;
-                          }
-                          await setB8CountryEmploymentTableState(resolvedQuestionId, checked, false);
-                        })();
-                      }}
-                      disabled={countryTableIsSensitive || (effectiveCountryTableCarrierQuestionId ? savingById[effectiveCountryTableCarrierQuestionId] === true : false)}
-                      className="peer sr-only"
-                    />
-                    <div className="h-4 w-8 rounded-full bg-gray-300 transition-colors peer-checked:bg-blue-600 peer-disabled:opacity-50" />
-                    <div className="absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white shadow transition-transform peer-checked:translate-x-4 peer-disabled:opacity-50" />
-                  </div>
-                </label>
+              <NaToggle
+                allowed={getAnswerStatePolicy(countryTableCarrierQuestion).allowNa}
+                checked={countryTableIsNa}
+                disabled={countryTableIsSensitive || (effectiveCountryTableCarrierQuestionId ? savingById[effectiveCountryTableCarrierQuestionId] === true : false)}
+                onChange={(nextChecked) => {
+                  void (async () => {
+                    const resolvedQuestionId = effectiveCountryTableCarrierQuestionId || (await resolveB8CountryTableCarrierQuestionId());
+                    console.log('[B8 DEBUG] N/A toggle onChange', {
+                      checked: nextChecked,
+                      countryTableCarrierQuestionId,
+                      effectiveCountryTableCarrierQuestionId,
+                      resolvedQuestionId,
+                      countryTableIsSensitive,
+                      countryTableCarrierState,
+                      countryTableLocked,
+                    });
+                    if (!resolvedQuestionId) {
+                      console.warn('[B8 DEBUG] N/A toggle ignored: missing countryTableCarrierQuestionId');
+                      return;
+                    }
+                    await setB8CountryEmploymentTableState(resolvedQuestionId, nextChecked, false);
+                  })();
+                }}
+              />
 
               <div className="relative shrink-0" data-question-options-root>
                 <button
@@ -9195,9 +9239,10 @@ export default function VsmeSectionClient() {
 
                 {countryTableOptionsMenuOpen && !showCountryTableSensitiveConfirm ? (
                   <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                    <button
-                      type="button"
-                      onClick={() => {
+                    <OmitMenuAction
+                      allowed={getAnswerStatePolicy(countryTableCarrierQuestion).allowOmit}
+                      isOmitted={countryTableIsSensitive}
+                      onToggle={() => {
                         void (async () => {
                           const resolvedQuestionId = effectiveCountryTableCarrierQuestionId || (await resolveB8CountryTableCarrierQuestionId());
                           console.log('[B8 DEBUG] options menu action click', {
@@ -9222,10 +9267,7 @@ export default function VsmeSectionClient() {
                           await setB8CountryEmploymentTableState(resolvedQuestionId, false, true);
                         })();
                       }}
-                      className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
-                    >
-                      {countryTableIsSensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
-                    </button>
+                    />
                   </div>
                 ) : null}
               </div>
@@ -9435,22 +9477,14 @@ export default function VsmeSectionClient() {
                   </div>
                 ) : null}
 
-                <label className={`inline-flex select-none items-center gap-2 whitespace-nowrap ${turnoverIsSensitive ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
-                  <span className={`text-xs font-normal text-gray-500 ${turnoverIsSensitive ? 'cursor-not-allowed' : 'cursor-pointer'}`}>Not applicable</span>
-                  <div className={`relative ${turnoverIsSensitive ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
-                    <input
-                      type="checkbox"
-                      checked={turnoverIsNa}
-                      onChange={(e) => {
-                        void toggleNA(turnoverQuestionId, e.target.checked);
-                      }}
-                      disabled={turnoverIsSensitive}
-                      className="peer sr-only"
-                    />
-                    <div className="h-4 w-8 rounded-full bg-gray-300 transition-colors peer-checked:bg-blue-600 peer-disabled:opacity-50" />
-                    <div className="absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white shadow transition-transform peer-checked:translate-x-4 peer-disabled:opacity-50" />
-                  </div>
-                </label>
+                <NaToggle
+                  allowed={getAnswerStatePolicy(turnoverQuestion).allowNa}
+                  checked={turnoverIsNa}
+                  disabled={turnoverIsSensitive}
+                  onChange={(nextChecked) => {
+                    void toggleNA(turnoverQuestionId, nextChecked);
+                  }}
+                />
 
                 <div className="relative shrink-0" data-question-options-root>
                   <button
@@ -9477,19 +9511,17 @@ export default function VsmeSectionClient() {
 
                   {turnoverOptionsMenuOpen && !showTurnoverSensitiveConfirm ? (
                     <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                      <button
-                        type="button"
-                        onClick={() => {
+                      <OmitMenuAction
+                        allowed={getAnswerStatePolicy(turnoverQuestion).allowOmit}
+                        isOmitted={turnoverIsSensitive}
+                        onToggle={() => {
                           if (!turnoverIsSensitive && turnoverIsNa) {
                             setPendingSensitiveConfirmById((prev) => ({ ...prev, [turnoverQuestionId]: true }));
                             return;
                           }
                           void toggleSensitive(turnoverQuestionId, !turnoverIsSensitive);
                         }}
-                        className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
-                      >
-                        {turnoverIsSensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
-                      </button>
+                      />
                     </div>
                   ) : null}
                 </div>
@@ -10126,6 +10158,16 @@ export default function VsmeSectionClient() {
       const previousBranchQuestionIds = previousBranch === 'mass' ? massQuestionIds : previousBranch === 'volume' ? volumeQuestionIds : [];
       const shouldClearPreviousBranch = nextOmitted && previousBranch && targetBranch && previousBranch !== targetBranch;
 
+      if (nextOmitted) {
+        const branchQuestions = branchQuestionIds.map((questionId) =>
+          (sectionQuestions as any[]).find((sq: any) => String((sq as any)?.question_id ?? '').trim() === questionId),
+        );
+        if (!branchQuestions.every((q: any) => getAnswerStatePolicy(q).allowOmit)) {
+          console.error('persistB7RowOmitted blocked: not all branch questions allow_omit');
+          return;
+        }
+      }
+
       const scopeQuestionIds = [
         ...branchQuestionIds,
         ...(shouldClearPreviousBranch ? previousBranchQuestionIds : []),
@@ -10484,6 +10526,17 @@ export default function VsmeSectionClient() {
       const branchQuestionIds = targetBranch === 'mass' ? massQuestionIds : targetBranch === 'volume' ? volumeQuestionIds : [];
       const previousBranchQuestionIds = previousBranch === 'mass' ? massQuestionIds : previousBranch === 'volume' ? volumeQuestionIds : [];
       const shouldClearPreviousBranch = nextOmitted && previousBranch && targetBranch && previousBranch !== targetBranch;
+
+      if (nextOmitted) {
+        const branchQuestions = branchQuestionIds.map((questionId) =>
+          (sectionQuestions as any[]).find((sq: any) => String((sq as any)?.question_id ?? '').trim() === questionId),
+        );
+        if (!branchQuestions.every((q: any) => getAnswerStatePolicy(q).allowOmit)) {
+          console.error('persistB7MaterialRowOmitted blocked: not all branch questions allow_omit');
+          return;
+        }
+      }
+
       const scopeQuestionIds = [...branchQuestionIds, ...(shouldClearPreviousBranch ? previousBranchQuestionIds : [])];
 
       if (!reportId || scopeQuestionIds.length === 0) return;
@@ -10503,7 +10556,9 @@ export default function VsmeSectionClient() {
         existingByQuestionId.set(existingQuestionId, existing);
       }
 
-      for (const questionId of branchQuestionIds) {
+      const applyOnMaterialQuestionIds = branchQuestionIds;
+
+      for (const questionId of applyOnMaterialQuestionIds) {
         const existing = existingByQuestionId.get(questionId);
         const existingId = String(existing?.id ?? '').trim();
         const existingJson =
@@ -10598,6 +10653,53 @@ export default function VsmeSectionClient() {
       }
     };
 
+    const b7WasteTableNaQuestions = (sectionQuestions as any[]).filter((q: any) => {
+      const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
+      return (
+        datapointId === B7_DIVERTED_MASS_DATAPOINT_ID
+        || datapointId === B7_DISPOSAL_MASS_DATAPOINT_ID
+        || datapointId === B7_DIVERTED_VOLUME_DATAPOINT_ID
+        || datapointId === B7_DISPOSAL_VOLUME_DATAPOINT_ID
+        || B7_DERIVED_TOTAL_DATAPOINT_IDS.includes(datapointId as any)
+      );
+    });
+    const b7WasteTableNaAllowed = b7WasteTableNaQuestions.every((q: any) => getAnswerStatePolicy(q).allowNa);
+
+    const b7WasteRowOmitAllowedByBranch = (unit: string): boolean => {
+      const normalized = String(unit ?? '').trim().toLowerCase();
+      const massDatapointIds = [B7_DIVERTED_MASS_DATAPOINT_ID, B7_DISPOSAL_MASS_DATAPOINT_ID];
+      const volumeDatapointIds = [B7_DIVERTED_VOLUME_DATAPOINT_ID, B7_DISPOSAL_VOLUME_DATAPOINT_ID];
+      const branchDatapointIds = normalized === 'm3' ? volumeDatapointIds : (normalized === 'kg' || normalized === 't') ? massDatapointIds : [];
+      if (branchDatapointIds.length === 0) return true;
+      const branchQuestions = (sectionQuestions as any[]).filter((q: any) => {
+        const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
+        return branchDatapointIds.includes(datapointId);
+      });
+      return branchQuestions.every((q: any) => getAnswerStatePolicy(q).allowOmit);
+    };
+
+    const b7MaterialsTableNaQuestions = (sectionQuestions as any[]).filter((q: any) => {
+      const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
+      return (
+        datapointId === B7_MATERIAL_NAME_DATAPOINT_ID
+        || datapointId === B7_MATERIAL_WEIGHT_DATAPOINT_ID
+        || datapointId === B7_MATERIAL_VOLUME_DATAPOINT_ID
+        || B7_MATERIAL_DERIVED_TOTAL_DATAPOINT_IDS.includes(datapointId as any)
+      );
+    });
+    const b7MaterialsTableNaAllowed = b7MaterialsTableNaQuestions.every((q: any) => getAnswerStatePolicy(q).allowNa);
+
+    const b7MaterialRowOmitAllowedByBranch = (unit: string): boolean => {
+      const normalized = String(unit ?? '').trim().toLowerCase();
+      const branchDatapointIds = normalized === 'm3' ? [B7_MATERIAL_VOLUME_DATAPOINT_ID] : (normalized === 'kg' || normalized === 't') ? [B7_MATERIAL_WEIGHT_DATAPOINT_ID] : [];
+      if (branchDatapointIds.length === 0) return true;
+      const branchQuestions = (sectionQuestions as any[]).filter((q: any) => {
+        const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
+        return branchDatapointIds.includes(datapointId);
+      });
+      return branchQuestions.every((q: any) => getAnswerStatePolicy(q).allowOmit);
+    };
+
     return (
       <div className="space-y-4">
         {circularParentQuestion ? (
@@ -10629,25 +10731,12 @@ export default function VsmeSectionClient() {
             </div>
             <div className="px-1 flex items-start justify-between gap-4">
               <p className="flex-1 min-w-0 text-[11px] leading-5 text-gray-500">Enter the waste generated by your business during the year. For each type of waste, provide the quantity that was recycled or reused and the quantity that was sent for disposal. Totals are calculated automatically.</p>
-              <label
-                className={[
-                  'inline-flex flex-shrink-0 items-center gap-2 whitespace-nowrap select-none',
-                  b7HasOmittedRow ? 'cursor-not-allowed opacity-60' : 'cursor-pointer',
-                ].join(' ')}
-              >
-                <span className="text-xs font-normal text-gray-500">Not applicable</span>
-                <div className="relative">
-                  <input
-                    type="checkbox"
-                    checked={b7TableNaActive}
-                    disabled={b7HasOmittedRow}
-                    onChange={(e) => { void toggleB7TableNa(e.target.checked); }}
-                    className="sr-only peer"
-                  />
-                  <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 peer-disabled:bg-gray-200 rounded-full transition-colors" />
-                  <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4 peer-disabled:opacity-50" />
-                </div>
-              </label>
+              <NaToggle
+                allowed={b7WasteTableNaAllowed}
+                checked={b7TableNaActive}
+                disabled={b7HasOmittedRow}
+                onChange={(nextChecked) => { void toggleB7TableNa(nextChecked); }}
+              />
             </div>
             <div className="overflow-x-auto overflow-y-visible md:overflow-visible">
               <table className="min-w-[1000px] w-full table-fixed border-separate border-spacing-0 text-left text-xs text-gray-900">
@@ -10863,15 +10952,13 @@ export default function VsmeSectionClient() {
                         </button>
                         {b7OpenRowMenuId === row.rowId ? (
                           <div className="absolute right-0 top-8 z-50 min-w-[220px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg text-left">
-                            <button
-                              type="button"
-                              onClick={() => {
+                            <OmitMenuAction
+                              allowed={b7WasteRowOmitAllowedByBranch(row.unit)}
+                              isOmitted={row.isOmitted === true}
+                              onToggle={() => {
                                 void toggleB7RowOmitted(row, row.isOmitted !== true);
                               }}
-                              className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
-                            >
-                              {row.isOmitted ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
-                            </button>
+                            />
                           </div>
                         ) : null}
                       </div>
@@ -10962,25 +11049,12 @@ export default function VsmeSectionClient() {
             </div>
             <div className="px-1 flex items-start justify-between gap-4">
               <p className="flex-1 min-w-0 text-[11px] leading-5 text-gray-500">Complete this table if your business operates in a sector with significant material use (for example manufacturing, construction, packaging or similar activities). List the key materials used during the year and provide either a mass (kg/t) or volume (m3) value for each material. If this is not relevant to your business, mark the table as Not applicable. Totals are calculated automatically.</p>
-              <label
-                className={[
-                  'inline-flex flex-shrink-0 items-center gap-2 whitespace-nowrap select-none',
-                  b7MaterialHasOmittedRow ? 'cursor-not-allowed opacity-60' : 'cursor-pointer',
-                ].join(' ')}
-              >
-                <span className="text-xs font-normal text-gray-500">Not applicable</span>
-                <div className="relative">
-                  <input
-                    type="checkbox"
-                    checked={b7MaterialsTableNaActive}
-                    disabled={b7MaterialHasOmittedRow}
-                    onChange={(e) => { void toggleB7MaterialsTableNa(e.target.checked); }}
-                    className="sr-only peer"
-                  />
-                  <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 peer-disabled:bg-gray-200 rounded-full transition-colors" />
-                  <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4 peer-disabled:opacity-50" />
-                </div>
-              </label>
+              <NaToggle
+                allowed={b7MaterialsTableNaAllowed}
+                checked={b7MaterialsTableNaActive}
+                disabled={b7MaterialHasOmittedRow}
+                onChange={(nextChecked) => { void toggleB7MaterialsTableNa(nextChecked); }}
+              />
             </div>
 
             <div className="overflow-x-auto overflow-y-visible md:overflow-visible">
@@ -11126,15 +11200,13 @@ export default function VsmeSectionClient() {
                             </button>
                             {b7OpenMaterialRowMenuId === row.rowId ? (
                               <div className="absolute right-0 top-8 z-50 min-w-[220px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg text-left">
-                                <button
-                                  type="button"
-                                  onClick={() => {
+                                <OmitMenuAction
+                                  allowed={b7MaterialRowOmitAllowedByBranch(row.unit)}
+                                  isOmitted={row.isOmitted === true}
+                                  onToggle={() => {
                                     void toggleB7MaterialRowOmitted(row, row.isOmitted !== true);
                                   }}
-                                  className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
-                                >
-                                  {row.isOmitted ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
-                                </button>
+                                />
                               </div>
                             ) : null}
                           </div>
@@ -11716,16 +11788,18 @@ export default function VsmeSectionClient() {
     };
 
     const renderB9ActionsCell = (
+      question: any,
       questionId: string,
       isNa: boolean,
       isSensitive: boolean,
       options?: { showNa?: boolean; showMenu?: boolean },
     ) => {
-      const showNa = options?.showNa !== false;
-      const showMenu = options?.showMenu === true;
+      const answerStatePolicy = getAnswerStatePolicy(question);
+      const wantsNa = options?.showNa !== false;
+      const wantsMenu = options?.showMenu === true;
       const showSensitiveConfirm = pendingSensitiveConfirmById[questionId] === true;
 
-      if (!showNa && !showMenu) {
+      if (!wantsNa && !wantsMenu) {
         return <td className="px-3 py-2 border-b border-gray-200" />;
       }
 
@@ -11754,27 +11828,16 @@ export default function VsmeSectionClient() {
               </div>
             ) : null}
 
-            {showNa ? (
-              <label className={[
-                'inline-flex select-none items-center gap-2 whitespace-nowrap',
-                isSensitive ? 'cursor-not-allowed opacity-70' : 'cursor-pointer',
-              ].join(' ')}>
-                <span className="text-xs font-normal text-gray-500">Not applicable</span>
-                <div className={['relative', isSensitive ? 'cursor-not-allowed' : 'cursor-pointer'].join(' ')}>
-                  <input
-                    type="checkbox"
-                    checked={isNa}
-                    onChange={(e) => { void toggleNA(questionId, e.target.checked); }}
-                    disabled={isSensitive}
-                    className="peer sr-only"
-                  />
-                  <div className="h-4 w-8 rounded-full bg-gray-300 transition-colors peer-checked:bg-blue-600 peer-disabled:opacity-50" />
-                  <div className="absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white shadow transition-transform peer-checked:translate-x-4 peer-disabled:opacity-50" />
-                </div>
-              </label>
+            {wantsNa ? (
+              <NaToggle
+                allowed={answerStatePolicy.allowNa}
+                checked={isNa}
+                disabled={isSensitive}
+                onChange={(nextChecked) => { void toggleNA(questionId, nextChecked); }}
+              />
             ) : null}
 
-            {showMenu ? (
+            {wantsMenu ? (
               <div className="relative shrink-0" data-question-options-root>
                 <button
                   type="button"
@@ -11800,19 +11863,17 @@ export default function VsmeSectionClient() {
 
                 {openQuestionOptionsId === questionId && !showSensitiveConfirm ? (
                   <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                    <button
-                      type="button"
-                      onClick={() => {
+                    <OmitMenuAction
+                      allowed={answerStatePolicy.allowOmit}
+                      isOmitted={isSensitive}
+                      onToggle={() => {
                         if (!isSensitive && isNa) {
                           setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
                           return;
                         }
                         void toggleSensitive(questionId, !isSensitive, { clearNaOnMark: true });
                       }}
-                      className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
-                    >
-                      {isSensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
-                    </button>
+                    />
                   </div>
                 ) : null}
               </div>
@@ -11891,7 +11952,7 @@ export default function VsmeSectionClient() {
               </div>
             )}
           </td>
-          {renderB9ActionsCell(effectiveQuestionId, isNa, isSensitive, { showNa: options?.showNa !== false, showMenu: options?.showMenu === true })}
+          {renderB9ActionsCell(question, effectiveQuestionId, isNa, isSensitive, { showNa: options?.showNa !== false, showMenu: options?.showMenu === true })}
         </tr>
       );
     };
@@ -12117,16 +12178,18 @@ export default function VsmeSectionClient() {
     };
 
     const renderActionsCell = (
+      question: any,
       questionId: string,
       isNa: boolean,
       isSensitive: boolean,
       options?: { showNa?: boolean; showMenu?: boolean },
     ) => {
-      const showNa = options?.showNa !== false;
-      const showMenu = options?.showMenu === true;
+      const answerStatePolicy = getAnswerStatePolicy(question);
+      const wantsNa = options?.showNa !== false;
+      const wantsMenu = options?.showMenu === true;
       const showSensitiveConfirm = pendingSensitiveConfirmById[questionId] === true;
 
-      if (!showNa && !showMenu) {
+      if (!wantsNa && !wantsMenu) {
         return <td className="px-3 py-2 border-b border-gray-200" />;
       }
 
@@ -12160,32 +12223,21 @@ export default function VsmeSectionClient() {
               </div>
             ) : null}
 
-            {showNa ? (
-              <label className={[
-                'inline-flex select-none items-center gap-2 whitespace-nowrap',
-                isSensitive ? 'cursor-not-allowed opacity-70' : 'cursor-pointer',
-              ].join(' ')}>
-                <span className="text-xs font-normal text-gray-500">Not applicable</span>
-                <div className={['relative', isSensitive ? 'cursor-not-allowed' : 'cursor-pointer'].join(' ')}>
-                  <input
-                    type="checkbox"
-                    checked={isNa}
-                    onChange={async (e) => {
-                      await toggleNA(questionId, e.target.checked);
-                      if (questionId === payGapQuestionId) {
-                        await persistB10PayGapDerivedAnswer(payGapQuestion, questionId);
-                      }
-                    }}
-                    disabled={isSensitive}
-                    className="peer sr-only"
-                  />
-                  <div className="h-4 w-8 rounded-full bg-gray-300 transition-colors peer-checked:bg-blue-600 peer-disabled:opacity-50" />
-                  <div className="absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white shadow transition-transform peer-checked:translate-x-4 peer-disabled:opacity-50" />
-                </div>
-              </label>
+            {wantsNa ? (
+              <NaToggle
+                allowed={answerStatePolicy.allowNa}
+                checked={isNa}
+                disabled={isSensitive}
+                onChange={async (nextChecked) => {
+                  await toggleNA(questionId, nextChecked);
+                  if (questionId === payGapQuestionId) {
+                    await persistB10PayGapDerivedAnswer(payGapQuestion, questionId);
+                  }
+                }}
+              />
             ) : null}
 
-            {showMenu ? (
+            {wantsMenu ? (
               <div className="relative shrink-0" data-question-options-root>
                 <button
                   type="button"
@@ -12211,9 +12263,10 @@ export default function VsmeSectionClient() {
 
                 {openQuestionOptionsId === questionId && !showSensitiveConfirm ? (
                   <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                    <button
-                      type="button"
-                      onClick={async () => {
+                    <OmitMenuAction
+                      allowed={answerStatePolicy.allowOmit}
+                      isOmitted={isSensitive}
+                      onToggle={async () => {
                         if (!isSensitive && isNa) {
                           setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
                           return;
@@ -12223,10 +12276,7 @@ export default function VsmeSectionClient() {
                           await persistB10PayGapDerivedAnswer(payGapQuestion, questionId);
                         }
                       }}
-                      className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
-                    >
-                      {isSensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
-                    </button>
+                    />
                   </div>
                 ) : null}
               </div>
@@ -12237,11 +12287,13 @@ export default function VsmeSectionClient() {
     };
 
     const renderPayGapHeaderActions = (
+      question: any,
       questionId: string,
       isNa: boolean,
       isSensitive: boolean,
     ) => {
       if (!questionId) return null;
+      const answerStatePolicy = getAnswerStatePolicy(question);
       const showSensitiveConfirm = pendingSensitiveConfirmById[questionId] === true;
 
       return (
@@ -12270,25 +12322,14 @@ export default function VsmeSectionClient() {
             </div>
           ) : null}
 
-          <label className={[
-            'inline-flex select-none items-center gap-2 whitespace-nowrap',
-            isSensitive ? 'cursor-not-allowed opacity-70' : 'cursor-pointer',
-          ].join(' ')}>
-            <span className="text-xs font-normal text-gray-500">Not applicable</span>
-            <div className={['relative', isSensitive ? 'cursor-not-allowed' : 'cursor-pointer'].join(' ')}>
-              <input
-                type="checkbox"
-                checked={isNa}
-                onChange={async (e) => {
-                  await toggleNA(questionId, e.target.checked);
-                }}
-                disabled={isSensitive}
-                className="peer sr-only"
-              />
-              <div className="h-4 w-8 rounded-full bg-gray-300 transition-colors peer-checked:bg-blue-600 peer-disabled:opacity-50" />
-              <div className="absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white shadow transition-transform peer-checked:translate-x-4 peer-disabled:opacity-50" />
-            </div>
-          </label>
+          <NaToggle
+            allowed={answerStatePolicy.allowNa}
+            checked={isNa}
+            disabled={isSensitive}
+            onChange={async (nextChecked) => {
+              await toggleNA(questionId, nextChecked);
+            }}
+          />
 
           <div className="relative shrink-0" data-question-options-root>
             <button
@@ -12315,19 +12356,17 @@ export default function VsmeSectionClient() {
 
             {openQuestionOptionsId === questionId && !showSensitiveConfirm ? (
               <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                <button
-                  type="button"
-                  onClick={async () => {
+                <OmitMenuAction
+                  allowed={answerStatePolicy.allowOmit}
+                  isOmitted={isSensitive}
+                  onToggle={async () => {
                     if (!isSensitive && isNa) {
                       setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
                       return;
                     }
                     await toggleSensitive(questionId, !isSensitive, { clearNaOnMark: true });
                   }}
-                  className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
-                >
-                  {isSensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
-                </button>
+                />
               </div>
             ) : null}
           </div>
@@ -12390,7 +12429,7 @@ export default function VsmeSectionClient() {
               </div>
             )}
           </td>
-          {renderActionsCell(questionId, isNa, isSensitive, { showNa: true, showMenu: true })}
+          {renderActionsCell(question, questionId, isNa, isSensitive, { showNa: true, showMenu: true })}
         </tr>
       );
     };
@@ -12459,7 +12498,7 @@ export default function VsmeSectionClient() {
         <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
           <div className="flex items-center justify-between gap-3 border-b border-gray-100 px-1 pb-2">
             <div className="text-base font-semibold text-gray-900">Pay gap</div>
-            {renderPayGapHeaderActions(payGapQuestionId, payGapIsNa, payGapIsSensitive)}
+            {renderPayGapHeaderActions(payGapQuestion, payGapQuestionId, payGapIsNa, payGapIsSensitive)}
           </div>
 
           {!payGapInputsHidden ? (
@@ -12603,7 +12642,7 @@ export default function VsmeSectionClient() {
         <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
           <div className="flex items-center justify-between gap-3 border-b border-gray-100 px-1 pb-2">
             <div className="text-base font-semibold text-gray-900">Collective bargaining coverage</div>
-            {renderPayGapHeaderActions(collectiveBargainingQuestionId, collectiveBargainingIsNa, collectiveBargainingIsSensitive)}
+            {renderPayGapHeaderActions(collectiveBargainingQuestion, collectiveBargainingQuestionId, collectiveBargainingIsNa, collectiveBargainingIsSensitive)}
           </div>
 
           {!collectiveInputsHidden ? (
@@ -12826,6 +12865,7 @@ export default function VsmeSectionClient() {
     const isNa = a.na === true;
     const isSensitive = a.omitted_sensitive === true;
     const isReadOnly = isSensitive || isAutoGeneratedSensitiveSummary;
+    const answerStatePolicy = getAnswerStatePolicy(q);
     const showNaRemovedInfo = naRemovedInfoById[questionId] === true;
     const isSaving = savingById[questionId] === true;
     const saveError = errorById[questionId];
@@ -12889,39 +12929,26 @@ export default function VsmeSectionClient() {
       : openQuestionOptionsId === questionId;
     const showSensitiveConfirm = isInlineUiOnly ? false : pendingSensitiveConfirmById[questionId] === true;
     const canOpenQuestionOptions = !isAutoGeneratedSensitiveSummary;
-    const naLabelClass = 'text-xs font-normal text-gray-500';
     const answerStateToggle = (
-      <label className={[
-        'relative z-0 inline-flex items-center gap-2 shrink-0 whitespace-nowrap select-none',
-        isReadOnly ? 'cursor-not-allowed opacity-70' : 'cursor-pointer',
-      ].join(' ')}>
-        <span className={naLabelClass}>Not applicable</span>
-        <div className="relative">
-          <input
-            type="checkbox"
-            checked={isNa}
-            onChange={(e) => {
-              const nextChecked = e.target.checked;
-              if (isInlineUiOnly) {
-                setSubsidiaryUiAnswersByKey((prev) => ({
-                  ...prev,
-                  [inlineStateKey]: {
-                    ...(prev[inlineStateKey] ?? {}),
-                    na: nextChecked,
-                    ...(nextChecked ? { omitted_sensitive: false } : {}),
-                  },
-                }));
-                return;
-              }
-              void toggleNA(questionId, nextChecked);
-            }}
-            className="sr-only peer"
-            disabled={isReadOnly}
-          />
-          <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
-          <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
-        </div>
-      </label>
+      <NaToggle
+        allowed={answerStatePolicy.allowNa}
+        checked={isNa}
+        disabled={isReadOnly}
+        onChange={(nextChecked) => {
+          if (isInlineUiOnly) {
+            setSubsidiaryUiAnswersByKey((prev) => ({
+              ...prev,
+              [inlineStateKey]: {
+                ...(prev[inlineStateKey] ?? {}),
+                na: nextChecked,
+                ...(nextChecked ? { omitted_sensitive: false } : {}),
+              },
+            }));
+            return;
+          }
+          void toggleNA(questionId, nextChecked);
+        }}
+      />
     );
     const sensitiveConfirmOverlay = showSensitiveConfirm && !hideSensitiveConfirmOverlay ? (
       <div className="absolute top-3 right-3 z-30 w-[260px] rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
@@ -12973,9 +13000,10 @@ export default function VsmeSectionClient() {
         </button>
         {optionsMenuIsOpen && !showSensitiveConfirm ? (
           <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-            <button
-              type="button"
-              onClick={() => {
+            <OmitMenuAction
+              allowed={answerStatePolicy.allowOmit}
+              isOmitted={isSensitive}
+              onToggle={() => {
                 if (isInlineUiOnly) {
                   const nextSensitive = !isSensitive;
                   setSubsidiaryUiAnswersByKey((prev) => ({
@@ -12995,10 +13023,7 @@ export default function VsmeSectionClient() {
                 }
                 void toggleSensitive(questionId, !isSensitive);
               }}
-              className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
-            >
-              {isSensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
-            </button>
+            />
           </div>
         ) : null}
       </div>
@@ -13848,17 +13873,19 @@ export default function VsmeSectionClient() {
             )}
               </>
             )}
+              </div>
+            ) : null}
 
-            {isPrefilledFromCompanyProfile && !isCompact ? (
+            {isPrefilledFromCompanyProfile && !isCompact && !isNa && !isSensitive ? (
               <div className="mt-1 text-xs text-gray-400">Prefilled from company profile</div>
             ) : null}
 
-            <div className="mt-1 h-4 text-xs leading-4">
-              {isSaving ? <span className="text-gray-500">Saving…</span> : null}
-              {!isSaving && saveError ? <span className="text-red-600">Not saved</span> : null}
-              {!isSaving && !saveError && recentlySaved ? <span className="text-emerald-600">Saved</span> : null}
-              {!isSaving && !saveError && !recentlySaved ? <span className="invisible">Saved</span> : null}
-            </div>
+            {!isNa && !isSensitive ? (
+              <div className="mt-1 h-4 text-xs leading-4">
+                {isSaving ? <span className="text-gray-500">Saving…</span> : null}
+                {!isSaving && saveError ? <span className="text-red-600">Not saved</span> : null}
+                {!isSaving && !saveError && recentlySaved ? <span className="text-emerald-600">Saved</span> : null}
+                {!isSaving && !saveError && !recentlySaved ? <span className="invisible">Saved</span> : null}
               </div>
             ) : null}
                 </div>
@@ -14141,6 +14168,8 @@ export default function VsmeSectionClient() {
                     if (isRepeatableSubsidiariesGroupForRender) {
                       const subsidiaryNaQuestionId = String((subsidiaryNaQuestion as any)?.question_id ?? '').trim();
                       const isSubsidiaryNa = subsidiaryNaQuestionId ? answersById[subsidiaryNaQuestionId]?.na === true : false;
+                      const subsidiaryNaAllowed = getAnswerStatePolicy(subsidiaryNaQuestion).allowNa;
+                      const subsidiaryOmitAllowed = subsidiaryQuestions.every((q: any) => getAnswerStatePolicy(q).allowOmit);
                       const anySubsidiaryInstanceOmitted = subsidiaryInstances.some((instance) => {
                         const instanceAnswers = subsidiaryAnswersByInstance[instance.id] ?? {};
                         return subsidiaryQuestions.some((q: any) => {
@@ -14154,20 +14183,12 @@ export default function VsmeSectionClient() {
                           <div className="flex items-center justify-between gap-2 border-b border-gray-100 px-1 pb-2">
                             <div className="text-base font-semibold text-gray-900">{group.title}</div>
                             {subsidiaryNaQuestionId ? (
-                              <label className={`inline-flex select-none items-center gap-2 whitespace-nowrap ${anySubsidiaryInstanceOmitted ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
-                                <span className="text-xs font-normal text-gray-500">Not applicable</span>
-                                <div className={`relative ${anySubsidiaryInstanceOmitted ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
-                                  <input
-                                    type="checkbox"
-                                    checked={isSubsidiaryNa}
-                                    onChange={(e) => { void toggleNA(subsidiaryNaQuestionId, e.target.checked); }}
-                                    disabled={anySubsidiaryInstanceOmitted}
-                                    className="peer sr-only"
-                                  />
-                                  <div className="h-4 w-8 rounded-full bg-gray-300 transition-colors peer-checked:bg-blue-600 peer-disabled:opacity-50" />
-                                  <div className="absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white shadow transition-transform peer-checked:translate-x-4 peer-disabled:opacity-50" />
-                                </div>
-                              </label>
+                              <NaToggle
+                                allowed={subsidiaryNaAllowed}
+                                checked={isSubsidiaryNa}
+                                disabled={anySubsidiaryInstanceOmitted}
+                                onChange={(nextChecked) => { void toggleNA(subsidiaryNaQuestionId, nextChecked); }}
+                              />
                             ) : null}
                           </div>
 
@@ -14231,13 +14252,11 @@ export default function VsmeSectionClient() {
 
                                               {openSubsidiaryInstanceOptionsId === instance.id ? (
                                                 <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                                                  <button
-                                                    type="button"
-                                                    onClick={() => { void toggleSubsidiaryOmitted(instance.id, !isSubsidiaryInstanceOmitted); }}
-                                                    className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
-                                                  >
-                                                    {isSubsidiaryInstanceOmitted ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
-                                                  </button>
+                                                  <OmitMenuAction
+                                                    allowed={subsidiaryOmitAllowed}
+                                                    isOmitted={isSubsidiaryInstanceOmitted}
+                                                    onToggle={() => { void toggleSubsidiaryOmitted(instance.id, !isSubsidiaryInstanceOmitted); }}
+                                                  />
                                                 </div>
                                               ) : null}
                                             </div>
@@ -14339,6 +14358,7 @@ export default function VsmeSectionClient() {
                                   const questionId = String(question?.question_id ?? '').trim();
                                   return questionId ? instanceAnswers[questionId]?.omitted_sensitive === true : false;
                                 });
+                                const siteOmitAllowed = siteQuestions.every((question: any) => getAnswerStatePolicy(question).allowOmit);
                                 const prefillableQuestionIdsForNote = siteQuestions
                                   .filter((question: any) => SITES_PREFILLABLE_DATAPOINT_IDS.has(normalizeDatapointId(question?.vsme_datapoint_id)))
                                   .map((question: any) => String(question?.question_id ?? '').trim())
@@ -14381,13 +14401,11 @@ export default function VsmeSectionClient() {
 
                                           {openSiteInstanceOptionsId === instance.id ? (
                                             <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                                              <button
-                                                type="button"
-                                                onClick={() => { void toggleSiteOmitted(instance.id, !isSiteOmitted); }}
-                                                className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
-                                              >
-                                                {isSiteOmitted ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
-                                              </button>
+                                              <OmitMenuAction
+                                                allowed={siteOmitAllowed}
+                                                isOmitted={isSiteOmitted}
+                                                onToggle={() => { void toggleSiteOmitted(instance.id, !isSiteOmitted); }}
+                                              />
                                             </div>
                                           ) : null}
                                         </div>
@@ -15128,19 +15146,17 @@ export default function VsmeSectionClient() {
                                             </button>
                                             {totalEnergyOptionsOpen && !showTotalEnergySensitiveConfirm ? (
                                               <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                                                <button
-                                                  type="button"
-                                                  onClick={() => {
+                                                <OmitMenuAction
+                                                  allowed={getAnswerStatePolicy(totalEnergyQuestion).allowOmit}
+                                                  isOmitted={totalEnergySensitive}
+                                                  onToggle={() => {
                                                     if (!totalEnergySensitive) {
                                                       setPendingSensitiveConfirmById((prev) => ({ ...prev, [totalEnergyQuestionId]: true }));
                                                       return;
                                                     }
                                                     void toggleSensitive(totalEnergyQuestionId, !totalEnergySensitive);
                                                   }}
-                                                  className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
-                                                >
-                                                  {totalEnergySensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
-                                                </button>
+                                                />
                                               </div>
                                             ) : null}
                                           </div>
@@ -15210,22 +15226,14 @@ export default function VsmeSectionClient() {
                                                 );
                                               })()}
                                             </div>
-                                            <label className="relative z-0 shrink-0 inline-flex items-center gap-2 whitespace-nowrap select-none cursor-pointer">
-                                              <span className="text-xs font-normal text-gray-500">Not applicable</span>
-                                              <div className="relative flex items-center">
-                                                <input
-                                                  type="checkbox"
-                                                  checked={totalEnergyNa}
-                                                  onChange={(e) => {
-                                                    void toggleNA(totalEnergyQuestionId, e.target.checked);
-                                                  }}
-                                                  className="sr-only peer"
-                                                  disabled={totalEnergySensitive}
-                                                />
-                                                <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
-                                                <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
-                                              </div>
-                                            </label>
+                                            <NaToggle
+                                              allowed={getAnswerStatePolicy(totalEnergyQuestion).allowNa}
+                                              checked={totalEnergyNa}
+                                              disabled={totalEnergySensitive}
+                                              onChange={(nextChecked) => {
+                                                void toggleNA(totalEnergyQuestionId, nextChecked);
+                                              }}
+                                            />
                                           </div>
                                         )}
                                       </div>
@@ -15333,6 +15341,8 @@ export default function VsmeSectionClient() {
                                     const isSensitive = item.questionId ? answersById[item.questionId]?.omitted_sensitive === true : false;
                                     const totalOptionsOpen = item.questionId ? openQuestionOptionsId === item.questionId : false;
                                     const showTotalConfirm = item.questionId ? pendingSensitiveConfirmById[item.questionId] === true : false;
+                                    const itemQuestion = item.questionId ? (allQuestions as any[]).find((q: any) => String(q?.question_id ?? '') === item.questionId) : null;
+                                    const itemAnswerStatePolicy = getAnswerStatePolicy(itemQuestion);
                                     return (
                                       <li key={`${block.key}-${idx}`} className="relative h-full rounded-md border border-gray-200 bg-gray-50 p-3 text-gray-900">
                                         {showTotalConfirm ? (
@@ -15369,16 +15379,14 @@ export default function VsmeSectionClient() {
                                                 </button>
                                                 {totalOptionsOpen && !showTotalConfirm ? (
                                                   <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                                                    <button
-                                                      type="button"
-                                                      onClick={() => {
+                                                    <OmitMenuAction
+                                                      allowed={itemAnswerStatePolicy.allowOmit}
+                                                      isOmitted={isSensitive}
+                                                      onToggle={() => {
                                                         if (!isSensitive && isNa) { setPendingSensitiveConfirmById((prev) => ({ ...prev, [item.questionId]: true })); return; }
                                                         void toggleSensitive(item.questionId, !isSensitive);
                                                       }}
-                                                      className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
-                                                    >
-                                                      {isSensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
-                                                    </button>
+                                                    />
                                                   </div>
                                                 ) : null}
                                               </div>
@@ -15392,14 +15400,11 @@ export default function VsmeSectionClient() {
                                           <div className="mt-2 flex items-center gap-3">
                                             <div className="text-xs text-gray-700 font-medium leading-relaxed flex-1">Marked as Not applicable (answer preserved)</div>
                                             {item.questionId ? (
-                                              <label className="relative z-0 shrink-0 inline-flex items-center gap-2 whitespace-nowrap select-none cursor-pointer">
-                                                <span className="text-xs font-normal text-gray-500">Not applicable</span>
-                                                <div className="relative flex items-center">
-                                                  <input type="checkbox" checked={isNa} onChange={(e) => void toggleNA(item.questionId, e.target.checked)} className="sr-only peer" />
-                                                  <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
-                                                  <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
-                                                </div>
-                                              </label>
+                                              <NaToggle
+                                                allowed={itemAnswerStatePolicy.allowNa}
+                                                checked={isNa}
+                                                onChange={(nextChecked) => void toggleNA(item.questionId, nextChecked)}
+                                              />
                                             ) : null}
                                           </div>
                                         ) : (
@@ -15414,14 +15419,13 @@ export default function VsmeSectionClient() {
                                                 </span>
                                               </div>
                                               {item.questionId ? (
-                                                <label className="relative z-0 ml-auto shrink-0 inline-flex items-center gap-2 whitespace-nowrap select-none cursor-pointer">
-                                                  <span className="text-xs font-normal text-gray-500">Not applicable</span>
-                                                  <div className="relative flex items-center">
-                                                    <input type="checkbox" checked={isNa} onChange={(e) => void toggleNA(item.questionId, e.target.checked)} className="sr-only peer" />
-                                                    <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
-                                                    <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
-                                                  </div>
-                                                </label>
+                                                <div className="ml-auto">
+                                                  <NaToggle
+                                                    allowed={itemAnswerStatePolicy.allowNa}
+                                                    checked={isNa}
+                                                    onChange={(nextChecked) => void toggleNA(item.questionId, nextChecked)}
+                                                  />
+                                                </div>
                                               ) : null}
                                             </div>
                                             <div className={[
@@ -15452,6 +15456,8 @@ export default function VsmeSectionClient() {
                                     const isSensitive = item.questionId ? answersById[item.questionId]?.omitted_sensitive === true : false;
                                     const intensityOptionsOpen = item.questionId ? openQuestionOptionsId === item.questionId : false;
                                     const showIntensityConfirm = item.questionId ? pendingSensitiveConfirmById[item.questionId] === true : false;
+                                    const itemQuestion = item.questionId ? (allQuestions as any[]).find((q: any) => String(q?.question_id ?? '') === item.questionId) : null;
+                                    const itemAnswerStatePolicy = getAnswerStatePolicy(itemQuestion);
                                     return (
                                       <li key={`${block.key}-intensity-${idx}`} className="relative h-full rounded-md border border-gray-200 bg-gray-50 p-3">
                                         {showIntensityConfirm ? (
@@ -15488,16 +15494,14 @@ export default function VsmeSectionClient() {
                                                 </button>
                                                 {intensityOptionsOpen && !showIntensityConfirm ? (
                                                   <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                                                    <button
-                                                      type="button"
-                                                      onClick={() => {
+                                                    <OmitMenuAction
+                                                      allowed={itemAnswerStatePolicy.allowOmit}
+                                                      isOmitted={isSensitive}
+                                                      onToggle={() => {
                                                         if (!isSensitive && isNa) { setPendingSensitiveConfirmById((prev) => ({ ...prev, [item.questionId]: true })); return; }
                                                         void toggleSensitive(item.questionId, !isSensitive);
                                                       }}
-                                                      className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
-                                                    >
-                                                      {isSensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
-                                                    </button>
+                                                    />
                                                   </div>
                                                 ) : null}
                                               </div>
@@ -15510,14 +15514,11 @@ export default function VsmeSectionClient() {
                                           <div className="mt-2 flex items-center gap-3">
                                             <div className="text-xs text-gray-700 font-medium leading-relaxed flex-1">Marked as Not applicable (answer preserved)</div>
                                             {item.questionId ? (
-                                              <label className="relative z-0 shrink-0 inline-flex items-center gap-2 whitespace-nowrap select-none cursor-pointer">
-                                                <span className="text-xs font-normal text-gray-500">Not applicable</span>
-                                                <div className="relative flex items-center">
-                                                  <input type="checkbox" checked={isNa} onChange={(e) => void toggleNA(item.questionId, e.target.checked)} className="sr-only peer" />
-                                                  <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
-                                                  <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
-                                                </div>
-                                              </label>
+                                              <NaToggle
+                                                allowed={itemAnswerStatePolicy.allowNa}
+                                                checked={isNa}
+                                                onChange={(nextChecked) => void toggleNA(item.questionId, nextChecked)}
+                                              />
                                             ) : null}
                                           </div>
                                         ) : (
@@ -15530,14 +15531,13 @@ export default function VsmeSectionClient() {
                                                 {item.state === 'numeric' && item.value !== null ? fmtIntensity(item.value) : '—'}
                                               </div>
                                               {item.questionId ? (
-                                                <label className="relative z-0 ml-auto shrink-0 inline-flex items-center gap-2 whitespace-nowrap select-none cursor-pointer">
-                                                  <span className="text-xs font-normal text-gray-500">Not applicable</span>
-                                                  <div className="relative flex items-center">
-                                                    <input type="checkbox" checked={isNa} onChange={(e) => void toggleNA(item.questionId, e.target.checked)} className="sr-only peer" />
-                                                    <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
-                                                    <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
-                                                  </div>
-                                                </label>
+                                                <div className="ml-auto">
+                                                  <NaToggle
+                                                    allowed={itemAnswerStatePolicy.allowNa}
+                                                    checked={isNa}
+                                                    onChange={(nextChecked) => void toggleNA(item.questionId, nextChecked)}
+                                                  />
+                                                </div>
                                               ) : null}
                                             </div>
                                             {item.warningKind === 'missing-inputs' ? (
@@ -15771,6 +15771,7 @@ export default function VsmeSectionClient() {
                             const effectiveBooleanValue = isLockedPreviousReportReuseQuestion ? false : a.value_boolean;
                             const isSensitive = a.omitted_sensitive === true;
                             const isReadOnly = isSensitive;
+                            const answerStatePolicy = getAnswerStatePolicy(q);
                             const optionsMenuIsOpen = openQuestionOptionsId === questionId;
                             const showSensitiveConfirm = pendingSensitiveConfirmById[questionId] === true;
                             const showNaRemovedInfo = naRemovedInfoById[questionId] === true;
@@ -15798,13 +15799,12 @@ export default function VsmeSectionClient() {
 
                             return (
                               <div key={`b1-company-info-${questionId || idx}`} className="relative grid grid-cols-[minmax(270px,390px)_minmax(0,1fr)] items-center gap-x-4 py-1.5 border-b border-gray-200">
-                                  <div className={["pl-2 flex items-baseline text-sm font-medium", isNa ? 'text-slate-500' : 'text-gray-900'].join(' ')}>
+                                  <div className={["row-span-2 pl-2 flex items-baseline text-sm font-medium", isNa ? 'text-slate-500' : 'text-gray-900'].join(' ')}>
                                     <span className="mr-2 min-w-[3rem] shrink-0 text-[11px] font-medium leading-none text-gray-500">{runningIndex + idx + 1}/{total}</span>
                                     <span>{String((q as any)?.question_text ?? (q as any)?.title ?? 'Untitled question')}</span>
                                   </div>
 
-                                  <div className="min-w-0 max-w-md flex flex-col">
-                                    <div className="flex items-center gap-2">
+                                  <div className="min-w-0 max-w-md flex items-center gap-2">
                                       <div className="min-w-0 flex-1">
                                         {isSensitive ? (
                                           <div className="mb-1 text-xs font-medium text-amber-700">Omitted due to sensitive/confidential information</div>
@@ -16013,23 +16013,20 @@ export default function VsmeSectionClient() {
                                         </button>
                                         {optionsMenuIsOpen && !showSensitiveConfirm ? (
                                           <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                                            <button
-                                              type="button"
-                                              onClick={() => {
+                                            <OmitMenuAction
+                                              allowed={answerStatePolicy.allowOmit}
+                                              isOmitted={isSensitive}
+                                              onToggle={() => {
                                                 if (!isSensitive && isNa) {
                                                   setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
                                                   return;
                                                 }
                                                 void toggleSensitive(questionId, !isSensitive);
                                               }}
-                                              className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
-                                            >
-                                              {isSensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
-                                            </button>
+                                            />
                                           </div>
                                         ) : null}
                                       </div>
-                                    </div>
 
                                     {showSensitiveConfirm ? (
                                       <div className="absolute top-2 right-0 z-30 w-[260px] rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
@@ -16052,9 +16049,10 @@ export default function VsmeSectionClient() {
                                         </div>
                                       </div>
                                     ) : null}
-
+                                  </div>
+                                  <div className="col-start-2">
                                     {isPrefilledFromCompanyProfile ? (
-                                      <div className="mt-1 text-xs text-gray-400">Prefilled from company profile</div>
+                                      <div className="mt-0.5 text-xs leading-tight text-gray-400">Prefilled from company profile</div>
                                     ) : null}
 
                                     <div className="mt-0.5 h-4 text-xs leading-4">
@@ -16235,13 +16233,11 @@ export default function VsmeSectionClient() {
                         </button>
                         {naceOptionsMenuIsOpen ? (
                           <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                            <button
-                              type="button"
-                              onClick={() => void toggleSensitive(naceQuestionId, !isNaceSensitive)}
-                              className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
-                            >
-                              {isNaceSensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
-                            </button>
+                            <OmitMenuAction
+                              allowed={getAnswerStatePolicy(naceQuestion).allowOmit}
+                              isOmitted={isNaceSensitive}
+                              onToggle={() => void toggleSensitive(naceQuestionId, !isNaceSensitive)}
+                            />
                           </div>
                         ) : null}
                       </div>
@@ -16400,6 +16396,7 @@ export default function VsmeSectionClient() {
                     ];
 
                     const b5QuestionIdByDatapoint: Record<string, string> = {};
+                    const b5QuestionByDatapoint: Record<string, any> = {};
                     for (const q of allB5Questions) {
                       const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id);
                       const questionId = String((q as any)?.question_id ?? '').trim();
@@ -16410,8 +16407,21 @@ export default function VsmeSectionClient() {
                         datapointId === 'SITELOCATEDNEARABIODIVERSITYSENSITIVEAREA'
                       ) {
                         b5QuestionIdByDatapoint[datapointId] = questionId;
+                        b5QuestionByDatapoint[datapointId] = q;
                       }
                     }
+
+                    const b5RowOmitAllowed = [
+                      b5QuestionByDatapoint.AREAOFSITEINBIODIVERSITYSENSITIVEAREA,
+                      b5QuestionByDatapoint.SITELOCATEDINABIODIVERSITYSENSITIVEAREA,
+                      b5QuestionByDatapoint.SITELOCATEDNEARABIODIVERSITYSENSITIVEAREA,
+                    ].every((q) => getAnswerStatePolicy(q).allowOmit);
+
+                    const b5TableNaAllowed = [
+                      b5QuestionByDatapoint.AREAOFSITEINBIODIVERSITYSENSITIVEAREA,
+                      b5QuestionByDatapoint.SITELOCATEDINABIODIVERSITYSENSITIVEAREA,
+                      b5QuestionByDatapoint.SITELOCATEDNEARABIODIVERSITYSENSITIVEAREA,
+                    ].every((q) => getAnswerStatePolicy(q).allowNa);
 
                     const b5TableNaActive = b5Rows.length > 0 && b5Rows.every((row) => row.isNa === true);
                     const b5HasOmittedRow = b5Rows.some((row) => row.isOmitted === true);
@@ -16457,6 +16467,10 @@ export default function VsmeSectionClient() {
                       const inQuestionId = b5QuestionIdByDatapoint.SITELOCATEDINABIODIVERSITYSENSITIVEAREA;
                       const nearQuestionId = b5QuestionIdByDatapoint.SITELOCATEDNEARABIODIVERSITYSENSITIVEAREA;
                       const targetQuestionIds = [areaQuestionId, inQuestionId, nearQuestionId].filter(Boolean);
+                      if (nextOmitted && !b5RowOmitAllowed) {
+                        console.error('persistB5OmittedState blocked: not all B5 relation questions allow_omit');
+                        return;
+                      }
                       if (!reportId || targetQuestionIds.length === 0) return;
 
                       const { data: existingRows, error: existingRowsError } = await supabase
@@ -16533,6 +16547,10 @@ export default function VsmeSectionClient() {
                       const inQuestionId = b5QuestionIdByDatapoint.SITELOCATEDINABIODIVERSITYSENSITIVEAREA;
                       const nearQuestionId = b5QuestionIdByDatapoint.SITELOCATEDNEARABIODIVERSITYSENSITIVEAREA;
                       const targetQuestionIds = [areaQuestionId, inQuestionId, nearQuestionId].filter(Boolean);
+                      if (nextNa && !b5TableNaAllowed) {
+                        console.error('persistB5NaState blocked: not all B5 relation questions allow_na');
+                        return;
+                      }
                       if (!reportId || targetQuestionIds.length === 0) return;
 
                       const { data: existingRows, error: existingRowsError } = await supabase
@@ -16657,7 +16675,7 @@ export default function VsmeSectionClient() {
                               : (updates.relationChoice !== undefined && updates.relationChoice === null
                                 ? 'clear'
                                 : updatedRelationChoice)),
-                          p_set_omitted: updates.isOmitted === true,
+                          p_set_omitted: updates.isOmitted === true && b5RowOmitAllowed,
                           p_clear_row: shouldClearRow,
                         };
                         const { error: upsertError } = await supabase.rpc('upsert_b5_repeatable_row', params);
@@ -16773,29 +16791,16 @@ export default function VsmeSectionClient() {
                           <p className="max-w-xl text-xs text-gray-500">
                             Report sites located in or near biodiversity-sensitive areas. Select a site from the sites reported in B1, then enter the area and relation.
                           </p>
-                          <label
-                            className={[
-                              'inline-flex flex-shrink-0 items-center gap-2 whitespace-nowrap select-none',
-                              b5HasOmittedRow ? 'cursor-not-allowed opacity-60' : 'cursor-pointer',
-                            ].join(' ')}
-                          >
-                            <span className="text-xs font-normal text-gray-500">Not applicable</span>
-                            <div className="relative">
-                              <input
-                                type="checkbox"
-                                checked={b5TableNaActive}
-                                onChange={(e) => {
-                                  if (b5HasOmittedRow) return;
-                                  void toggleB5TableNa(e.target.checked);
-                                }}
-                                className="sr-only peer"
-                                disabled={b5HasOmittedRow}
-                                title={b5HasOmittedRow ? 'Clear omitted state before marking this disclosure as N/A' : undefined}
-                              />
-                              <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
-                              <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
-                            </div>
-                          </label>
+                          <NaToggle
+                            allowed={b5TableNaAllowed}
+                            checked={b5TableNaActive}
+                            disabled={b5HasOmittedRow}
+                            disabledTitle="Clear omitted state before marking this disclosure as N/A"
+                            onChange={(nextChecked) => {
+                              if (b5HasOmittedRow) return;
+                              void toggleB5TableNa(nextChecked);
+                            }}
+                          />
                         </div>
 
                         {!b5TableNaActive ? (
@@ -16923,16 +16928,14 @@ export default function VsmeSectionClient() {
                                           </button>
                                           {b5OpenRowMenuId === row.id ? (
                                             <div className="absolute right-0 top-8 z-50 min-w-[220px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg text-left">
-                                              <button
-                                                type="button"
-                                                onClick={() => {
+                                              <OmitMenuAction
+                                                allowed={b5RowOmitAllowed}
+                                                isOmitted={row.isOmitted === true}
+                                                onToggle={() => {
                                                   void toggleB5Omitted(row, row.isOmitted !== true);
                                                   setB5OpenRowMenuId(null);
                                                 }}
-                                                className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
-                                              >
-                                                {row.isOmitted ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
-                                              </button>
+                                              />
                                             </div>
                                           ) : null}
                                         </div>
@@ -17291,27 +17294,16 @@ export default function VsmeSectionClient() {
                       const isSensitive = parentAnswer.omitted_sensitive === true;
                       const optionsMenuIsOpen = openQuestionOptionsId === questionId;
                       const showSensitiveConfirm = pendingSensitiveConfirmById[questionId] === true;
+                      const answerStatePolicy = getAnswerStatePolicy(parentQuestion);
 
                       return (
                         <div className="relative flex items-center justify-end gap-2" data-question-options-root>
                           {!isSensitive ? (
-                            <label className={[
-                              'inline-flex items-center gap-2 whitespace-nowrap select-none',
-                              'cursor-pointer',
-                            ].join(' ')}>
-                              <span className="text-xs font-normal text-gray-500">Not applicable</span>
-                              <div className="relative">
-                                <input
-                                  type="checkbox"
-                                  checked={isNa}
-                                  onChange={(e) => void toggleNA(questionId, e.target.checked)}
-                                  className="sr-only peer"
-                                  disabled={isSensitive}
-                                />
-                                <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
-                                <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
-                              </div>
-                            </label>
+                            <NaToggle
+                              allowed={answerStatePolicy.allowNa}
+                              checked={isNa}
+                              onChange={(nextChecked) => void toggleNA(questionId, nextChecked)}
+                            />
                           ) : <span className="text-xs text-gray-400">—</span>}
 
                           <button
@@ -17338,23 +17330,21 @@ export default function VsmeSectionClient() {
 
                           {optionsMenuIsOpen && !showSensitiveConfirm ? (
                             <div className="absolute right-0 top-8 z-50 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg text-left">
-                              <button
-                                type="button"
-                                onClick={() => {
+                              <OmitMenuAction
+                                allowed={answerStatePolicy.allowOmit}
+                                isOmitted={isSensitive}
+                                onToggle={() => {
                                   if (!isSensitive && isNa) {
                                     setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
                                     return;
                                   }
                                   void toggleSensitive(questionId, !isSensitive);
                                 }}
-                                className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
-                              >
-                                {isSensitive ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
-                              </button>
+                              />
                             </div>
                           ) : null}
 
-                          {showSensitiveConfirm ? (
+                          {answerStatePolicy.allowOmit && showSensitiveConfirm ? (
                             <div className="absolute right-0 top-8 z-50 w-[260px] rounded-md border border-gray-200 bg-white p-3 shadow-lg text-left" data-question-options-root>
                               <div className="text-xs text-gray-700">Marking this question as sensitive/confidential will remove 'Not applicable'. Continue?</div>
                               <div className="mt-2 flex items-center justify-end gap-2">
@@ -17553,12 +17543,17 @@ export default function VsmeSectionClient() {
                       : defaultPollutantOptions;
 
                     const disclosureNaActive = amountQuestionIds.some((questionId) => answersById[questionId]?.na === true);
+                    const disclosureNaAllowed = Object.values(amountQuestionByMedium).every((q: any) => getAnswerStatePolicy(q).allowNa);
 
                     if (process.env.NODE_ENV !== 'production' && amountQuestionIds.length === 0) {
                       console.error('[B4] Composite table rendered without amount questions (Air/Water/Soil). Rendering fallback-capable card anyway.');
                     }
 
                     const toggleB4DisclosureNa = async (nextNa: boolean) => {
+                      if (nextNa && !disclosureNaAllowed) {
+                        console.error('toggleB4DisclosureNa blocked: not all Air/Water/Soil questions allow_na');
+                        return;
+                      }
                       for (const questionId of amountQuestionIds) {
                         await toggleNA(questionId, nextNa);
                       }
@@ -17703,19 +17698,11 @@ export default function VsmeSectionClient() {
                             Report pollutants only if your company reports them to authorities or under an Environmental Management System. Otherwise mark this disclosure as Not applicable.
                           </p>
                           <div className="flex shrink-0 items-center self-stretch">
-                            <label className="inline-flex flex-shrink-0 items-center gap-2 whitespace-nowrap select-none cursor-pointer">
-                              <span className="text-xs font-normal text-gray-500">Not applicable</span>
-                              <div className="relative">
-                                <input
-                                  type="checkbox"
-                                  checked={disclosureNaActive}
-                                  onChange={(e) => { void toggleB4DisclosureNa(e.target.checked); }}
-                                  className="sr-only peer"
-                                />
-                                <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
-                                <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
-                              </div>
-                            </label>
+                            <NaToggle
+                              allowed={disclosureNaAllowed}
+                              checked={disclosureNaActive}
+                              onChange={(nextChecked) => { void toggleB4DisclosureNa(nextChecked); }}
+                            />
                           </div>
                         </div>
 
@@ -18030,12 +18017,31 @@ export default function VsmeSectionClient() {
                         : defaultPollutantOptions;
 
                       const disclosureNaActive = amountQuestionIds.some((questionId) => answersById[questionId]?.na === true);
+                      const disclosureNaAllowed = Object.values(amountQuestionByMedium).every((q: any) => getAnswerStatePolicy(q).allowNa);
+                      const b4TypeOfPollutantQuestion = allB4Questions.find(
+                        (q: any) => String(q?.vsme_datapoint_id ?? '').toUpperCase() === 'TYPEOFPOLLUTANT',
+                      );
+                      // A row's Omit action only ever touches TypeOfPollutant + that row's own active medium
+                      // question (not all three media) — must be evaluated per row, not as one table-wide flag.
+                      const b4RowOmitAllowedForRow = (row: B4PollutantRow): boolean => {
+                        const activeMediumQuestion = row.medium
+                          ? amountQuestionByMedium[row.medium as Exclude<B4Medium, ''>]
+                          : null;
+                        return (
+                          getAnswerStatePolicy(b4TypeOfPollutantQuestion).allowOmit
+                          && (!activeMediumQuestion || getAnswerStatePolicy(activeMediumQuestion).allowOmit)
+                        );
+                      };
 
                       if (process.env.NODE_ENV !== 'production' && amountQuestionIds.length === 0) {
                         console.error('[B4] Composite table rendered without amount questions (Air/Water/Soil). Rendering fallback-capable card anyway.');
                       }
 
                       const toggleB4DisclosureNa = async (nextNa: boolean) => {
+                        if (nextNa && !disclosureNaAllowed) {
+                          console.error('toggleB4DisclosureNa blocked: not all Air/Water/Soil questions allow_na');
+                          return;
+                        }
                         for (const questionId of amountQuestionIds) {
                           await toggleNA(questionId, nextNa);
                         }
@@ -18181,6 +18187,11 @@ export default function VsmeSectionClient() {
                         const row = b4Rows.find((r) => r.id === rowId);
                         if (!row || !row.instanceId) return;
 
+                        if (nextOmitted && !b4RowOmitAllowedForRow(row)) {
+                          console.error('toggleB4RowOmitted blocked: not all affected questions allow_omit for this row', rowId);
+                          return;
+                        }
+
                         const amountQuestionIdByMedium: Record<Exclude<B4Medium, ''>, string> = {
                           Air: String(amountQuestionByMedium.Air?.question_id ?? '').trim(),
                           Water: String(amountQuestionByMedium.Water?.question_id ?? '').trim(),
@@ -18243,6 +18254,19 @@ export default function VsmeSectionClient() {
                             const activeMediumQuestionId = String(amountQuestionByMedium[row.medium as Exclude<B4Medium, ''>]?.question_id ?? '').trim();
                             if (activeMediumQuestionId) {
                               targetQuestionIds.add(activeMediumQuestionId);
+                            }
+                          }
+
+                          if (nextOmitted) {
+                            const b4QuestionById = new Map<string, any>([
+                              ...allB4Questions.map((q: any) => [String(q?.question_id ?? '').trim(), q] as const),
+                            ]);
+                            const hasDisallowedTarget = Array.from(targetQuestionIds).some(
+                              (questionId) => !getAnswerStatePolicy(b4QuestionById.get(questionId)).allowOmit,
+                            );
+                            if (hasDisallowedTarget) {
+                              console.error('toggleB4RowOmitted blocked: a target question does not allow_omit', { rowId, targetQuestionIds: Array.from(targetQuestionIds) });
+                              return;
                             }
                           }
 
@@ -18357,19 +18381,11 @@ export default function VsmeSectionClient() {
                             <p className="max-w-xl text-xs text-gray-500">
                               Report pollutants only if your company is required by law or national regulation to report them to competent authorities, or if it already reports them voluntarily under an Environmental Management System. If your company does not report pollutant emissions, mark this disclosure as Not applicable.
                             </p>
-                            <label className="inline-flex flex-shrink-0 items-center gap-2 whitespace-nowrap select-none cursor-pointer">
-                              <span className="text-xs font-normal text-gray-500">Not applicable</span>
-                              <div className="relative">
-                                <input
-                                  type="checkbox"
-                                  checked={disclosureNaActive}
-                                  onChange={(e) => { void toggleB4DisclosureNa(e.target.checked); }}
-                                  className="sr-only peer"
-                                />
-                                <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
-                                <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
-                              </div>
-                            </label>
+                            <NaToggle
+                              allowed={disclosureNaAllowed}
+                              checked={disclosureNaActive}
+                              onChange={(nextChecked) => { void toggleB4DisclosureNa(nextChecked); }}
+                            />
                           </div>
 
                           {!disclosureNaActive ? (
@@ -18491,13 +18507,12 @@ export default function VsmeSectionClient() {
                                               </button>
                                               {b4OpenRowOptionsId === row.id ? (
                                                 <div className="absolute right-0 top-8 z-50 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg text-left">
-                                                  <button
-                                                    type="button"
-                                                    onClick={() => { void toggleB4RowOmitted(row.id, row.isOmitted !== true); }}
-                                                    className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
-                                                  >
-                                                    {row.isOmitted ? 'Remove omitted mark' : 'Mark as omitted due to sensitive/confidential information'}
-                                                  </button>
+                                                  <OmitMenuAction
+                                                    allowed={b4RowOmitAllowedForRow(row)}
+                                                    isOmitted={row.isOmitted === true}
+                                                    onToggle={() => { void toggleB4RowOmitted(row.id, row.isOmitted !== true); }}
+                                                    labels={{ mark: 'Mark as omitted due to sensitive/confidential information', unmark: 'Remove omitted mark' }}
+                                                  />
                                                 </div>
                                               ) : null}
                                             </div>
@@ -18580,9 +18595,10 @@ export default function VsmeSectionClient() {
                                       ) : null}
                                       {openQuestionOptionsId === publicDisclosureQuestionId ? (
                                         <div className="absolute right-0 top-full z-50 mt-0.5 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                                          <button
-                                            type="button"
-                                            onClick={() => {
+                                          <OmitMenuAction
+                                            allowed={getAnswerStatePolicy(publicDisclosureQuestion).allowOmit}
+                                            isOmitted={publicDisclosureIsOmitted}
+                                            onToggle={() => {
                                               const questionId = publicDisclosureQuestionId;
                                               const isNa = answersById[questionId]?.na === true;
                                               const isSensitive = answersById[questionId]?.omitted_sensitive === true;
@@ -18599,10 +18615,7 @@ export default function VsmeSectionClient() {
                                               });
                                               setOpenQuestionOptionsId(null);
                                             }}
-                                            className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
-                                          >
-                                            {publicDisclosureIsOmitted ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
-                                          </button>
+                                          />
                                         </div>
                                       ) : null}
                                     </div>
@@ -18654,21 +18667,13 @@ export default function VsmeSectionClient() {
                                         )}
                                       </div>
                                       <div className="ml-4 shrink-0 self-center">
-                                        <label className="inline-flex items-center gap-2 select-none cursor-pointer">
-                                          <span className="text-xs font-normal text-gray-500">Not applicable</span>
-                                          <div className="relative">
-                                            <input
-                                              type="checkbox"
-                                              checked={publicDisclosureIsNa}
-                                              onChange={(e) => {
-                                                void toggleNA(publicDisclosureQuestionId, e.target.checked);
-                                              }}
-                                              className="sr-only peer"
-                                            />
-                                            <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
-                                            <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
-                                          </div>
-                                        </label>
+                                        <NaToggle
+                                          allowed={getAnswerStatePolicy(publicDisclosureQuestion).allowNa}
+                                          checked={publicDisclosureIsNa}
+                                          onChange={(nextChecked) => {
+                                            void toggleNA(publicDisclosureQuestionId, nextChecked);
+                                          }}
+                                        />
                                       </div>
                                     </div>
                                   )}
@@ -18697,9 +18702,10 @@ export default function VsmeSectionClient() {
                                           </button>
                                           {openQuestionOptionsId === publicReferenceQuestionId ? (
                                             <div className="absolute right-0 top-full z-50 mt-0.5 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                                              <button
-                                                type="button"
-                                                onClick={() => {
+                                              <OmitMenuAction
+                                                allowed={getAnswerStatePolicy(publicReferenceQuestion).allowOmit}
+                                                isOmitted={publicReferenceIsOmitted}
+                                                onToggle={() => {
                                                   const questionId = publicReferenceQuestionId;
                                                   const isNa = answersById[questionId]?.na === true;
                                                   const isSensitive = answersById[questionId]?.omitted_sensitive === true;
@@ -18716,10 +18722,7 @@ export default function VsmeSectionClient() {
                                                   });
                                                   setOpenQuestionOptionsId(null);
                                                 }}
-                                                className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
-                                              >
-                                                {publicReferenceIsOmitted ? 'Unmark as sensitive/confidential' : 'Mark as sensitive/confidential'}
-                                              </button>
+                                              />
                                             </div>
                                           ) : null}
                                           {pendingSensitiveConfirmById[publicReferenceQuestionId] ? (
@@ -18782,21 +18785,13 @@ export default function VsmeSectionClient() {
                                             )}
                                           </div>
                                           <div className="ml-4 shrink-0 self-center">
-                                            <label className="inline-flex items-center gap-2 select-none cursor-pointer">
-                                              <span className="text-xs font-normal text-gray-500">Not applicable</span>
-                                              <div className="relative">
-                                                <input
-                                                  type="checkbox"
-                                                  checked={publicReferenceIsNa}
-                                                  onChange={(e) => {
-                                                    void toggleNA(publicReferenceQuestionId, e.target.checked);
-                                                  }}
-                                                  className="sr-only peer"
-                                                />
-                                                <div className="w-8 h-4 bg-gray-300 peer-checked:bg-blue-600 rounded-full transition-colors" />
-                                                <div className="absolute left-0.5 top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform peer-checked:translate-x-4" />
-                                              </div>
-                                            </label>
+                                            <NaToggle
+                                              allowed={getAnswerStatePolicy(publicReferenceQuestion).allowNa}
+                                              checked={publicReferenceIsNa}
+                                              onChange={(nextChecked) => {
+                                                void toggleNA(publicReferenceQuestionId, nextChecked);
+                                              }}
+                                            />
                                           </div>
                                         </div>
                                       )}
@@ -18843,6 +18838,7 @@ export default function VsmeSectionClient() {
 
                     if (normalizedSectionCode === 'B5') {
                       const b5QuestionIdByDatapoint: Record<string, string> = {};
+                      const b5QuestionByDatapoint: Record<string, any> = {};
                       for (const q of visibleQuestions) {
                         const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id);
                         const questionId = String((q as any)?.question_id ?? '').trim();
@@ -18853,8 +18849,15 @@ export default function VsmeSectionClient() {
                           datapointId === 'SITELOCATEDNEARABIODIVERSITYSENSITIVEAREA'
                         ) {
                           b5QuestionIdByDatapoint[datapointId] = questionId;
+                          b5QuestionByDatapoint[datapointId] = q;
                         }
                       }
+
+                      const b5RowOmitAllowed = [
+                        b5QuestionByDatapoint.AREAOFSITEINBIODIVERSITYSENSITIVEAREA,
+                        b5QuestionByDatapoint.SITELOCATEDINABIODIVERSITYSENSITIVEAREA,
+                        b5QuestionByDatapoint.SITELOCATEDNEARABIODIVERSITYSENSITIVEAREA,
+                      ].every((q) => getAnswerStatePolicy(q).allowOmit);
 
                       const isUuid = (value: string) =>
                         /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
@@ -18868,6 +18871,10 @@ export default function VsmeSectionClient() {
                         const inQuestionId = b5QuestionIdByDatapoint.SITELOCATEDINABIODIVERSITYSENSITIVEAREA;
                         const nearQuestionId = b5QuestionIdByDatapoint.SITELOCATEDNEARABIODIVERSITYSENSITIVEAREA;
                         const targetQuestionIds = [areaQuestionId, inQuestionId, nearQuestionId].filter(Boolean);
+                        if (nextOmitted && !b5RowOmitAllowed) {
+                          console.error('persistB5OmittedState blocked: not all B5 relation questions allow_omit');
+                          return;
+                        }
                         if (!reportId || targetQuestionIds.length === 0) return;
 
                         const { data: existingRows, error: existingRowsError } = await supabase
@@ -18988,7 +18995,7 @@ export default function VsmeSectionClient() {
                                 : (updates.relationChoice !== undefined && updates.relationChoice === null
                                   ? 'clear'
                                   : updatedRelationChoice)),
-                            p_set_omitted: updates.isOmitted === true,
+                            p_set_omitted: updates.isOmitted === true && b5RowOmitAllowed,
                             p_clear_row: shouldClearRow,
                           };
                           const { error: upsertError } = await supabase.rpc('upsert_b5_repeatable_row', params);
@@ -19185,16 +19192,15 @@ export default function VsmeSectionClient() {
                                         </button>
                                         {b5OpenRowMenuId === row.id ? (
                                           <div className="absolute right-0 top-8 z-50 min-w-[220px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg text-left">
-                                            <button
-                                              type="button"
-                                              onClick={() => {
+                                            <OmitMenuAction
+                                              allowed={b5RowOmitAllowed}
+                                              isOmitted={row.isOmitted === true}
+                                              onToggle={() => {
                                                 void toggleB5Omitted(row, row.isOmitted !== true);
                                                 setB5OpenRowMenuId(null);
                                               }}
-                                              className="block w-full rounded px-3 py-2 text-left text-xs text-gray-700 hover:bg-gray-50"
-                                            >
-                                              {row.isOmitted ? 'Remove omitted mark' : 'Mark as omitted (sensitive)'}
-                                            </button>
+                                              labels={{ mark: 'Mark as omitted (sensitive)', unmark: 'Remove omitted mark' }}
+                                            />
                                           </div>
                                         ) : null}
                                       </div>
