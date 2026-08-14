@@ -1152,14 +1152,18 @@ optional branch activation
 
 These are not the same thing.
 
-The platform uses product-level activation concepts such as:
+The live render RPC does not currently implement a generic per-datapoint activation-branch mechanism.
 
-always_active
-if_applicable
-if_parent_yes
-manual_optional
+Historical references to activation concepts such as:
 
-These rules are currently applied cautiously.
+- always_active
+- if_applicable
+- if_parent_yes
+- manual_optional
+
+must not be interpreted as deployed render behavior.
+
+Current render and scope behavior must be verified against the deployed RPC contract.
 
 Important current principle:
 

@@ -1537,8 +1537,8 @@ value_numeric
 
 Current B3 Scope 1 + Scope 2 + Scope 3 derived totals:
 
-TotalGrossLocationBasedScope1Scope2AndScope3GHGEmissions
-TotalGrossMarketBasedScope1Scope2AndScope3GHGEmissions
+TotalGrossLocationBasedGHGEmissions
+TotalGrossMarketBasedGHGEmissions
 
 are stored in:
 
@@ -1579,8 +1579,8 @@ TotalGrossLocationBasedScope1AndScope2GHGEmissions
 TotalGrossMarketBasedScope1AndScope2GHGEmissions
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
-TotalGrossLocationBasedScope1Scope2AndScope3GHGEmissions
-TotalGrossMarketBasedScope1Scope2AndScope3GHGEmissions
+TotalGrossLocationBasedGHGEmissions
+TotalGrossMarketBasedGHGEmissions
 
 Recompute should be triggered after successful source changes, including:
 
@@ -1723,8 +1723,8 @@ B3 Scope 1 + Scope 2 + Scope 3 totals are separate persisted derived datapoints.
 
 Derived totals:
 
-TotalGrossLocationBasedScope1Scope2AndScope3GHGEmissions
-TotalGrossMarketBasedScope1Scope2AndScope3GHGEmissions
+TotalGrossLocationBasedGHGEmissions
+TotalGrossMarketBasedGHGEmissions
 
 Required inputs:
 

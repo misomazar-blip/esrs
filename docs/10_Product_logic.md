@@ -1813,7 +1813,8 @@ Scope 3 input helper:
 Enter your total Scope 3 GHG emissions for the reporting year, if applicable to your undertaking. Otherwise, mark this disclosure as Not applicable.
 
 For B3 Total Scope 1 + Scope 2 GHG emissions, the expected helper message is:
-Total Scope 1 + Scope 2 emissions cannot be calculated because Scope 1 or Scope 2 emissions are missing, marked as Not applicable, or omitted. Please check Scope 1 and Scope 2 values above. If this total is not available for your report, you may mark this field as Not applicable.
+
+Total Scope 1 + Scope 2 emissions cannot be calculated because Scope 1 or Scope 2 emissions are missing, marked as Not applicable, or omitted. Please check Scope 1 and Scope 2 values above.
 
 For B3 Total Scope 1 + Scope 2 + Scope 3 GHG emissions, the not-computable warning applies when Scope 1, the relevant Scope 2 value, or Scope 3 is missing, N/A, or omitted.
 

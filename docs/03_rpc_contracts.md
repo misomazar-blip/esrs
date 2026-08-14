@@ -2629,10 +2629,6 @@ B3 Energy breakdown rows are helper calculation inputs, not completion drivers
 This is still UI interaction behavior only.
 Scope and progress still come from RPC + DB answer state.
 
-Important current case:
-
-Some B3 datapoints are intentionally excluded from completion/progress until Scope 3 activation is implemented, even if related render flows already exist.
-
 Additional current case:
 
 B3 Energy breakdown datapoints are intentionally excluded from completion/progress because they are optional calculation inputs for TotalEnergyConsumption.

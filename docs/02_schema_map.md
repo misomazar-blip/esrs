@@ -827,18 +827,18 @@ UI must never compute pack scope.
 
 ## 5.3 Conditional / optional scope branches
 
-Some datapoints are optional or conditional.
+Some datapoints may be optional or conditional.
 
-These are product concepts such as:
+Historical documentation or migration artifacts may reference activation concepts such as:
 
 - always_active
 - if_applicable
 - if_parent_yes
 - manual_optional
 
-Important architectural rule:
+These concepts are not currently implemented as a generic live render-RPC activation mechanism.
 
-These activation concepts should first affect completion/progress dataset, not automatically reshape render dataset if doing so would break grouped/composite UI.
+They must not be treated as authoritative deployed behavior.
 
 Current B3 Scope 3 behavior:
 
