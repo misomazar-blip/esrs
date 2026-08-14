@@ -247,6 +247,7 @@ Water consumption → m3
 Waste mass → kg
 Energy consumption → MWh
 Emissions → tCO2e
+B3 Scope 1, Scope 2, Scope 3 and derived gross GHG totals → tCO2e
 Area → m2
 Count → count
 Percentage → %
@@ -438,6 +439,23 @@ Expected result:
 
 units are present where applicable
 unit values match canonical datapoint expectations unless an explicit override exists
+
+Specific B3 GHG validation:
+
+The following datapoints must resolve to the canonical GHG emissions unit:
+
+- GrossScope1GreenhouseGasEmissions
+- GrossLocationBasedScope2GreenhouseGasEmissions
+- GrossMarketBasedScope2GreenhouseGasEmissions
+- GrossScope3GreenhouseGasEmissions
+- TotalGrossLocationBasedScope1AndScope2GHGEmissions
+- TotalGrossMarketBasedScope1AndScope2GHGEmissions
+- TotalGrossLocationBasedGHGEmissions
+- TotalGrossMarketBasedGHGEmissions
+
+Expected unit:
+
+tCO2e
 
 13. Guardrails
 

@@ -181,6 +181,13 @@ prefill must still skip that answer.
 
 Prefill must never replace preserved hidden values.
 
+Important clarification:
+
+If an answer is marked Omitted and an underlying typed value still exists,
+prefill must still skip that answer.
+
+Prefill must never replace preserved hidden values.
+
 ---
 
 # 5. Prefill must not create N/A states

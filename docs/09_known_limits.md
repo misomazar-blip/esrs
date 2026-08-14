@@ -648,38 +648,31 @@ turnover (B1)
 
 
 This creates cross-section coupling.
+
 Derived datapoints may:
 
+- be persisted in disclosure_answer
+- require recomputation when source values change
+- use datapoint-specific server-side recompute logic where defined
 
-be recomputed in UI
+For B3, persisted derived values are computed server-side through:
 
+recompute_b3_derived_values(p_report_id uuid)
 
-be persisted in disclosure_answer
+The UI may trigger this RPC and may display non-authoritative helper previews,
+but it must not persist B3 derived totals or intensity directly.
 
+Current B3 limitation:
 
-require recomputation when source values change
+Recomputation is triggered by relevant UI save/state-change flows rather than by DB-native dependency triggers.
 
-
-This behaviour is intentional.
-The architecture currently allows:
-
-
-derived values stored in disclosure_answer
-
-
-recalculation triggered by UI logic
-
+Therefore, a future write path that updates a B3 source datapoint but fails to invoke the recompute RPC could temporarily leave persisted derived values stale.
 
 Future improvements may introduce:
 
+- DB-level derived datapoint triggers
+- centralized derived dependency handling
 
-DB-level derived datapoint triggers
-
-
-deterministic recomputation RPC
-
-
-This is not implemented yet.
 Known limitation:
 Derived datapoint behavior is not globally standardized across all datapoints.
 Default recommendation where no datapoint-specific rule exists:
@@ -690,57 +683,6 @@ some inputs Missing and not all inputs are N/A
 Omitted input blocks computation
 → derived should default to Missing unless explicitly defined otherwise
 Omitted must not globally propagate into derived datapoints.
-
-17) Temporary B3 completion exclusions
-Some datapoints are currently excluded from completion totals.
-Examples:
-
-
-GrossScope3GreenhouseGasEmissions
-
-
-TotalGrossLocationBasedGHGEmissions
-
-
-TotalGrossMarketBasedGHGEmissions
-
-
-TotalLocationBasedGreenhouseGasEmissionsIntensityValue
-
-
-TotalMarketBasedGreenhouseGasEmissionsIntensityValue
-
-
-Reasons:
-
-
-conditional reporting requirements
-
-
-incomplete Scope 3 flows
-
-
-composite card handling
-
-
-These exclusions exist in completion RPC logic.
-Current authoritative implementation:
-get_vsme_ctas_for_report_v2
-Important clarification:
-These exclusions apply only to completion dataset, not to render dataset.
-Render RPC may still return these rows.
-This mismatch is intentional until the B3 model stabilizes.
-Important debugging note:
-If B3 totals jump unexpectedly, verify both:
-
-
-xbrl_technical exclusion
-
-
-temporary Scope 3 exclusion list
-
-
-before changing frontend logic.
 
 18) Schema stability principle
 The database schema is currently treated as stable.
@@ -1263,7 +1205,7 @@ Until then:
 UI must not attempt to “fix” this asymmetry client-side.
 
 30) Strict B3 derived computation semantics
-Current B3 Scope 1 + Scope 2 derived totals intentionally use strict computation semantics.
+Current B3 Scope 1 + Scope 2 and Scope 1 + Scope 2 + Scope 3 derived totals intentionally use strict computation semantics.
 Current behavior:
 derived totals are computed only when all required source inputs are numeric and usable.
 Missing, N/A, or Omitted source inputs block computation.

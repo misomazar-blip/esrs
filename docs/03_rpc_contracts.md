@@ -107,7 +107,7 @@ It does not change answer-state priority or completion semantics.
 
 Additional B3 derived convention:
 
-B3 Scope 1 + Scope 2 derived totals and intensity are persisted by:
+B3 Scope 1 + Scope 2 derived totals, Scope 1 + Scope 2 + Scope 3 derived totals, and intensity are persisted by:
 
 recompute_b3_derived_values(p_report_id uuid)
 
@@ -886,11 +886,15 @@ UI may still compute display helpers / preview values, but must not persist thos
 
 Additional B3 strictness clarification:
 
-B3 Scope 1 + Scope 2 derived totals are strict and non-partial.
+B3 Scope 1 + Scope 2 and Scope 1 + Scope 2 + Scope 3 derived totals are strict and non-partial.
 
-They are computed only when both required source inputs are numeric.
+They are computed only when all required source inputs for the respective total are valid numeric values.
 
 If any required source input is Missing, N/A, or Omitted, the derived total becomes Missing unless the derived target itself is user-marked N/A or Omitted.
+
+A numeric zero is a valid source value and must participate normally in additive GHG total computation.
+
+Only a missing numeric value, represented by value_numeric = NULL, is treated as Missing for additive GHG total computation.
 
 CURRENCY DISPLAY CONTRACT (VSME TEMPLATE)
 
@@ -969,6 +973,18 @@ Additional rule:
 
 Underlying typed values may remain stored while omitted_sensitive = true.
 Answer-state interpretation must still resolve to Omitted.
+
+The same typed-value preservation principle applies to N/A where the current save flow supports reversible N/A state.
+
+For B3 numeric answers:
+
+setting value_jsonb.na = true must not clear the existing value_numeric.
+
+While N/A is active, answer-state interpretation resolves to N/A regardless of the preserved numeric value.
+
+When N/A is removed, the preserved numeric value becomes available again under normal answer-state interpretation.
+
+This behavior is intentional and supports reversible answer-state toggling.
 
 Additional clarification:
 
@@ -1228,16 +1244,6 @@ Current exclusions include:
 datapoints where:
 datapoint_kind = 'xbrl_technical'
 
-temporary Scope 3-dependent B3 datapoints:
-
-GrossScope3GreenhouseGasEmissions
-TotalGrossLocationBasedGHGEmissions
-TotalGrossMarketBasedGHGEmissions
-TotalLocationBasedGHGEmissionsIntensityValue
-TotalMarketBasedGHGEmissionsIntensityValue
-
-These Scope 3 exclusions are temporary until explicit branch activation is implemented.
-
 Important note:
 
 Legacy consumers should not be extended to support newer split activation / omitted semantics.
@@ -1361,16 +1367,6 @@ Current exclusions include:
 
 datapoints where:
 datapoint_kind = 'xbrl_technical'
-
-temporary Scope 3-dependent B3 datapoints:
-
-GrossScope3GreenhouseGasEmissions
-TotalGrossLocationBasedGHGEmissions
-TotalGrossMarketBasedGHGEmissions
-TotalLocationBasedGreenhouseGasEmissionsIntensityValue
-TotalMarketBasedGreenhouseGasEmissionsIntensityValue
-
-These Scope 3 exclusions are temporary until explicit branch activation is implemented.
 
 B3 Energy breakdown calculation inputs:
 
@@ -2111,6 +2107,7 @@ B1 Turnover Omitted toggle
 B3 Scope 1 save flow
 B3 Scope 2 location-based save flow
 B3 Scope 2 market-based save flow
+B3 Scope 3 save flow
 B3 source N/A toggles
 B3 source Omitted toggles
 B3 derived target N/A OFF flow
@@ -2146,6 +2143,8 @@ TotalGrossLocationBasedScope1AndScope2GHGEmissions
 TotalGrossMarketBasedScope1AndScope2GHGEmissions
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
+TotalGrossLocationBasedGHGEmissions
+TotalGrossMarketBasedGHGEmissions
 
 Source Inputs
 
@@ -2154,6 +2153,7 @@ This RPC reads persisted answers for:
 GrossScope1GreenhouseGasEmissions
 GrossLocationBasedScope2GreenhouseGasEmissions
 GrossMarketBasedScope2GreenhouseGasEmissions
+GrossScope3GreenhouseGasEmissions
 Turnover
 
 Storage Contract
@@ -2238,7 +2238,7 @@ The derived datapoint becomes Missing unless the derived target itself is explic
 
 N/A Input Rule
 
-For current B3 Scope 1 + Scope 2 derived totals and intensity:
+For current B3 Scope 1 + Scope 2 derived totals, Scope 1 + Scope 2 + Scope 3 derived totals, and intensity:
 
 N/A source inputs block computation.
 
@@ -2296,9 +2296,63 @@ The system must not calculate a total from only one available numeric source val
 
 Missing, N/A, and Omitted source inputs must not be treated as zero.
 
+A numeric zero is a valid source value and must participate normally in the calculation.
+
+Only value_numeric = NULL represents a missing numeric source value.
+
 B3 derived totals must never be automatically set to N/A.
 
 B3 derived totals must never be automatically set to Omitted.
+
+If computation is blocked, the derived total becomes Missing unless the derived target itself is explicitly marked N/A or Omitted by the user.
+
+B3 Scope 1 + Scope 2 + Scope 3 Additive Total Rules
+
+Location-based total:
+
+TotalGrossLocationBasedGHGEmissions
+=
+GrossScope1GreenhouseGasEmissions
++
+GrossLocationBasedScope2GreenhouseGasEmissions
++
+GrossScope3GreenhouseGasEmissions
+
+Market-based total:
+
+TotalGrossMarketBasedGHGEmissions
+=
+GrossScope1GreenhouseGasEmissions
++
+GrossMarketBasedScope2GreenhouseGasEmissions
++
+GrossScope3GreenhouseGasEmissions
+
+These additive totals are strict and non-partial.
+
+Computation is allowed only when all three required source inputs are Numeric.
+
+Rules:
+
+numeric + numeric + numeric → numeric sum
+
+Anything else → Missing
+
+This includes any case where Scope 1, the relevant Scope 2 value, or Scope 3 is Missing, N/A, or Omitted.
+
+Important:
+
+A numeric zero is a valid source value and must participate normally in the calculation.
+
+Only value_numeric = NULL represents a missing numeric source value.
+
+The system must not calculate a partial total from only the available numeric source values.
+
+Missing, N/A, and Omitted source inputs must not be treated as zero.
+
+The derived totals must never be automatically set to N/A.
+
+The derived totals must never be automatically set to Omitted.
 
 If computation is blocked, the derived total becomes Missing unless the derived target itself is explicitly marked N/A or Omitted by the user.
 
@@ -2425,6 +2479,7 @@ Turnover
 GrossScope1GreenhouseGasEmissions
 GrossLocationBasedScope2GreenhouseGasEmissions
 GrossMarketBasedScope2GreenhouseGasEmissions
+GrossScope3GreenhouseGasEmissions
 
 Relevant derived target trigger datapoints when N/A or Omitted is turned OFF:
 
@@ -2432,6 +2487,8 @@ TotalGrossLocationBasedScope1AndScope2GHGEmissions
 TotalGrossMarketBasedScope1AndScope2GHGEmissions
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
+TotalGrossLocationBasedGHGEmissions
+TotalGrossMarketBasedGHGEmissions
 
 Expected call points:
 
@@ -2449,7 +2506,7 @@ The UI must not compute or persist the derived B3 totals/intensity values direct
 
 Current UI Phase 2 status:
 
-B3-specific client persistence effects for derived totals and intensity have been removed.
+B3-specific client persistence effects for Scope 1 + Scope 2 totals, Scope 1 + Scope 2 + Scope 3 totals, and intensity have been removed.
 
 The following are no longer UI persistence authority:
 

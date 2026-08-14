@@ -134,6 +134,7 @@ Answered
 
 N/A
 → explicitly marked via value_jsonb -> { "na": true }
+→ existing typed value, if any, is preserved in DB and ignored for state resolution while na is true
 
 Omitted (Sensitive)
 → explicitly marked via value_jsonb -> { "omitted_sensitive": true }
@@ -707,25 +708,59 @@ export inclusion
 
 These must remain governed by the relevant authoritative layer.
 
-18. Temporary B3 Scope-3 Handling
+18. B3 Scope 3 and Derived GHG Handling
 
-Scope-3 dependent datapoints are currently excluded from completion dataset until full activation logic is implemented.
+Scope 3 is supported as an optional B3 disclosure.
 
-Temporarily excluded datapoints:
+Source datapoint:
 
 GrossScope3GreenhouseGasEmissions
+
+Current implicit Answer State Policy:
+
+allow_na = true
+allow_omit = true
+
+Scope 3 participates in normal B3 completion semantics according to its effective answer state.
+
+B3 persisted derived GHG values are recomputed server-side through:
+
+recompute_b3_derived_values(p_report_id uuid)
+
+The RPC is the persistence authority for:
+
+TotalGrossLocationBasedScope1AndScope2GHGEmissions
+TotalGrossMarketBasedScope1AndScope2GHGEmissions
 TotalGrossLocationBasedGHGEmissions
 TotalGrossMarketBasedGHGEmissions
-TotalLocationBasedGreenhouseGasEmissionsIntensityValue
-TotalMarketBasedGreenhouseGasEmissionsIntensityValue
+Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
+Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
 
-Reason:
+Scope 1 + Scope 2 + Scope 3 totals are calculated as:
 
-These datapoints require conditional activation based on Scope-3 reporting.
+Location-based:
 
-They remain in render dataset but are excluded from completion counts.
+Scope 1
++ Scope 2 location-based
++ Scope 3
 
-Marked as TEMPORARY until activation rules are fully implemented.
+Market-based:
+
+Scope 1
++ Scope 2 market-based
++ Scope 3
+
+B3 additive totals use strict, non-partial computation.
+
+All required source inputs must be valid numeric values.
+
+Missing, N/A, or Omitted required source inputs block computation.
+
+Numeric zero is a valid source value and must participate normally in additive calculation.
+
+The UI may calculate live helper previews, but must not persist B3 derived totals or intensity directly.
+
+Scope 3 and Scope 3-dependent totals are no longer temporarily excluded from CTA completion semantics.
 
 19. Question Grouping Model
 
@@ -993,6 +1028,9 @@ na AND omitted_sensitive must never both be true
 when omitted_sensitive = true, existing typed values are preserved
 when omitted_sensitive is removed, the preserved typed value remains available
 
+when na = true, existing typed values are preserved
+when na is removed, the preserved typed value remains available
+
 Current enforcement status:
 
 na AND omitted_sensitive mutual exclusivity is currently treated as an application-level rule
@@ -1247,6 +1285,7 @@ RPC | Responsibility
 get_vsme_questions_for_report_v2 | Returns the authoritative render dataset: in-scope questions, answers, units, metadata
 get_vsme_ctas_for_report_v2 | Returns the authoritative completion dataset: section totals, report progress
 prefill_company_profile_into_open_reports | Deterministic initial population of missing answers from company profile
+recompute_b3_derived_values | Authoritative server-side computation and persistence of B3 derived GHG totals and intensity values
 
 Important separation:
 

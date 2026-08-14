@@ -1161,12 +1161,14 @@ override server-computed values
 
 This is a strict source-of-truth boundary.
 
-20.1 B3 Derived Datapoints
+ B3 Derived Datapoints
 
 Derived datapoints:
 
 TotalGrossLocationBasedScope1AndScope2GHGEmissions
 TotalGrossMarketBasedScope1AndScope2GHGEmissions
+TotalGrossLocationBasedGHGEmissions
+TotalGrossMarketBasedGHGEmissions
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
 
@@ -1195,6 +1197,7 @@ For:
 TotalGrossLocationBasedScope1AndScope2GHGEmissions
 TotalGrossMarketBasedScope1AndScope2GHGEmissions
 
+20.1 B3 Derived Datapoints
 computation is allowed only when both required source inputs are valid numeric values.
 
 Required source inputs:
@@ -1249,6 +1252,59 @@ value_jsonb.source = "system"
 value_jsonb.na is not true
 value_jsonb.omitted_sensitive is not true
 
+Additive totals (Scope 1 + Scope 2 + Scope 3):
+
+For:
+
+TotalGrossLocationBasedGHGEmissions
+TotalGrossMarketBasedGHGEmissions
+
+Location-based total:
+
+GrossScope1GreenhouseGasEmissions
++ GrossLocationBasedScope2GreenhouseGasEmissions
++ GrossScope3GreenhouseGasEmissions
+
+Market-based total:
+
+GrossScope1GreenhouseGasEmissions
++ GrossMarketBasedScope2GreenhouseGasEmissions
++ GrossScope3GreenhouseGasEmissions
+
+Computation is allowed only when all three required source inputs are valid numeric values.
+
+Rules:
+
+numeric + numeric + numeric → numeric sum
+
+Anything else → Missing
+
+This includes any case where Scope 1, the relevant Scope 2 value, or Scope 3 is Missing, N/A, or Omitted.
+
+Important:
+
+Zero is a valid numeric value.
+
+A source value of:
+
+value_numeric = 0
+
+must participate normally in the calculation.
+
+Only:
+
+value_numeric = NULL
+
+represents a missing numeric source value.
+
+The totals must not use partial additive computation.
+
+Missing, N/A, or Omitted source inputs must not be interpreted as zero.
+
+The derived total must not be auto-set to N/A or Omitted.
+
+If the total cannot be computed, the persisted derived target becomes Missing unless the derived target itself is explicitly marked N/A or Omitted by the user.
+
 Intensity (division):
 
 Computed only when:
@@ -1296,7 +1352,7 @@ means “exists but hidden”
 is a user answer-state decision
 does not automatically propagate to derived datapoints
 
-For B3 derived Scope 1 + Scope 2 totals and intensity:
+For B3 derived Scope 1 + Scope 2 totals, Scope 1 + Scope 2 + Scope 3 totals, and intensity:
 
 N/A source inputs block computation.
 Omitted source inputs block computation.
@@ -1304,7 +1360,7 @@ Missing source inputs block computation.
 
 Reason:
 
-B3 Scope 1 + Scope 2 totals and intensities are output datapoints.
+B3 GHG totals and intensities are output datapoints.
 
 If a required source is Missing, N/A, or Omitted, the system should not invent a partial result.
 
@@ -1360,6 +1416,21 @@ The UI write flow must trigger recompute after the flag is successfully removed.
 
 This allows the DB to recalculate the derived value using the latest persisted source inputs, including cross-section inputs such as B1 Turnover.
 
+Additional N/A preservation rule:
+
+Setting N/A does not delete an existing typed value.
+
+For numeric datapoints:
+
+value_numeric remains preserved
+value_jsonb.na = true
+
+While N/A is active, answer-state priority makes the datapoint N/A even though the preserved numeric value remains stored.
+
+When N/A is removed, the preserved typed value becomes available again under normal answer-state interpretation.
+
+For B3 derived datapoints, removing N/A also triggers server-side recompute so that the persisted value is reconciled with the latest source inputs.
+
 20.5 B3 Derived UI Behavior
 
 Current implementation:
@@ -1381,6 +1452,17 @@ UI may still:
 
 compute helper values for immediate display
 show helper-calculated preview values in B3 composite cards
+
+For the Scope 1 + Scope 2 + Scope 3 totals, the frontend computes the displayed total live from the currently available source values.
+
+The frontend calculation must use the same numeric semantics as the server:
+
+0 = valid numeric value
+NULL / missing numeric value = not computable
+
+The frontend value is a UX preview only.
+
+recompute_b3_derived_values remains the persistence authority and source of truth.
 
 Important:
 
@@ -1479,9 +1561,9 @@ They are not semantically identical.
 
 Important clarification:
 
-The B3 Scope 1 + Scope 2 derived totals are explicitly stricter than this default recommendation.
+The B3 GHG additive totals are explicitly stricter than this default recommendation.
 
-For B3 Scope 1 + Scope 2 derived totals:
+For B3 Scope 1 + Scope 2 and Scope 1 + Scope 2 + Scope 3 derived totals:
 
 any Missing, N/A, or Omitted required source input makes the derived total Missing unless the derived target itself is user-marked N/A or Omitted.
 
@@ -1611,45 +1693,51 @@ B3 covers energy consumption and actual GHG emissions metrics.
 
 C3 covers GHG reduction targets and climate transition.
 
-21. Temporary B3 Completion Exclusions
+21. B3 Completion and Answer State Policy
 
-Some B3 datapoints are intentionally excluded from current completion totals.
+B3 uses normal answer-state semantics unless an explicit datapoint-level policy overrides them.
 
-Examples:
+Explicit policy currently exists for:
 
+TotalEnergyConsumption
+GrossScope1GreenhouseGasEmissions
+GrossLocationBasedScope2GreenhouseGasEmissions
+TotalGrossLocationBasedScope1AndScope2GHGEmissions
+
+For these datapoints:
+
+allow_na = false
+allow_omit = true
+
+All other B3 fact datapoints currently use the implicit default:
+
+allow_na = true
+allow_omit = true
+
+This includes:
+
+GrossMarketBasedScope2GreenhouseGasEmissions
 GrossScope3GreenhouseGasEmissions
+TotalGrossMarketBasedScope1AndScope2GHGEmissions
 TotalGrossLocationBasedGHGEmissions
 TotalGrossMarketBasedGHGEmissions
-TotalLocationBasedGreenhouseGasEmissionsIntensityValue
-TotalMarketBasedGreenhouseGasEmissionsIntensityValue
+GHG intensity datapoints
 
-Reason:
+Important:
 
-Scope 3 branch activation is not fully implemented yet.
+The previous temporary completion exclusion for Scope 3-dependent datapoints no longer applies.
 
-These datapoints may still be present in render dataset and B3 UI flows, but they do not count toward completion until the branch activation model is completed.
+Scope 3 and Scope 1 + Scope 2 + Scope 3 derived totals participate in normal B3 completion semantics according to their effective answer state and completion eligibility.
 
-This is intentional product behavior, not a bug.
-
-Additional B3 Energy exclusions:
+B3 Energy breakdown calculation inputs remain intentionally excluded from CTA completion:
 
 EnergyConsumptionFromElectricity
 EnergyConsumptionFromSelfGeneratedElectricity
 EnergyConsumptionFromFuels
 
-Reason:
+These are optional calculation inputs supporting TotalEnergyConsumption.
 
-These are optional Energy breakdown calculation inputs in the current B3 Energy UX.
-
-They support computation of TotalEnergyConsumption but are not completion-driving disclosure targets.
-
-TotalEnergyConsumption remains completion-active and must not be excluded.
-
-Important clarification:
-
-The current server-side B3 recompute RPC covers Scope 1 + Scope 2 totals and Scope 1 + Scope 2 intensity datapoints listed in section 20.
-
-It does not make the temporary Scope 3 excluded datapoints completion-active.
+TotalEnergyConsumption remains the completion-driving Energy disclosure datapoint.
 
 21.1 Numeric Formatting
 
@@ -1713,11 +1801,33 @@ Prefill is assistance, not a lock.
 
 Additional clarification:
 
-For derived values, the user should understand when a value cannot be calculated due to missing, zero, N/A, or omitted source inputs.
+For derived values, the user should understand when a value cannot be calculated because required source inputs are missing, N/A, omitted, or otherwise invalid for the specific calculation.
+
+Zero is a valid numeric input for additive B3 GHG totals.
+
+Zero blocks calculation only where the datapoint-specific formula requires a non-zero value, such as Turnover used as the denominator for GHG intensity.
+
+
+Scope 3 input helper:
+
+Enter your total Scope 3 GHG emissions for the reporting year, if applicable to your undertaking. Otherwise, mark this disclosure as Not applicable.
 
 For B3 Total Scope 1 + Scope 2 GHG emissions, the expected helper message is:
-
 Total Scope 1 + Scope 2 emissions cannot be calculated because Scope 1 or Scope 2 emissions are missing, marked as Not applicable, or omitted. Please check Scope 1 and Scope 2 values above. If this total is not available for your report, you may mark this field as Not applicable.
+
+For B3 Total Scope 1 + Scope 2 + Scope 3 GHG emissions, the not-computable warning applies when Scope 1, the relevant Scope 2 value, or Scope 3 is missing, N/A, or omitted.
+
+Zero is not a reason for this warning.
+
+Computed helper text:
+
+Location-based:
+
+Computed automatically from Scope 1, Scope 2 (location-based) and Scope 3.
+
+Market-based:
+
+Computed automatically from Scope 1, Scope 2 (market-based) and Scope 3.
 
 For B3 intensity, the expected helper message is:
 
@@ -1728,6 +1838,8 @@ Visual treatment:
 derived not-computable messages should use a warning style that is visible but non-blocking.
 
 The message should guide the user to the missing or blocking source values and explain that the derived target may be manually marked N/A where appropriate.
+
+
 
 23. Sensitive / Confidential Omission UX
 

@@ -823,6 +823,43 @@ If value exists in DB but is hidden:
 
 → likely render / state-interpretation issue
 
+6.12.1 Typed value lost after N/A toggle
+
+Symptoms:
+
+user enters a value
+user marks the datapoint N/A
+user removes N/A
+previous value is gone
+
+Check:
+
+typed value columns vs value_jsonb
+
+Expected behavior:
+
+setting N/A preserves the existing typed value
+
+while:
+
+value_jsonb.na = true
+
+the preserved typed value is ignored for answer-state interpretation.
+
+When N/A is removed, the preserved typed value becomes available again.
+
+If the typed value was cleared in DB when N/A was enabled:
+
+→ save-flow bug
+
+If the typed value still exists in DB but is not restored after N/A is removed:
+
+→ likely render / state-interpretation issue
+
+For B3 derived targets, also verify that removing N/A triggers:
+
+recompute_b3_derived_values(p_report_id uuid)
+
 6.13 Sticky header mismatch with Sections
 
 Check:
@@ -858,7 +895,6 @@ Possible reasons:
 
 datapoint_kind = xbrl_technical
 datapoint currently INACTIVE
-datapoint temporarily excluded by Scope 3 handling
 
 Do not “fix” this by forcing UI counters from render rows.
 
@@ -1093,6 +1129,70 @@ Omitted input blocks computation
 
 Do not globally propagate Omitted into derived datapoints.
 
+6.22.1 B3 derived GHG total mismatch
+
+Symptoms:
+
+B3 derived total is Missing unexpectedly
+Scope 3 total is not updated
+derived total is calculated from only some available inputs
+zero input prevents calculation
+UI preview differs from persisted derived value
+derived value is correct only after refresh
+
+Check:
+
+GrossScope1GreenhouseGasEmissions
+GrossLocationBasedScope2GreenhouseGasEmissions
+GrossMarketBasedScope2GreenhouseGasEmissions
+GrossScope3GreenhouseGasEmissions
+
+Then inspect persisted derived targets:
+
+TotalGrossLocationBasedScope1AndScope2GHGEmissions
+TotalGrossMarketBasedScope1AndScope2GHGEmissions
+TotalGrossLocationBasedGHGEmissions
+TotalGrossMarketBasedGHGEmissions
+
+B3 additive totals are strict and non-partial.
+
+Expected Scope 1 + Scope 2 behavior:
+
+both required inputs numeric
+→ numeric sum
+
+any required input Missing, N/A, or Omitted
+→ Missing
+
+Expected Scope 1 + Scope 2 + Scope 3 behavior:
+
+all three required inputs numeric
+→ numeric sum
+
+any required input Missing, N/A, or Omitted
+→ Missing
+
+Important:
+
+numeric zero is a valid source value.
+
+value_numeric = 0
+must not be interpreted as Missing.
+
+Only:
+
+value_numeric = NULL
+
+represents a missing numeric source value.
+
+If persisted derived state is wrong, run and inspect:
+
+recompute_b3_derived_values(p_report_id uuid)
+
+The RPC is persistence authority.
+
+UI helper-computed values are preview-only and must not be used to repair persisted derived state.
+
 6.23 Omitted summary mismatch
 
 Symptoms:
@@ -1295,6 +1395,11 @@ Do NOT lose source metadata during NA/Omitted toggles
 Do NOT allow prefill to overwrite source=user
 Do NOT delete prefillable rows as clear behavior
 Do NOT treat repeatable UI row count as completion denominator
+Do NOT delete typed values when setting N/A
+Do NOT treat numeric zero as Missing
+Do NOT compute partial B3 Scope 1 + Scope 2 totals
+Do NOT compute partial B3 Scope 1 + Scope 2 + Scope 3 totals
+Do NOT persist B3 derived totals or intensity directly from UI
 
 10. SECTIONS PANEL DEBUGGING
 

@@ -41,7 +41,6 @@
 -- - Multi-member reporting patterns may persist member values and aggregated facts separately, while keeping disclosure_answer as the report snapshot authority
 -- - Render dataset and completion dataset are intentionally not identical
 -- - xbrl_technical datapoints may exist in render dataset when needed by grouped/composite UI, but must never count toward completion/progress totals
--- - Current CTA/progress logic temporarily excludes some Scope 3-dependent B3 datapoints from completion until full branch activation is implemented
 -- - Completion semantics now include Answered + N/A + Omitted
 -- - Omitted / sensitive disclosure is represented by value_jsonb.omitted_sensitive = true
 -- - Provenance / ownership metadata is represented by value_jsonb.source where used
@@ -361,6 +360,9 @@
 -- - Omitted toggle must not erase source or other unrelated keys
 -- - setting na must remove omitted_sensitive
 -- - setting omitted_sensitive must remove na
+-- - setting na must preserve existing typed values unless datapoint-specific product logic explicitly requires otherwise
+-- - while na = true, preserved typed values are ignored for answer-state interpretation
+-- - removing na makes preserved typed values available again
 -- - source metadata does not affect scope, activation, or completion semantics
 -- - source metadata does affect prefill overwrite protection
 -- - save flows must never write value_jsonb = null
@@ -684,7 +686,6 @@
 -- Current counted-scope behavior:
 -- - excludes datapoint_kind = 'xbrl_technical'
 -- - excludes INACTIVE datapoints
--- - temporarily excludes some Scope 3-dependent B3 datapoints until branch activation is implemented
 --
 -- Current completion semantics:
 -- - completed = answered_count + na_count + omitted_count
@@ -693,13 +694,6 @@
 -- - omitted_count = rows where value_jsonb.omitted_sensitive = true
 -- - missing_count = total - completed
 -- - progress_ratio = completed / total
---
--- Temporary B3 Scope 3 exclusions:
--- - GrossScope3GreenhouseGasEmissions
--- - TotalGrossLocationBasedGHGEmissions
--- - TotalMarketBasedGHGEmissions
--- - TotalLocationBasedGreenhouseGasEmissionsIntensityValue
--- - TotalMarketBasedGreenhouseGasEmissionsIntensityValue
 --
 -- Important:
 -- - CTA/progress totals are authoritative for displayed section counts
@@ -744,6 +738,39 @@
 -- - must merge metadata
 -- - normal value save may remove na / omitted_sensitive when typed value becomes authoritative
 -- - clear for prefillable fields should preserve row and set source = 'user'
+
+-- recompute_b3_derived_values(p_report_id uuid)
+-- -----------------------------------------------------
+-- Purpose:
+-- Authoritative server-side computation and persistence of B3 derived GHG values.
+--
+-- Current source datapoints:
+-- - GrossScope1GreenhouseGasEmissions
+-- - GrossLocationBasedScope2GreenhouseGasEmissions
+-- - GrossMarketBasedScope2GreenhouseGasEmissions
+-- - GrossScope3GreenhouseGasEmissions
+-- - Turnover
+--
+-- Current derived targets:
+-- - TotalGrossLocationBasedScope1AndScope2GHGEmissions
+-- - TotalGrossMarketBasedScope1AndScope2GHGEmissions
+-- - TotalGrossLocationBasedGHGEmissions
+-- - TotalGrossMarketBasedGHGEmissions
+-- - Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
+-- - Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
+--
+-- Additive total semantics:
+-- - Scope 1 + Scope 2 totals require both source inputs to be valid numeric values
+-- - Scope 1 + Scope 2 + Scope 3 totals require all three source inputs to be valid numeric values
+-- - Missing, N/A, or Omitted required inputs block computation
+-- - numeric zero is a valid source value
+-- - only value_numeric = NULL represents a missing numeric source value
+-- - additive totals are strict and non-partial
+--
+-- Important:
+-- - this RPC is the persistence authority for B3 derived GHG values
+-- - UI may display live helper previews but must not persist B3 derived totals or intensity directly
+-- - explicit N/A or Omitted state on a derived target must not be overwritten by recomputation
 
 -- ============================================================
 -- 5) ESRS / XBRL / FUTURE TABLES (exist, not required for VSME MVP)

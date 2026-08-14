@@ -870,9 +870,10 @@ derived summary values
 computed totals
 readonly informational datapoints
 omitted disclosure summary
-B3 Scope 1 + Scope 2 totals
-B3 GHG intensities
-B3 Energy computed total
+- B3 Scope 1 + Scope 2 totals
+- B3 Scope 1 + Scope 2 + Scope 3 totals
+- B3 GHG intensities
+- B3 Energy computed total
 
 Rules:
 
@@ -1172,6 +1173,30 @@ Do not place N/A toggles in the question title row for GHG rows when the input/v
 
 Do not place advanced actions beside the numeric value when there is a title/header area.
 
+Scope 3 follows the same source-input visual pattern as Scope 1:
+
+- standard question header
+- numeric input + unit in the value row
+- N/A toggle in the value row where allowed by Answer State Policy
+- advanced actions in the header utility area
+- helper text below the header
+
+Scope 3 must not introduce a separate visual treatment.
+
+Current Scope 3 helper copy:
+
+"Enter your total Scope 3 GHG emissions for the reporting year, if applicable to your undertaking. Otherwise, mark this disclosure as Not applicable."
+
+Current Scope 1 + Scope 2 + Scope 3 derived-total helper copy:
+
+Location-based:
+
+"Computed automatically from Scope 1, Scope 2 (location-based) and Scope 3."
+
+Market-based:
+
+"Computed automatically from Scope 1, Scope 2 (market-based) and Scope 3."
+
 24. Derived Warning / Not-Computable Pattern
 
 Used when a derived value cannot be calculated.
@@ -1179,6 +1204,7 @@ Used when a derived value cannot be calculated.
 Examples:
 
 B3 Scope 1 + Scope 2 total cannot be calculated
+B3 Scope 1 + Scope 2 + Scope 3 total cannot be calculated
 B3 intensity cannot be calculated
 
 Rules:
@@ -1201,6 +1227,12 @@ no full-card warning shell
 The warning must not replace the normal answer-state controls.
 
 If product logic allows N/A/Omitted on the derived target, controls should remain available unless the target is already Omitted.
+
+Additional B3 rule:
+
+For Scope 1 + Scope 2 + Scope 3 totals, the not-computable helper may be shown when any required source input is Missing, N/A, or Omitted.
+
+Numeric zero is a valid source value and must not trigger the not-computable visual state.
 
 FINAL PRINCIPLE
 

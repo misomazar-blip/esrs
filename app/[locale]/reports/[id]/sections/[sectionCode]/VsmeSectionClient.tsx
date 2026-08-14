@@ -398,6 +398,7 @@ const B3_DERIVED_RECOMPUTE_TRIGGER_DATAPOINT_IDS = new Set([
   'GROSSSCOPE1GREENHOUSEGASEMISSIONS',
   'GROSSLOCATIONBASEDSCOPE2GREENHOUSEGASEMISSIONS',
   'GROSSMARKETBASEDSCOPE2GREENHOUSEGASEMISSIONS',
+  'GROSSSCOPE3GREENHOUSEGASEMISSIONS',
 ]);
 
 const B3_DERIVED_TARGET_DATAPOINT_IDS = new Set([
@@ -405,7 +406,16 @@ const B3_DERIVED_TARGET_DATAPOINT_IDS = new Set([
   'TOTALGROSSMARKETBASEDSCOPE1ANDSCOPE2GHGEMISSIONS',
   'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUELOCATIONBASED',
   'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUEMARKETBASED',
+  'TOTALGROSSLOCATIONBASEDGHGEMISSIONS',
+  'TOTALGROSSMARKETBASEDGHGEMISSIONS',
 ]);
+
+// Dedicated not-computable warning for the Scope 1+2+3 totals only. Deliberately
+// omits any mention of "zero" - unlike Turnover (used for intensity), zero is a
+// valid numeric value for Scope 1/2/3 and must not be described as blocking.
+const B3_SCOPE123_NOT_COMPUTABLE_TEXT = 'Total Scope 1 + Scope 2 + Scope 3 emissions cannot be calculated because Scope 1, Scope 2 or Scope 3 emissions are missing, marked as Not applicable, or omitted. Please review the Scope 1, Scope 2 and Scope 3 values above. Once all required values are available, this total will be calculated automatically.';
+const B3_SCOPE123_LOCATION_COMPUTED_TEXT = 'Computed automatically from Scope 1, Scope 2 (location-based) and Scope 3.';
+const B3_SCOPE123_MARKET_COMPUTED_TEXT = 'Computed automatically from Scope 1, Scope 2 (market-based) and Scope 3.';
 
 const EFRAG_COUNTRY_AXIS_CODES = [
   'AD', 'AE', 'AF', 'AG', 'AI', 'AL', 'AM', 'AN', 'AO', 'AQ', 'AR', 'AS', 'AT', 'AU', 'AW', 'AX',
@@ -6637,6 +6647,22 @@ export default function VsmeSectionClient() {
           state: 'numeric' | 'na' | 'missing';
           warningKind: 'not-computable' | null;
         },
+        location123: null as null | {
+          questionId: string;
+          title: string;
+          value: number | null;
+          unit: string;
+          state: 'numeric' | 'na' | 'missing';
+          warningKind: 'not-computable' | null;
+        },
+        market123: null as null | {
+          questionId: string;
+          title: string;
+          value: number | null;
+          unit: string;
+          state: 'numeric' | 'na' | 'missing';
+          warningKind: 'not-computable' | null;
+        },
       };
     }
 
@@ -6650,11 +6676,14 @@ export default function VsmeSectionClient() {
       scope1: 'GROSSSCOPE1GREENHOUSEGASEMISSIONS',
       scope2Location: 'GROSSLOCATIONBASEDSCOPE2GREENHOUSEGASEMISSIONS',
       scope2Market: 'GROSSMARKETBASEDSCOPE2GREENHOUSEGASEMISSIONS',
+      scope3: 'GROSSSCOPE3GREENHOUSEGASEMISSIONS',
     } as const;
 
     const totalCodes = {
       location: 'TOTALGROSSLOCATIONBASEDSCOPE1ANDSCOPE2GHGEMISSIONS',
       market: 'TOTALGROSSMARKETBASEDSCOPE1ANDSCOPE2GHGEMISSIONS',
+      location123: 'TOTALGROSSLOCATIONBASEDGHGEMISSIONS',
+      market123: 'TOTALGROSSMARKETBASEDGHGEMISSIONS',
     } as const;
 
     const getSourceState = (q: any) => {
@@ -6692,7 +6721,7 @@ export default function VsmeSectionClient() {
         return { state: 'missing' as const, value: null as number | null, warningKind: 'not-computable' as const };
       }
 
-      const hasBlockedSource = states.some((s) => s.isNa === true || s.isSensitive === true || s.numeric === null || s.numeric === 0);
+      const hasBlockedSource = states.some((s) => s.isNa === true || s.isSensitive === true || s.numeric === null);
       if (hasBlockedSource) {
         return { state: 'missing' as const, value: null as number | null, warningKind: 'not-computable' as const };
       }
@@ -6710,9 +6739,12 @@ export default function VsmeSectionClient() {
     const scope1Question = byCode.get(sourceCodes.scope1);
     const scope2LocationQuestion = byCode.get(sourceCodes.scope2Location);
     const scope2MarketQuestion = byCode.get(sourceCodes.scope2Market);
+    const scope3Question = byCode.get(sourceCodes.scope3);
 
     const locationTotalQuestion = byCode.get(totalCodes.location);
     const marketTotalQuestion = byCode.get(totalCodes.market);
+    const location123TotalQuestion = byCode.get(totalCodes.location123);
+    const market123TotalQuestion = byCode.get(totalCodes.market123);
 
     const hiddenQuestionIds = new Set<string>();
 
@@ -6734,7 +6766,25 @@ export default function VsmeSectionClient() {
         }
       : null;
 
-    return { hiddenQuestionIds, location, market };
+    const location123 = location123TotalQuestion
+      ? {
+          questionId: String(location123TotalQuestion?.question_id ?? '').trim(),
+          title: String(location123TotalQuestion?.question_text ?? location123TotalQuestion?.title ?? 'Total Scope 1 + Scope 2 + Scope 3 (location-based)'),
+          ...deriveBranchTotal([scope1Question, scope2LocationQuestion, scope3Question]),
+          unit: resolveDisplayUnit(location123TotalQuestion),
+        }
+      : null;
+
+    const market123 = market123TotalQuestion
+      ? {
+          questionId: String(market123TotalQuestion?.question_id ?? '').trim(),
+          title: String(market123TotalQuestion?.question_text ?? market123TotalQuestion?.title ?? 'Total Scope 1 + Scope 2 + Scope 3 (market-based)'),
+          ...deriveBranchTotal([scope1Question, scope2MarketQuestion, scope3Question]),
+          unit: resolveDisplayUnit(market123TotalQuestion),
+        }
+      : null;
+
+    return { hiddenQuestionIds, location, market, location123, market123 };
   }, [normalizedSectionCode, sectionQuestions, answersById, reportCurrency]);
 
   // Render-time computed intensity (local-override-aware, depends on b3ComputedTotalsModel)
@@ -6924,6 +6974,9 @@ export default function VsmeSectionClient() {
           scope1Question: any | null;
           scope2Group: B3VisibleGroup | null;
           totalGroup: B3VisibleGroup | null;
+          scope3Question: any | null;
+          total123LocationQuestion: any | null;
+          total123MarketQuestion: any | null;
         }
       | { kind: 'computed-total-pair'; key: string; title: string; group: B3VisibleGroup }
     > = [];
@@ -6959,8 +7012,11 @@ export default function VsmeSectionClient() {
     const scope1Question = standaloneByCode.get('GROSSSCOPE1GREENHOUSEGASEMISSIONS');
     const scope2Group = consumeGroupByCode('SCOPE2_EMISSIONS');
     const totalScope12Group = groupsByCode.get('TOTAL_SCOPE12_EMISSIONS');
+    const scope3Question = standaloneByCode.get('GROSSSCOPE3GREENHOUSEGASEMISSIONS');
+    const total123LocationQuestion = standaloneByCode.get('TOTALGROSSLOCATIONBASEDGHGEMISSIONS');
+    const total123MarketQuestion = standaloneByCode.get('TOTALGROSSMARKETBASEDGHGEMISSIONS');
 
-    if (scope1Question || scope2Group || totalScope12Group) {
+    if (scope1Question || scope2Group || totalScope12Group || scope3Question || total123LocationQuestion || total123MarketQuestion) {
       if (scope1Question) {
         consumeQuestion(scope1Question);
       }
@@ -6973,12 +7029,25 @@ export default function VsmeSectionClient() {
         }
       }
 
+      if (scope3Question) {
+        consumeQuestion(scope3Question);
+      }
+      if (total123LocationQuestion) {
+        consumeQuestion(total123LocationQuestion);
+      }
+      if (total123MarketQuestion) {
+        consumeQuestion(total123MarketQuestion);
+      }
+
       plan.push({
         kind: 'emissions-group',
         key: 'b3-emissions-group',
         scope1Question: scope1Question ?? null,
         scope2Group: scope2Group ?? null,
         totalGroup: totalScope12Group ?? null,
+        scope3Question: scope3Question ?? null,
+        total123LocationQuestion: total123LocationQuestion ?? null,
+        total123MarketQuestion: total123MarketQuestion ?? null,
       });
     }
 
@@ -12786,9 +12855,11 @@ export default function VsmeSectionClient() {
       inlineStateKey?: string;
       naInInputRow?: boolean;
       numericUnitClassName?: string;
+      alignInputRow?: boolean;
     },
   ) => {
     const isCompact = mode === 'compact';
+    const alignInputRow = isCompact && options?.alignInputRow === true;
     const hideTopRow = options?.hideTopRow === true;
     const hideQuestionTitle = options?.hideQuestionTitle === true;
     const hideGuidanceText = options?.hideGuidanceText === true;
@@ -13351,7 +13422,7 @@ export default function VsmeSectionClient() {
         {sensitiveConfirmOverlay}
         {customHeader}
 
-        <div className={isCompact ? '' : 'space-y-1.5'}>
+        <div className={isCompact ? (alignInputRow ? 'flex flex-1 flex-col min-h-0' : '') : 'space-y-1.5'}>
           {!hideTopRow ? (
             isCompact ? (
               <div className="flex items-center justify-between gap-4">
@@ -13390,6 +13461,7 @@ export default function VsmeSectionClient() {
             'w-full',
             !isCompact && !hideTopRow ? 'border-t border-gray-100 pt-2' : '',
             !isCompact ? (isB1CompanySizeCard ? 'pl-[52px]' : 'pl-[59px]') : '',
+            alignInputRow ? 'flex flex-1 flex-col min-h-0' : '',
           ].join(' ').trim()}>
             {guidanceText && !hideGuidanceText ? (
               <div className={[
@@ -13412,7 +13484,7 @@ export default function VsmeSectionClient() {
 
             {isCompact ? (
               isNa ? (
-                <div className={`${isCompact ? 'mt-2' : `${isB1CompanySizeCard ? 'mt-1' : 'mt-2'}`} flex items-center gap-3`}>
+                <div className={`${alignInputRow ? 'mt-auto' : (isCompact ? 'mt-2' : `${isB1CompanySizeCard ? 'mt-1' : 'mt-2'}`)} flex items-center gap-3`}>
                   <span className="text-xs text-gray-700 font-medium flex-1">Marked as Not applicable (answer preserved)</span>
                   {naInInputRow && !isSensitive ? answerStateToggle : null}
                 </div>
@@ -15255,8 +15327,13 @@ export default function VsmeSectionClient() {
                       if (block.kind === 'emissions-group') {
                         const scope1Question = block.scope1Question;
                         const scope2Questions = block.scope2Group?.visibleQuestions ?? [];
-                        const totalQuestions = block.totalGroup?.visibleQuestions ?? [];
-                        const sectionCount = (scope1Question ? 1 : 0) + scope2Questions.length + totalQuestions.length;
+                        const scope3Question = block.scope3Question;
+                        const totalQuestions = [
+                          ...((block.totalGroup?.visibleQuestions ?? []) as any[]),
+                          ...(block.total123LocationQuestion ? [block.total123LocationQuestion] : []),
+                          ...(block.total123MarketQuestion ? [block.total123MarketQuestion] : []),
+                        ];
+                        const sectionCount = (scope1Question ? 1 : 0) + scope2Questions.length + (scope3Question ? 1 : 0) + totalQuestions.length;
                         const sectionStart = runningIndex;
                         runningIndex += sectionCount;
 
@@ -15280,6 +15357,34 @@ export default function VsmeSectionClient() {
                               unit: String(q?.unit ?? '').trim().toUpperCase(),
                               state: 'missing' as const,
                               warningKind: 'not-computable' as const,
+                            };
+                          }
+                          if (code === 'TOTALGROSSLOCATIONBASEDGHGEMISSIONS') {
+                            return {
+                              ...(b3ComputedTotalsModel.location123 ?? {
+                                questionId: String(q?.question_id ?? '').trim(),
+                                title: String(q?.question_text ?? q?.title ?? 'Total Scope 1 + Scope 2 + Scope 3 (location-based)'),
+                                value: null,
+                                unit: String(q?.unit ?? '').trim().toUpperCase(),
+                                state: 'missing' as const,
+                                warningKind: 'not-computable' as const,
+                              }),
+                              warningText: B3_SCOPE123_NOT_COMPUTABLE_TEXT,
+                              successText: B3_SCOPE123_LOCATION_COMPUTED_TEXT,
+                            };
+                          }
+                          if (code === 'TOTALGROSSMARKETBASEDGHGEMISSIONS') {
+                            return {
+                              ...(b3ComputedTotalsModel.market123 ?? {
+                                questionId: String(q?.question_id ?? '').trim(),
+                                title: String(q?.question_text ?? q?.title ?? 'Total Scope 1 + Scope 2 + Scope 3 (market-based)'),
+                                value: null,
+                                unit: String(q?.unit ?? '').trim().toUpperCase(),
+                                state: 'missing' as const,
+                                warningKind: 'not-computable' as const,
+                              }),
+                              warningText: B3_SCOPE123_NOT_COMPUTABLE_TEXT,
+                              successText: B3_SCOPE123_MARKET_COMPUTED_TEXT,
                             };
                           }
                           return {
@@ -15324,6 +15429,7 @@ export default function VsmeSectionClient() {
                                         {renderQuestionCard(q, sectionStart + (scope1Question ? 1 : 0) + idx, total, 'compact', {
                                           naInInputRow: true,
                                           numericUnitClassName: 'text-xs text-gray-400 shrink-0',
+                                          alignInputRow: true,
                                         })}
                                       </div>
                                     );
@@ -15332,9 +15438,21 @@ export default function VsmeSectionClient() {
                               </div>
                             ) : null}
 
+                            {scope3Question ? (
+                              <div className="mt-6 pt-4 border-t border-gray-100">
+                                <div className="text-sm font-medium text-gray-800">Scope 3 GHG emissions</div>
+                                <div className="mt-2">
+                                  {renderQuestionCard(scope3Question, sectionStart + (scope1Question ? 1 : 0) + scope2Questions.length, total, 'compact', {
+                                    naInInputRow: true,
+                                    numericUnitClassName: 'text-xs text-gray-400 shrink-0',
+                                  })}
+                                </div>
+                              </div>
+                            ) : null}
+
                             {totalItems.length > 0 ? (
                               <div className="mt-6 pt-4 border-t border-gray-100">
-                                <div className="text-sm font-medium text-gray-800">Total Scope 1 + Scope 2 GHG emissions</div>
+                                <div className="text-sm font-medium text-gray-800">Total GHG emissions</div>
                                 <ul className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-2 items-stretch">
                                   {totalItems.map((item, idx) => {
                                     const isNa = item.questionId ? answersById[item.questionId]?.na === true : false;
@@ -15433,9 +15551,9 @@ export default function VsmeSectionClient() {
                                               item.warningKind === 'not-computable' ? 'text-amber-600' : 'text-slate-500',
                                             ].join(' ')}>
                                               {item.warningKind === 'not-computable'
-                                                ? 'Total Scope 1 + Scope 2 emissions cannot be calculated because Scope 1 or Scope 2 emissions are missing, zero, marked as Not applicable, or omitted. Please check Scope 1 and Scope 2 values above. If this total is not available for your report, you may mark this field as Not applicable.'
+                                                ? ((item as any).warningText ?? 'Total Scope 1 + Scope 2 emissions cannot be calculated because Scope 1 or Scope 2 emissions are missing, zero, marked as Not applicable, or omitted. Please check Scope 1 and Scope 2 values above. If this total is not available for your report, you may mark this field as Not applicable.')
                                                 : item.value !== null
-                                                  ? 'Computed from Scope 1 and Scope 2 values.'
+                                                  ? ((item as any).successText ?? 'Computed from Scope 1 and Scope 2 values.')
                                                   : 'Computed automatically once required source values are available.'}
                                             </div>
                                           </>

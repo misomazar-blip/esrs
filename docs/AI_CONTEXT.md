@@ -477,6 +477,9 @@ Rules:
 - toggling N/A must preserve metadata
 - setting N/A must remove omitted_sensitive
 - N/A toggle must not overwrite other metadata keys
+- setting N/A must preserve the existing typed value by default
+- while N/A is active, the preserved typed value is ignored for answer-state interpretation
+- removing N/A makes the preserved typed value available again
 
 Important clarification:
 
@@ -839,13 +842,17 @@ Current B3 derived outputs:
 
 - TotalGrossLocationBasedScope1AndScope2GHGEmissions
 - TotalGrossMarketBasedScope1AndScope2GHGEmissions
+- TotalGrossLocationBasedGHGEmissions
+- TotalGrossMarketBasedGHGEmissions
 - Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
 - Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
 
 B3 derived totals:
 
 - are strict and non-partial
-- compute only when both required source inputs are numeric
+- Scope 1 + Scope 2 totals compute only when both required source inputs are numeric
+- Scope 1 + Scope 2 + Scope 3 totals compute only when all three required source inputs are numeric
+- numeric zero is a valid source value and must participate normally in the calculation
 - become Missing when any required source input is Missing, N/A, or Omitted
 - must not auto-set N/A
 - must not auto-set Omitted
@@ -1025,7 +1032,6 @@ but must reconcile with RPC results.
 
 Current B3 completion exclusions include:
 
-- Scope 3 temporary datapoints until activation is implemented
 - B3 Energy breakdown calculation inputs:
   - EnergyConsumptionFromElectricity
   - EnergyConsumptionFromSelfGeneratedElectricity
@@ -1042,6 +1048,7 @@ Helper recompute RPC.
 Purpose:
 
 - persist B3 Scope 1 + Scope 2 derived totals
+- persist B3 Scope 1 + Scope 2 + Scope 3 derived totals
 - persist B3 Scope 1 + Scope 2 intensity values
 - preserve user-set N/A / Omitted on derived targets
 - set / merge source = "system" for system-generated values
@@ -1051,12 +1058,15 @@ Current source datapoints:
 - GrossScope1GreenhouseGasEmissions
 - GrossLocationBasedScope2GreenhouseGasEmissions
 - GrossMarketBasedScope2GreenhouseGasEmissions
+- GrossScope3GreenhouseGasEmissions
 - Turnover
 
 Current derived targets:
 
 - TotalGrossLocationBasedScope1AndScope2GHGEmissions
 - TotalGrossMarketBasedScope1AndScope2GHGEmissions
+- TotalGrossLocationBasedGHGEmissions
+- TotalGrossMarketBasedGHGEmissions
 - Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
 - Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
 
@@ -1071,7 +1081,8 @@ Must not:
 
 - overwrite user-set N/A on derived targets
 - overwrite user-set Omitted on derived targets
-- compute partial Scope 1 + Scope 2 totals
+- compute partial Scope 1 + Scope 2 or Scope 1 + Scope 2 + Scope 3 totals
+- treat numeric zero as Missing
 - auto-propagate N/A or Omitted to derived targets
 - bypass RLS / tenant boundaries
 
@@ -1245,7 +1256,7 @@ When proposing changes:
 - use recompute_b3_derived_values for B3 derived persistence
 - do not reintroduce partial B3 GHG total computation
 - do not reintroduce B3 Energy breakdown inputs into completion
--When omitted-state propagation affects derived datapoints, summary synchronization must occur after derived recalculation.
+- When omitted-state propagation affects derived datapoints, summary synchronization must occur after derived recalculation.
 
 Always include verification steps.
 

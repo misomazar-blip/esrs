@@ -433,6 +433,7 @@ Examples:
 
 - `prefill_company_profile_into_open_reports`
 - `save_repeatable_site_answer`
+- recompute_b3_derived_values
 - any future repeatable answer save helper
 
 Rules:

@@ -425,6 +425,7 @@ A derived datapoint is a report-facing answer whose value is computed from one o
 Examples:
 
 B3 Scope 1 + Scope 2 totals
+B3 Scope 1 + Scope 2 + Scope 3 totals
 B3 GHG intensity values based on B3 emissions and B1 Turnover
 
 Architecture rule:
@@ -441,6 +442,8 @@ recompute_b3_derived_values(p_report_id uuid)
 This RPC computes and persists:
 
 TotalGrossLocationBasedScope1AndScope2GHGEmissions
+TotalGrossLocationBasedGHGEmissions
+TotalGrossMarketBasedGHGEmissions
 TotalGrossMarketBasedScope1AndScope2GHGEmissions
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
@@ -533,7 +536,6 @@ This dataset excludes rows that should not count toward completion, even if they
 Examples:
 
 xbrl_technical datapoints
-temporarily excluded Scope 3 dependent datapoints before branch activation is implemented
 INACTIVE datapoints
 
 Important rule:
@@ -927,6 +929,9 @@ hidden / inactive follow-up questions may keep historical values, but inactive s
 JSON metadata must always be merged
 setting na must clear omitted_sensitive
 setting omitted_sensitive must clear na
+setting N/A must preserve the existing typed value unless a datapoint-specific contract explicitly requires otherwise
+while na=true, the preserved typed value does not count as Answered
+when N/A is removed, the preserved typed value becomes available again under normal answer-state interpretation
 
 After save:
 
@@ -1034,12 +1039,15 @@ Current B3 source datapoints:
 GrossScope1GreenhouseGasEmissions
 GrossLocationBasedScope2GreenhouseGasEmissions
 GrossMarketBasedScope2GreenhouseGasEmissions
+GrossScope3GreenhouseGasEmissions
 Turnover
 
 Current B3 derived targets:
 
 TotalGrossLocationBasedScope1AndScope2GHGEmissions
 TotalGrossMarketBasedScope1AndScope2GHGEmissions
+TotalGrossLocationBasedGHGEmissions
+TotalGrossMarketBasedGHGEmissions
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
 
@@ -1051,22 +1059,38 @@ B1 Turnover Omitted toggle
 B3 Scope 1 save
 B3 Scope 2 location-based save
 B3 Scope 2 market-based save
+B3 Scope 3 save
 B3 source N/A toggles
 B3 source Omitted toggles
 B3 section load safety sync
 
 Current B3 additive total rules:
 
-numeric + numeric → numeric sum
-numeric + N/A → numeric
-numeric + missing → numeric
-N/A + numeric → numeric
-missing + numeric → numeric
-N/A + N/A → N/A
-any Omitted input → Missing
-missing + missing → Missing
-N/A + missing → Missing
-missing + N/A → Missing
+B3 Scope 1 + Scope 2 totals and Scope 1 + Scope 2 + Scope 3 totals are strict and non-partial.
+
+Scope 1 + Scope 2 totals are computed only when both required source inputs are valid numeric values.
+
+Scope 1 + Scope 2 + Scope 3 totals are computed only when all three required source inputs are valid numeric values.
+
+Rules:
+
+all required inputs numeric
+→ numeric sum
+
+any required input Missing, N/A, or Omitted
+→ Missing
+
+Important:
+
+A numeric zero is a valid source value and must participate normally in the calculation.
+
+Only value_numeric = NULL represents a missing numeric source value.
+
+Missing, N/A, and Omitted source inputs must not be interpreted as zero.
+
+The derived total must not be automatically set to N/A or Omitted.
+
+If computation is blocked, the derived target becomes Missing unless the derived target itself is explicitly marked N/A or Omitted by the user.
 
 Current B3 intensity rules:
 
@@ -1098,7 +1122,7 @@ If a derived target itself is marked N/A or Omitted, recompute must preserve tha
 
 Current UI Phase 2 status:
 
-B3-specific client persistence effects for derived totals and intensity have been removed.
+B3-specific client persistence effects for Scope 1 + Scope 2 totals, Scope 1 + Scope 2 + Scope 3 totals, and intensity have been removed.
 
 UI may still compute helper display / preview values.
 Those helper values are non-authoritative and must not be persisted by UI.
@@ -1159,30 +1183,47 @@ so UI no longer evaluates ACTIVE / INACTIVE itself.
 
 10.1 Scope 3 handling in B3
 
-Scope 3 is treated as an optional branch.
+Scope 3 is supported as an optional B3 disclosure.
 
-Product rule:
+GrossScope3GreenhouseGasEmissions participates in normal B3 answer-state and completion semantics according to its effective Answer State Policy.
 
-if Scope 3 branch is not activated, Scope 3 dependent rows do not count toward completion
-if Scope 3 branch is activated in the future, they will increase total questions and completion denominator
+Current implicit policy:
 
-Temporary current behavior in CTA counted scope:
+allow_na = true
+allow_omit = true
 
-The following datapoints are excluded from completion until Scope 3 branch activation is implemented:
+Scope 3 participates in B3 derived recomputation.
 
-GrossScope3GreenhouseGasEmissions
+The authoritative RPC:
+
+recompute_b3_derived_values(p_report_id uuid)
+
+computes and persists the Scope 1 + Scope 2 + Scope 3 totals:
+
 TotalGrossLocationBasedGHGEmissions
 TotalGrossMarketBasedGHGEmissions
-TotalLocationBasedGreenhouseGasEmissionsIntensityValue
-TotalMarketBasedGreenhouseGasEmissionsIntensityValue
 
-This is temporary and must be documented when changed.
+Location-based total:
 
-Current clarification:
+Scope 1
++ Scope 2 location-based
++ Scope 3
 
-recompute_b3_derived_values currently covers Scope 1 + Scope 2 totals and Scope 1 + Scope 2 intensity datapoints.
+Market-based total:
 
-It does not activate Scope 3 completion rows.
+Scope 1
++ Scope 2 market-based
++ Scope 3
+
+These totals are strict and non-partial.
+
+All required source inputs must be valid numeric values.
+
+Missing, N/A, or Omitted required inputs block computation.
+
+Numeric zero is a valid source value.
+
+Scope 3 and Scope 3-dependent totals are no longer temporarily excluded from CTA completion semantics.
 
 11. Sections Panel
 

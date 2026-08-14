@@ -753,6 +753,7 @@ counts as completed
 N/A behavior:
 
 marks datapoint as not applicable
+preserves underlying typed value
 counts as completed
 
 Important:
@@ -824,22 +825,33 @@ Omitted must not globally auto-propagate to derived datapoints.
 
 Important B3 GHG clarification:
 
-B3 Scope 1 + Scope 2 derived totals are stricter than the default recommendation above.
+B3 additive GHG derived totals are stricter than the default recommendation above.
 
-For:
+Scope 1 + Scope 2 totals:
 
-TotalGrossLocationBasedScope1AndScope2GHGEmissions
-TotalGrossMarketBasedScope1AndScope2GHGEmissions
+- TotalGrossLocationBasedScope1AndScope2GHGEmissions
+- TotalGrossMarketBasedScope1AndScope2GHGEmissions
 
-computation is allowed only when both required source inputs are numeric.
+Computation is allowed only when both required source inputs are numeric.
 
-Anything else results in Missing, including:
+Scope 1 + Scope 2 + Scope 3 totals:
 
-Missing source input
-N/A source input
-Omitted source input
+- TotalGrossLocationBasedGHGEmissions
+- TotalGrossMarketBasedGHGEmissions
 
-The derived total must not be partially computed from only one available numeric input.
+Computation is allowed only when all three required source inputs are numeric.
+
+For both calculation types, anything else results in Missing, including:
+
+- Missing required source input
+- N/A required source input
+- Omitted required source input
+
+The derived total must not be partially computed from only the available numeric inputs.
+
+Numeric zero is a valid source value and must participate normally in the calculation.
+
+Only a missing numeric value, represented by value_numeric = NULL, is treated as a missing numeric source.
 
 The derived total must not be automatically set to N/A.
 
@@ -866,6 +878,14 @@ Additional recompute clarification:
 If a derived target is marked N/A or Omitted, recompute must preserve that state.
 
 When the user removes N/A or Omitted from the derived target, recompute must run again so the latest persisted source values can repopulate the derived target if valid.
+
+B3 persistence authority:
+
+recompute_b3_derived_values(p_report_id uuid)
+
+is the authoritative server-side persistence mechanism for B3 derived GHG totals and intensity values.
+
+The UI may calculate live helper previews, but must not persist these derived values directly.
 
 # 15.1 B5 Biodiversity Repeatable Pattern
 

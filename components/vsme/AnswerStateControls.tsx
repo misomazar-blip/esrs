@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 const NA_TOOLTIP_TEXT = "This question cannot be marked as N/A.";
 const OMIT_DISALLOWED_TEXT = "This question cannot be omitted.";
@@ -23,17 +24,29 @@ export type NaToggleProps = {
  */
 export function NaToggle({ allowed, checked, onChange, disabled, disabledTitle }: NaToggleProps) {
   const [showTip, setShowTip] = useState(false);
+  const [tipPosition, setTipPosition] = useState<{ top: number; left: number } | null>(null);
+  const labelRef = useRef<HTMLLabelElement | null>(null);
   const policyDisabled = !allowed;
   const isVisuallyDisabled = policyDisabled || disabled === true;
 
+  const openTip = () => {
+    const rect = labelRef.current?.getBoundingClientRect();
+    if (rect) {
+      setTipPosition({ top: rect.bottom + 4, left: rect.left });
+    }
+    setShowTip(true);
+  };
+  const closeTip = () => setShowTip(false);
+
   return (
     <label
+      ref={labelRef}
       className={[
         "relative z-0 inline-flex items-center gap-2 shrink-0 whitespace-nowrap select-none",
         isVisuallyDisabled ? "cursor-not-allowed opacity-60" : "cursor-pointer",
       ].join(" ")}
-      onMouseEnter={policyDisabled ? () => setShowTip(true) : undefined}
-      onMouseLeave={policyDisabled ? () => setShowTip(false) : undefined}
+      onMouseEnter={policyDisabled ? openTip : undefined}
+      onMouseLeave={policyDisabled ? closeTip : undefined}
     >
       <span className="text-xs font-normal text-gray-500">Not applicable</span>
       <div className="relative">
@@ -45,8 +58,8 @@ export function NaToggle({ allowed, checked, onChange, disabled, disabledTitle }
             onChange(e.target.checked);
           }}
           onClick={policyDisabled ? (e) => e.preventDefault() : undefined}
-          onFocus={policyDisabled ? () => setShowTip(true) : undefined}
-          onBlur={policyDisabled ? () => setShowTip(false) : undefined}
+          onFocus={policyDisabled ? openTip : undefined}
+          onBlur={policyDisabled ? closeTip : undefined}
           disabled={!policyDisabled && disabled === true}
           title={!policyDisabled && disabled === true ? disabledTitle : undefined}
           aria-disabled={policyDisabled || undefined}
@@ -68,15 +81,19 @@ export function NaToggle({ allowed, checked, onChange, disabled, disabledTitle }
           ].join(" ")}
         />
       </div>
-      {policyDisabled && showTip ? (
-        <div
-          id="na-toggle-disabled-tip"
-          role="tooltip"
-          className="absolute left-0 top-full z-50 mt-1 w-max max-w-[220px] rounded-md border border-gray-700 bg-gray-900 px-2 py-1 text-[11px] leading-snug text-white shadow-lg"
-        >
-          {NA_TOOLTIP_TEXT}
-        </div>
-      ) : null}
+      {policyDisabled && showTip && tipPosition
+        ? createPortal(
+            <div
+              id="na-toggle-disabled-tip"
+              role="tooltip"
+              style={{ position: "fixed", top: tipPosition.top, left: tipPosition.left }}
+              className="z-50 w-max max-w-[220px] rounded-md border border-gray-700 bg-gray-900 px-2 py-1 text-[11px] leading-snug text-white shadow-lg"
+            >
+              {NA_TOOLTIP_TEXT}
+            </div>,
+            document.body,
+          )
+        : null}
     </label>
   );
 }

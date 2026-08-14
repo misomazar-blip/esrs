@@ -840,11 +840,15 @@ Important architectural rule:
 
 These activation concepts should first affect completion/progress dataset, not automatically reshape render dataset if doing so would break grouped/composite UI.
 
-Current important case:
+Current B3 Scope 3 behavior:
 
-Scope 3 in B3 is treated as an optional branch.
+Scope 3 is supported as an optional B3 disclosure branch.
 
-Until full branch activation is implemented, Scope 3-dependent datapoints are excluded from completion/progress counts.
+GrossScope3GreenhouseGasEmissions may be entered when applicable to the undertaking.
+
+Scope 3 participates in server-side B3 derived recomputation when a valid numeric value is present.
+
+Scope 3-dependent derived totals remain governed by the B3 derived recompute contract and must not be calculated or persisted independently by UI.
 
 ---
 
@@ -962,15 +966,6 @@ Current counted-scope behavior excludes:
 
 - datapoints where `datapoint_kind = 'xbrl_technical'`
 - INACTIVE datapoints
-- temporary Scope 3-dependent B3 datapoints until branch activation exists
-
-Temporary B3 exclusions:
-
-- `GrossScope3GreenhouseGasEmissions`
-- `TotalGrossLocationBasedGHGEmissions`
-- `TotalGrossMarketBasedGHGEmissions`
-- `TotalLocationBasedGreenhouseGasEmissionsIntensityValue`
-- `TotalMarketBasedGreenhouseGasEmissionsIntensityValue`
 
 Returned completion fields per section include:
 
@@ -991,7 +986,6 @@ Completion semantics:
 - `completed = answered_count + na_count + omitted_count`
 - `missing_count = total - completed`
 
-These exclusions are temporary and must be revisited when Scope 3 activation is implemented.
 
 Legacy RPC:
 
@@ -1247,9 +1241,28 @@ Important principles:
 - derived datapoints still persist in `disclosure_answer`
 - they remain part of report snapshot state
 - they are not automatically equivalent to technical rows
-- they may be updated by UI synchronization logic or DB-triggered logic depending on implementation phase
+- persisted/exported derived datapoints must be computed and persisted through explicit server-side RPC / DB logic
+- UI may compute helper previews for presentation, but must not be the persistence authority for derived datapoints
 
-This pattern is important for B3 GHG cards and future Scope 3 expansion.
+This pattern is important for B3 GHG cards including Scope 3.
+
+Current B3 derived persistence authority:
+
+- `recompute_b3_derived_values(p_report_id uuid)`
+
+This RPC computes and persists B3 Scope 1 + Scope 2 totals, Scope 1 + Scope 2 + Scope 3 totals, and GHG intensity values.
+
+System-generated derived values use:
+
+- `value_jsonb.source = "system"`
+
+Derived additive totals are strict and non-partial.
+
+They are computed only when all required source inputs are valid numeric values.
+
+Missing, N/A, or Omitted source inputs block computation and result in a Missing derived value unless the derived target itself is explicitly marked N/A or Omitted.
+
+Numeric zero is a valid source value and participates normally in additive calculations.
 
 ## 7.8 Clear semantics
 
@@ -1606,12 +1619,8 @@ Current B3 pattern includes:
 - Energy composite card
 - GHG composite card
 - cross-section dependency on B1 turnover for intensity calculations
-
-Temporary current limitation:
-
-Scope 3 branch is not yet fully activated in UI/progress logic.
-
-Therefore some Scope 3-dependent B3 datapoints are excluded from completion counts until activation flow is implemented.
+- optional Scope 3 input
+- server-side persistence of derived B3 totals and intensity through `recompute_b3_derived_values`
 
 The table-style pattern does not change:
 

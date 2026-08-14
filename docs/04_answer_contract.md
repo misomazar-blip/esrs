@@ -1406,7 +1406,7 @@ Derived value authority risk
 
 UI must not directly persist derived datapoints where an RPC owns the derived recompute contract.
 
-For B3 Scope 1 + Scope 2 totals and intensity, persistence authority belongs to:
+For B3 Scope 1 + Scope 2 totals, Scope 1 + Scope 2 + Scope 3 totals, and intensity, persistence authority belongs to:
 
 recompute_b3_derived_values(p_report_id uuid)
 
@@ -1424,10 +1424,11 @@ Otherwise, the derived value may remain stale or NULL even though valid source i
 
 Partial derived total risk
 
-B3 Scope 1 + Scope 2 totals must not be partially computed from only one available numeric input.
+B3 Scope 1 + Scope 2 totals and Scope 1 + Scope 2 + Scope 3 totals must not be partially computed from only the available numeric inputs.
 
-Missing, N/A, or Omitted source inputs must block computation and result in Missing on the derived target unless the derived target itself is user-marked N/A or Omitted.
+Missing, N/A, or Omitted required source inputs must block computation and result in Missing on the derived target unless the derived target itself is user-marked N/A or Omitted.
 
+A numeric zero is a valid source value and must not be interpreted as Missing.
 ---
 
 # 16. Derived Datapoints Contract
@@ -1534,6 +1535,15 @@ are stored in:
 
 value_numeric
 
+Current B3 Scope 1 + Scope 2 + Scope 3 derived totals:
+
+TotalGrossLocationBasedScope1Scope2AndScope3GHGEmissions
+TotalGrossMarketBasedScope1Scope2AndScope3GHGEmissions
+
+are stored in:
+
+value_numeric
+
 Current B3 intensity datapoints:
 
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
@@ -1561,6 +1571,7 @@ GrossScope1GreenhouseGasEmissions
 GrossLocationBasedScope2GreenhouseGasEmissions
 GrossMarketBasedScope2GreenhouseGasEmissions
 Turnover
+GrossScope3GreenhouseGasEmissions
 
 Derived outputs:
 
@@ -1568,6 +1579,8 @@ TotalGrossLocationBasedScope1AndScope2GHGEmissions
 TotalGrossMarketBasedScope1AndScope2GHGEmissions
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
+TotalGrossLocationBasedScope1Scope2AndScope3GHGEmissions
+TotalGrossMarketBasedScope1Scope2AndScope3GHGEmissions
 
 Recompute should be triggered after successful source changes, including:
 
@@ -1577,6 +1590,7 @@ Recompute should be triggered after successful source changes, including:
 - Scope 1 save
 - Scope 2 location-based save
 - Scope 2 market-based save
+- Scope 3 save
 - source N/A toggles
 - source Omitted toggles
 - B3 load safety sync
@@ -1695,6 +1709,68 @@ B3 derived totals must never be automatically set to N/A.
 B3 derived totals must never be automatically set to Omitted.
 
 If computation is blocked, the derived target becomes Missing unless the derived target itself is explicitly marked N/A or Omitted by the user.
+
+Operationally, Missing derived totals are stored as:
+
+- value_numeric = NULL
+- value_jsonb.source = 'system'
+- value_jsonb.na is not true
+- value_jsonb.omitted_sensitive is not true
+
+## B3 Scope 1 + Scope 2 + Scope 3 Total Rules
+
+B3 Scope 1 + Scope 2 + Scope 3 totals are separate persisted derived datapoints.
+
+Derived totals:
+
+TotalGrossLocationBasedScope1Scope2AndScope3GHGEmissions
+TotalGrossMarketBasedScope1Scope2AndScope3GHGEmissions
+
+Required inputs:
+
+For location-based total:
+
+- GrossScope1GreenhouseGasEmissions
+- GrossLocationBasedScope2GreenhouseGasEmissions
+- GrossScope3GreenhouseGasEmissions
+
+For market-based total:
+
+- GrossScope1GreenhouseGasEmissions
+- GrossMarketBasedScope2GreenhouseGasEmissions
+- GrossScope3GreenhouseGasEmissions
+
+Computation is allowed only when ALL three required inputs are valid numeric values.
+
+Rules:
+
+numeric + numeric + numeric
+→ numeric sum
+
+Anything else
+→ Missing
+
+This includes any combination where at least one required input is:
+
+- Missing
+- N/A
+- Omitted
+
+Important:
+
+B3 Scope 1 + Scope 2 + Scope 3 totals must never use partial additive computation.
+
+Missing, N/A, or Omitted inputs must not behave as zero.
+
+The system must not calculate a total from only the available numeric source values.
+
+The derived totals must never be automatically set to N/A.
+
+The derived totals must never be automatically set to Omitted.
+
+If computation is blocked, the derived target becomes Missing unless the derived target itself is explicitly marked N/A or Omitted by the user.
+
+A numeric zero is a valid source value and must participate in the calculation normally.
 
 Operationally, Missing derived totals are stored as:
 

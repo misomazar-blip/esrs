@@ -44,6 +44,8 @@ Non-negotiables:
 - Omitted is a first-class answer state and counts as completed
 - Omitted and N/A are mutually exclusive
 - Setting Omitted must preserve existing typed values by default unless product logic explicitly states otherwise
+- Setting N/A must preserve existing typed values by default unless product logic explicitly states otherwise
+- Preserved typed values under active N/A or Omitted state must not count as Answered
 - value_jsonb metadata must be merged, never blindly overwritten
 - source metadata must be preserved unless intentionally changed by the write flow
 - source = user must not be overwritten by prefill
@@ -188,9 +190,9 @@ Constraints:
 - No client-side overwrite of value_jsonb metadata
 - Preserve source ownership semantics
 - Preserve Omitted hidden typed values unless explicitly changing product logic
+- Preserve N/A hidden typed values unless explicitly changing product logic
 - Preserve non-destructive inactive child behavior
 - Minimal change limited to this file
-nd Patch Requ
 - Preserve application section ownership.
 - Do not change section_code values to achieve UI changes.
 - Prefer centralized display-name mappings over scattered conditional rendering.
@@ -509,7 +511,6 @@ Also verify:
 - Omitted is counted in completed
 - INACTIVE rows are excluded
 - xbrl_technical rows are excluded
-- temporary Scope 3 exclusions still behave as documented
 
 ---
 
@@ -786,6 +787,10 @@ Additional rules:
 - technical/member rows must not become completion-bearing solely because they render inside one composite card
 - derived behavior under Missing / N/A / Omitted inputs must be explicit and deterministic
 - Omitted should not globally propagate into derived datapoints unless explicitly defined
+- For B3 GHG derived totals and intensity, persisted derived values must be produced through recompute_b3_derived_values(p_report_id uuid)
+- UI may calculate live helper previews for B3 derived values, but must not persist them directly
+- B3 additive totals are strict and non-partial
+- numeric zero is a valid B3 source value and must not be treated as Missing
 
 ---
 
@@ -879,6 +884,7 @@ Prefer:
 - canonical code persistence with translated-label rendering
 - separation of render and completion concerns
 - preserving stored typed values when Omitted is set, unless product logic explicitly requires something else
+- preserving stored typed values when N/A is set, unless product logic explicitly requires something else
 - preserving source metadata across answer-state transitions
 - non-destructive parent-child activation behavior
 - per-field prefill eligibility
