@@ -431,9 +431,11 @@ Helper write RPCs must follow the same access boundaries as direct answer writes
 
 Examples:
 
-- `prefill_company_profile_into_open_reports`
-- `save_repeatable_site_answer`
+- prefill_company_profile_into_open_reports
+- save_repeatable_site_answer
 - recompute_b3_derived_values
+- recalculate_b7_waste_totals
+- recalculate_b7_relevant_material_totals
 - any future repeatable answer save helper
 
 Rules:
@@ -552,8 +554,9 @@ because actual report answers and report-linked data remain RLS-protected.
 
 ## 13.3 Repeatable instance policies
 
-If `report_repeatable_instance` is used in the active schema,
-its access policy must align with the parent report/company access model.
+report_repeatable_instance is part of the active repeatable-answer model.
+
+Its access policy must align with the parent report/company access model.
 
 Required stance:
 

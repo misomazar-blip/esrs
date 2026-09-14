@@ -1,18 +1,48 @@
-# 09 – KNOWN LIMITS / INTENTIONAL DEBTSThis document records known architectural limits and intentional technical debts.These items are documented consciously and are not bugs unless explicitly stated.Do not “fix” them during normal feature work unless the change is explicitly approved and the architecture documents are updated.---# 1) Next.js App Router params hydrationNext.js App Router sometimes delivers params asynchronously in client components.Current approach:Client components normalize params defensively.Example pattern:```tsconst params = useParams<{ locale: string; id: string; sectionCode: string }>();const reportId = typeof params.id === 'string' ? params.id : '';const sectionCode =  typeof params.sectionCode === 'string'    ? params.sectionCode.toUpperCase()    : '';
+# 09 – KNOWN LIMITS / INTENTIONAL DEBTS
+
+This document records known architectural limits and intentional technical debts.
+
+These items are documented consciously and are not bugs unless explicitly stated.
+
+Do not “fix” them during normal feature work unless the change is explicitly approved and the architecture documents are updated.
+
+---
+
+# 1) Next.js App Router params hydration
+
+Next.js App Router sometimes delivers params asynchronously in client components.
+
+Current approach:
+
+Client components normalize params defensively.
+
+Example pattern:
+
+```ts
+const params = useParams<{ locale: string; id: string; sectionCode: string }>();
+
+const reportId =
+  typeof params.id === 'string'
+    ? params.id
+    : '';
+
+const sectionCode =
+  typeof params.sectionCode === 'string'
+    ? params.sectionCode.toUpperCase()
+    : '';
+```
+
 SSR purity is not currently a priority.
+
 Goal:
 
-
-stable client-side behavior
-
-
-predictable hydration
-
-
-minimal runtime errors
-
+- stable client-side behavior
+- predictable hydration
+- minimal runtime errors
 
 This is acceptable for the current architecture.
+
+# 2) disclosure_answer unique constraint duplication
 
 2) disclosure_answer unique constraint duplication
 The database currently contains two UNIQUE constraints on:
@@ -261,11 +291,20 @@ It is not versioned.
 Semantics:
 na
 Marks answer as Not Applicable.
-Counts as completed in progress semantics.
+Counts as completed in progress semantics when N/A is permitted by the
+question's effective answer_state_policy.
 omitted_sensitive
 Marks datapoint as applicable but intentionally not disclosed due to confidential / sensitive reasons.
-Counts as completed in progress semantics.
+Counts as completed in progress semantics when Omitted is permitted by the
+question's effective answer_state_policy.
 Overrides typed value presence for answer-state interpretation.
+N/A and Omitted are mutually exclusive.
+
+Setting N/A or Omitted preserves the existing typed value unless a
+datapoint-specific contract explicitly requires otherwise.
+
+The preserved typed value does not count as Answered while the corresponding
+answer-state flag is active.
 source
 Indicates origin / ownership of the answer value.
 Possible values:
@@ -523,19 +562,10 @@ section navigation metrics
 
 These datasets may legitimately differ.
 Examples:
-
-
 technical datapoints present in render dataset
-
-
-optional branch datapoints
-
-
-temporary exclusions from completion totals
-
-
+datapoints excluded by explicit datapoint-specific CTA projection
 datapoints that are INACTIVE due to interaction logic
-
+known implementation debt explicitly documented in this file
 
 Important clarification:
 INACTIVE datapoints are excluded from completion dataset.
@@ -559,15 +589,32 @@ If pack definitions change, the mapping table must be updated.
 UI must never hardcode pack logic.
 All pack expansion must happen via RPC joins.
 
-13) Unit override column exists but is normally unused
-disclosure_answer.unit exists as an optional override column.
-However:
-MVP rule:
-disclosure_answer.unit normally remains NULL.
-Unit resolution currently relies entirely on:
+13) Unit override column and B7 selectable-unit exception
+
+For fixed-unit datapoints:
+
+disclosure_answer.unit
+
+remains an optional override slot and is normally NULL in current MVP flows.
+
+Effective unit resolution normally comes from:
+
 vsme_datapoint.unit
-Future versions may support per-report overrides.
-This is intentionally not implemented yet to maintain deterministic reporting.
+
+Known explicit exception:
+
+B7 Waste and Relevant Materials use the controlled selectable-unit model.
+
+For these repeatable inputs:
+
+- the user selects an allowed unit before entering the numeric value
+- kg / t route to the Mass branch
+- m3 routes to the Volume branch
+- the selected unit is persisted with the answer
+- no separate measurement_mode is persisted
+- mixed Mass / Volume rows are supported
+
+This exception must not be generalized into client-side unit inference.
 
 14) Legacy RPC functions remain temporarily
 Legacy RPCs:
@@ -674,15 +721,16 @@ Future improvements may introduce:
 - centralized derived dependency handling
 
 Known limitation:
+
 Derived datapoint behavior is not globally standardized across all datapoints.
-Default recommendation where no datapoint-specific rule exists:
-all required inputs N/A
-→ derived may become N/A
-some inputs Missing and not all inputs are N/A
-→ derived should be Missing
-Omitted input blocks computation
-→ derived should default to Missing unless explicitly defined otherwise
-Omitted must not globally propagate into derived datapoints.
+
+There is no universal answer-state propagation rule for derived datapoints.
+
+Derived behavior must follow the datapoint-specific contract.
+
+N/A or Omitted on a source input must not be assumed to propagate to the
+derived datapoint unless that behavior is explicitly defined for the relevant
+recompute contract.
 
 18) Schema stability principle
 The database schema is currently treated as stable.
@@ -1308,7 +1356,7 @@ Current mitigation:
 fully empty repeatable rows should not export
 
 
-completion authority remains datapoint-based
+completion authority remains CTA/RPC-based
 
 
 UI should collapse or visually minimize empty-row noise where appropriate
@@ -1360,118 +1408,77 @@ Such rows:
 
 This is intentional product behavior.
 
-34) B5 datapoint-based completion vs grouped UX
+34) B5 repeatable completion projection
 
-Current B5 biodiversity implementation intentionally preserves datapoint-based completion semantics.
+B5 biodiversity-sensitive site disclosures use a specialized CTA completion
+projection.
 
-The UI introduces grouped biodiversity flows and repeatable entity-linked rows,
-but CTA authority remains underlying datapoint-based.
+Repeatable site instances do not multiply the completion denominator.
 
-Current implementation intentionally avoids:
+The persistence model remains datapoint-based:
 
-- synthetic logical completion rows
-- synthetic grouped numbering semantics
-- table-level completion projection similar to B4 pollutant aggregation
+- repeatable site facts are stored through disclosure_answer
+- repeatable_instance_id identifies the relevant site instance
+- multiple persisted site rows may exist
 
-Reason:
+However, completion authority remains:
 
-Earlier B5 projection experiments increased instability in:
+get_vsme_ctas_for_report_v2
 
-- sticky-header reconciliation
-- section-counter synchronization
-- numbering consistency
-- optimistic update behavior
+and completion represents disclosure coverage rather than the number of
+persisted site rows.
 
-Current MVP direction:
+Known architectural consequence:
 
-prefer deterministic/stable datapoint completion over heavier synthetic aggregation logic.
+the number of visible or persisted B5 site rows must not be interpreted as the
+completion denominator.
 
-Known UX consequence:
+B5 land-use disclosures remain separate from the repeatable sensitive-site
+projection.
 
-Some grouped B5 disclosure blocks intentionally use lightweight decorative placeholders instead of strong disclosure numbering semantics.
+Land-use disclosures are optional under the current product interpretation.
+The MVP does not introduce a fifth Optional answer state.
 
-This is intentional product behavior, not a missing implementation.
-
-Future improvement may revisit:
-
-- synthetic grouped CTA aggregation
-- logical disclosure numbering
-- section-level grouped completion abstractions
-
-but only if stability and deterministic reconciliation can be preserved.
-
-Until then:
-
-- CTA authority remains datapoint-based
-- grouped B5 UX remains presentation-only
-- decorative placeholders are intentional UX compromise
+Where the user chooses not to report an optional land-use disclosure, the
+existing Not applicable state is used according to the current product
+guidance.
 
 35) B7 Relevant Materials derived-total semantics
 
-B7 Annual mass-flow of relevant materials intentionally uses a different derived-total model than current B3 additive totals.
+B7 Annual mass-flow of relevant materials uses datapoint-specific derived-total
+semantics.
 
 Current derived datapoints:
 
 - TotalMassOfMaterialUsed
 - TotalVolumeOfMaterialUsed
 
-Current authority:
+Current persistence authority:
 
 recalculate_b7_relevant_material_totals(p_report_id uuid)
 
-Known difference:
-
-B3 derived totals use strict blocking semantics.
-
-Missing, N/A, or Omitted source inputs block computation.
-
-B7 Relevant Materials intentionally uses partial aggregation semantics.
-
 Current behavior:
 
-- omitted rows are excluded from aggregation
-- non-omitted rows continue to be aggregated
+- raw repeatable rows marked N/A are excluded from aggregation
+- raw repeatable rows marked Omitted are excluded from aggregation
+- remaining eligible numeric rows continue to contribute
+- numeric zero remains a valid value
 - derived totals remain persisted
-- omitted propagation is applied at branch level
 
-Examples:
+Important:
 
-Mass branch:
+Raw-row N/A or Omitted state does not automatically propagate the same state
+to the derived total.
 
-If at least one WeightOfMaterialUsed row is omitted:
+The derived total follows its own canonical answer-state contract.
 
-- TotalMassOfMaterialUsed remains recalculated from non-omitted rows
-- TotalMassOfMaterialUsed receives value_jsonb.omitted_sensitive = true
+If a derived total is explicitly N/A or Omitted, that explicit state remains
+authoritative according to normal answer-state precedence.
 
-Volume branch:
+This behavior must not be generalized to other derived datapoints.
 
-If at least one VolumeOfMaterialUsed row is omitted:
-
-- TotalVolumeOfMaterialUsed remains recalculated from non-omitted rows
-- TotalVolumeOfMaterialUsed receives value_jsonb.omitted_sensitive = true
-
-Important clarification:
-
-This behavior is intentional.
-
-It reflects the product requirement that:
-
-- omitted material rows should not disclose hidden values
-- visible material rows should still contribute to totals
-- branch-level omitted status remains visible to export and reporting layers
-
-This behavior must not be generalized to all derived datapoints.
-
-Current recommendation:
-
-Derived datapoint semantics remain product-specific unless explicitly standardized by architecture documentation.
-
-Future improvement may introduce:
-
-- formal derived-datapoint categories
-- explicit recompute behavior classes
-- standardized omitted-propagation contracts
-
+Derived datapoint semantics remain datapoint-specific unless explicitly
+standardized by architecture documentation.
 36) B7 legacy waste totals excluded from CTA completion
 
 The following B7 datapoints remain in the VSME datapoint catalogue:
@@ -1641,5 +1648,33 @@ Current B11 scope contains only:
 Current CTA completion total for B11 = 2.
 
 This reassignment is intentional and must not be reverted unless the VSME catalog mapping is explicitly redesigned.
+
+41) B3 Scope 3 CTA temporary exclusion debt
+
+Scope 3 is implemented and supported by the current product architecture.
+
+However, get_vsme_ctas_for_report_v2 still contains stale temporary completion
+exclusions for Scope 3 and Scope 3-dependent outputs.
+
+Affected datapoints:
+
+- GrossScope3GreenhouseGasEmissions
+- TotalGrossLocationBasedGHGEmissions
+- TotalGrossMarketBasedGHGEmissions
+- TotalLocationBasedGreenhouseGasEmissionsIntensityValue
+- TotalMarketBasedGreenhouseGasEmissionsIntensityValue
+
+This is known live technical debt.
+
+It must not be interpreted as intentional product scope or as evidence that
+Scope 3 is not implemented.
+
+Target state:
+
+remove the stale scope_3_temp_exclusions and allow the normal current
+completion architecture to govern these datapoints.
+
+Until that debt is resolved, documentation and new feature work must not
+reinforce the temporary exclusion as an architectural rule.
 
 END OF DOCUMENT

@@ -23,7 +23,7 @@ Missing answers are visible but do not block export.
 
 The system guides completion but does not enforce compliance gates.
 
-Explicit N/A and Omitted (Sensitive) are both valid completion states.
+Explicit N/A and Omitted (Sensitive) are valid completion states when permitted by the question's effective answer_state_policy.
 
 Additional clarification:
 
@@ -31,8 +31,7 @@ The system must preserve user intent.
 
 This includes:
 
-preserving typed values when switching answer states where product logic defines preservation
-preserving Omitted hidden values by default
+preserving typed values when N/A or Omitted is activated unless a datapoint-specific contract explicitly requires otherwise
 preserving provenance / ownership metadata
 preventing prefill from overwriting user-owned values
 allowing users to intentionally clear prefilled values without having them automatically restored
@@ -80,7 +79,7 @@ Stored as:
 
 value_jsonb → { "na": true }
 
-N/A counts as completed.
+N/A counts as completed when N/A is permitted by the question's effective answer_state_policy.
 
 Important clarification:
 
@@ -98,7 +97,7 @@ Stored as:
 
 value_jsonb → { "omitted_sensitive": true }
 
-Omitted counts as completed.
+Omitted counts as completed when Omitted is permitted by the question's effective answer_state_policy.
 
 Important product behavior:
 
@@ -176,6 +175,7 @@ If support/debug views show stored rows for INACTIVE datapoints, they must clear
 Completion is calculated as:
 
 Completed = Answered + N/A + Omitted
+N/A and Omitted contribute to completion only where the corresponding answer state is permitted by the question's effective answer_state_policy.
 
 Missing = Total − Completed
 
@@ -183,10 +183,10 @@ Progress % = Completed / Total
 
 Important rules:
 
-N/A counts as completed
-Omitted counts as completed
-Omitted counts as completed even when no typed value is present
-Missing is the only incomplete state
+N/A counts as completed when permitted by the effective answer_state_policy
+Omitted counts as completed when permitted by the effective answer_state_policy
+Omitted counts as completed even when no typed value is present, provided Omitted is permitted by the effective answer_state_policy
+Missing is the only incomplete state for an ACTIVE, completion-eligible datapoint when no permitted completed state applies
 
 Completion logic is derived from DB state only.
 
@@ -1531,42 +1531,6 @@ user override behavior
 
 Do not generalize B3 behavior to all derived datapoints.
 
-20.9 Derived Defaults Where No Specific Rule Exists
-
-Default product recommendation:
-
-For N/A inputs:
-
-if all required inputs are N/A
-→ derived datapoint may become N/A
-
-if some inputs are Missing and others are not all N/A
-→ derived datapoint should be Missing
-
-For Omitted inputs:
-
-Omitted should not globally propagate.
-
-If an Omitted input blocks computation
-and no datapoint-specific rule exists:
-
-→ derived datapoint should default to Missing
-
-Rationale:
-
-N/A means not applicable.
-Omitted means applicable but intentionally withheld.
-
-They are not semantically identical.
-
-Important clarification:
-
-The B3 GHG additive totals are explicitly stricter than this default recommendation.
-
-For B3 Scope 1 + Scope 2 and Scope 1 + Scope 2 + Scope 3 derived totals:
-
-any Missing, N/A, or Omitted required source input makes the derived total Missing unless the derived target itself is user-marked N/A or Omitted.
-
 20.10 B3 Energy Consumption Product Pattern
 
 B3 Energy consumption uses a custom composite UI pattern.
@@ -1725,9 +1689,15 @@ GHG intensity datapoints
 
 Important:
 
-The previous temporary completion exclusion for Scope 3-dependent datapoints no longer applies.
+Target product state:
 
-Scope 3 and Scope 1 + Scope 2 + Scope 3 derived totals participate in normal B3 completion semantics according to their effective answer state and completion eligibility.
+Scope 3 and Scope 3-dependent totals and intensities participate in normal B3 completion semantics according to their effective answer state and completion eligibility.
+
+Known live implementation debt:
+
+get_vsme_ctas_for_report_v2 still contains stale scope_3_temp_exclusions for Scope 3 and dependent completion datapoints.
+
+This temporary exclusion must not be interpreted as intentional product scope or as evidence that Scope 3 is not implemented.
 
 B3 Energy breakdown calculation inputs remain intentionally excluded from CTA completion:
 
@@ -2118,10 +2088,12 @@ Product behavior:
 - persistence stores canonical pollutant code
 - display uses lookup label
 
-Additional public metadata datapoints remain independent:
+Additional public metadata datapoints remain outside the pollutant-table projection:
 
 - PubliclyAvailableDisclosure
 - URLOrLinkToThePubliclyAvailableDisclosure
+
+Their completion behavior follows their own interaction rules, including conditional-child activation for URLOrLinkToThePubliclyAvailableDisclosure.
 
 Important product rule:
 
@@ -2254,14 +2226,13 @@ Duplicate-prevention applies only within the same logical row.
 
 No global pollutant uniqueness rule exists across media.
 
-25.4.6 Public Metadata Independence
+25.4.6 Public Metadata and Conditional URL
 
-The following datapoints remain normal independent completion-bearing datapoints:
+PubliclyAvailableDisclosure remains a normal independent completion-bearing datapoint outside the pollutant-table projection.
 
-- PubliclyAvailableDisclosure
-- URLOrLinkToThePubliclyAvailableDisclosure
+URLOrLinkToThePubliclyAvailableDisclosure also remains outside the pollutant-table projection, but it is a conditional child of PubliclyAvailableDisclosure.
 
-Conditional child activation rules continue to apply normally.
+The URL becomes completion-active only when the effective factual parent answer activates it.
 
 Example:
 
@@ -2272,6 +2243,8 @@ Result:
 
 - parent Answered
 - URL Missing
+
+If the effective parent answer does not activate the URL, the URL is INACTIVE and excluded from completion.
 
 25.4.7 Current UX Nuance
 
@@ -2423,24 +2396,25 @@ Important clarification:
 
 This is a visual grouping pattern only.
 
-Persistence and completion semantics remain datapoint-based.
+Persistence remains datapoint-based.
+
+Completion authority remains get_vsme_ctas_for_report_v2 and uses the specialized B5 completion projection.
 
 25.5.7 B5 Completion Philosophy
 
-Current B5 completion semantics intentionally remain datapoint-based.
+B5 biodiversity-sensitive site disclosures use a specialized CTA completion projection.
 
-The system does not currently create synthetic logical disclosure rows for B5 completion.
+Repeatable site instances do not multiply the completion denominator.
 
-Current UX consequence:
+Persistence remains datapoint-based, but completion represents disclosure coverage rather than the number of persisted site rows.
 
-Land-use grouped cards intentionally avoid strong disclosure numbering semantics.
+Land-use disclosures remain separate generic completion-bearing datapoints.
 
-A lightweight decorative placeholder pattern is currently used instead.
+Land-use disclosures are optional under the current product interpretation.
 
-Reason:
+The MVP does not introduce a fifth Optional answer state.
 
-Synthetic CTA aggregation for B5 was postponed post-MVP because it introduced instability in sticky-header and section-counter reconciliation.
-
+Where the user chooses not to report an optional land-use disclosure, the existing Not applicable state is used according to the current product guidance.
 25.5.8 B5 UX Philosophy
 
 B5 is intentionally lighter-weight than B2/B4.
@@ -2472,12 +2446,25 @@ Persistence model:
 - UI displays waste labels
 - disclosure_answer stores canonical waste codes
 
-Current waste datapoints include:
+Current raw repeatable waste datapoints include:
 
-- TypeOfWaste
-- HazardousOrNonHazardous
-- WasteManagementMethod
-- WasteAmount
+- WasteDivertedToRecycleOrReuseMass
+- WasteDirectedToDisposalMass
+- WasteDivertedToRecycleOrReuseVolume
+- WasteDirectedToDisposalVolume
+
+Mass and Volume are separate taxonomy branches.
+
+Unit routing:
+
+- kg / t → Mass branch
+- m3 → Volume branch
+
+No separate measurement_mode is persisted.
+
+Mixed Mass / Volume rows are supported.
+
+
 
 Product behavior:
 
@@ -2495,11 +2482,25 @@ Current derived totals:
 - TotalWasteGeneratedMass
 - TotalWasteGeneratedVolume
 
+The legacy datapoints:
+
+- TotalWasteRecycledReusedAndDirectedToDisposalMass
+- TotalWasteRecycledReusedAndDirectedToDisposalVolume
+
+are excluded from current CTA completion.
+
 Derived totals are recalculated automatically and persisted as report datapoints.
 
 Completion authority remains CTA v2.
 
 Repeatable rows remain a UX pattern only and do not create a second answer-state model.
+Household-type waste exception:
+
+If the business generates only household-type waste, the user may mark the Waste Generated section as Not applicable.
+
+The MVP uses the existing block-level N/A state for this product behavior.
+
+No separate household_waste_only datapoint or metadata flag is persisted.
 
 25.7 B7 Relevant Materials Product Pattern
 
@@ -2586,16 +2587,16 @@ Volume:
 
 - TotalVolumeOfMaterialUsed
 
-Mass totals are persisted in tonnes (t).
+Mass and Volume totals remain separate derived taxonomy branches.
 
-Volume totals are persisted in cubic metres (m3).
+Unit routing determines the applicable branch:
 
-Current normalization:
+- kg / t → Mass
+- m3 → Volume
 
-- kg values are converted to t before aggregation
-- t values are aggregated directly
-- m3 values are aggregated directly
+Numeric zero remains a valid value.
 
+Unit normalization and canonical aggregation behavior must follow the deployed server-side recompute contract and must not be inferred client-side.
 Derived metadata:
 
 {
@@ -2612,39 +2613,19 @@ Rows support Omitted (Sensitive / Confidential).
 
 Product behavior:
 
-- omitted values remain stored
+- omitted values remain preserved
 - omitted rows are excluded from aggregation
 - removing Omitted restores normal answer-state interpretation
+- remaining eligible numeric rows continue to contribute to the derived total
+- numeric zero remains a valid value
 
-Branch-level omitted propagation applies.
+Raw-row Omitted state does not automatically propagate to the derived total.
 
-Mass branch:
+Each derived total follows its own canonical answer-state contract.
 
-If any Mass row is omitted:
+If a derived total is explicitly marked Omitted, that explicit state remains authoritative according to normal answer-state precedence.
 
-- TotalMassOfMaterialUsed receives omitted_sensitive = true
-
-Volume branch:
-
-If any Volume row is omitted:
-
-- TotalVolumeOfMaterialUsed receives omitted_sensitive = true
-
-Branch isolation applies:
-
-- Mass omissions affect only Mass totals
-- Volume omissions affect only Volume totals
-
-Important clarification:
-
-B7 Relevant Materials intentionally does not follow the strict B3 derived-value pattern.
-
-Derived totals continue to be recalculated from non-omitted rows.
-
-The omitted_sensitive flag is authoritative for disclosure semantics.
-
-UI and export must treat omitted_sensitive as the controlling state.
-
+This behavior is datapoint-specific and must not be generalized to other derived datapoints.
 25.7.5 Not Applicable Semantics
 
 The table supports table-level Not applicable.
@@ -2676,17 +2657,36 @@ If not relevant, the user should mark the table as Not applicable.
 
 25.7.7 Completion Philosophy
 
-B7 Relevant Materials follows standard answer-state semantics.
+B7 Relevant Materials uses a datapoint-specific CTA completion projection.
 
-Completion-driving states:
+Raw repeatable datapoints:
 
-- Answered
-- N/A
-- Omitted
+- NameOfMaterialUsed
+- WeightOfMaterialUsed
+- VolumeOfMaterialUsed
 
-Missing is the only incomplete state.
+do not directly drive CTA completion.
 
-Derived totals are persisted report datapoints and participate in report snapshot generation according to normal derived-datapoint rules.
+Completion-bearing outputs are the eligible derived datapoints:
+
+- TotalMassOfMaterialUsed
+- TotalVolumeOfMaterialUsed
+
+Mass and Volume branch eligibility is based on whether the corresponding raw numeric branch has been used.
+
+A raw numeric value of 0 still activates the branch.
+
+Because N/A and Omitted preserve underlying typed values, those overlays do not by themselves deactivate a branch that has already been used.
+
+If neither Mass nor Volume branch has been used, both derived branches remain in scope as Missing.
+
+If only one branch has been used, only that branch remains completion-active.
+
+If both branches have been used, both remain completion-active.
+
+An explicit N/A or Omitted state on a derived total remains authoritative according to normal answer-state precedence.
+
+Completion authority remains get_vsme_ctas_for_report_v2.
 
 25.8 B8 Workforce Product Pattern
 Employee Basis

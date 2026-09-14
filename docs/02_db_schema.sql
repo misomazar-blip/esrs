@@ -192,7 +192,7 @@
 -- These columns are editable from the Report Settings page and drive
 -- deterministic render-scope computation in RPC functions.
 --
- Core scope is currently derived from application section ownership.
+-- Core scope is currently derived from application section ownership.
 --
 -- Current Core rule:
 --   disclosure_question.section_code LIKE 'B%'
@@ -279,6 +279,16 @@
 -- - Some disclosure_question rows represent helper / member / structural datapoints used by grouped UI flows.
 -- - question.answer_type determines the correct disclosure_answer typed value column.
 -- - UI widget choice may be richer than answer_type, e.g. select rendered from config_jsonb.allowed_values while storage remains value_text.
+-- - Per-question availability of N/A and Omitted may be controlled through:
+--   config_jsonb.answer_state_policy
+-- - Supported flags:
+--   allow_na
+--   allow_omit
+-- - Implicit/default policy is:
+--   allow_na = true
+--   allow_omit = true
+-- - Only deviations from the default need to be stored explicitly.
+-- - Answer State Policy controls available answer states; it does not control scope or activation.
 -- section_code is an application section ownership identifier.
 -- It is not limited to official EFRAG chapter names.
 --
@@ -363,6 +373,9 @@
 -- - setting na must preserve existing typed values unless datapoint-specific product logic explicitly requires otherwise
 -- - while na = true, preserved typed values are ignored for answer-state interpretation
 -- - removing na makes preserved typed values available again
+-- - setting omitted_sensitive must preserve existing typed values analogously
+-- - while omitted_sensitive = true, preserved typed values are ignored for answer-state interpretation
+-- - removing omitted_sensitive makes preserved typed values available again
 -- - source metadata does not affect scope, activation, or completion semantics
 -- - source metadata does affect prefill overwrite protection
 -- - save flows must never write value_jsonb = null
@@ -699,7 +712,25 @@
 -- - CTA/progress totals are authoritative for displayed section counts
 -- - frontend must not override them by recomputing totals from raw render rows
 -- - source metadata does not affect completion classification
--- Application-owned sections participate in CTA exactly like standard
+--
+-- B7-specific completion projection:
+-- - repeatable raw Waste and Relevant Materials input facts are excluded from CTA completion
+-- - derived totals are the completion-bearing outputs
+-- - Mass and Volume are separate sibling branches
+-- - branch usage is inferred from preserved raw numeric values:
+--   value_numeric IS NOT NULL
+-- - numeric zero is a valid used-branch value
+-- - if neither branch has been used, both derived branches remain in scope
+-- - if only one branch has been used, the unused sibling branch is excluded
+-- - if both branches have been used, both remain in scope
+-- - N/A / Omitted overlays on raw values do not deactivate a previously used branch
+-- - no separately persisted measurement_mode is part of this model
+--
+-- Known live implementation debt:
+-- - get_vsme_ctas_for_report_v2 still contains stale scope_3_temp_exclusions
+-- - these exclusions are not part of the intended Scope 3 completion architecture
+--
+- Application-owned sections participate in CTA exactly like standard
 -- sections.
 -- No synthetic completion buckets or virtual sections are used.
 

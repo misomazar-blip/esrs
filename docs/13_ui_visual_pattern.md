@@ -857,7 +857,7 @@ If inline helper text explains that N/A was removed or that the answer was marke
 
 Additional clarification:
 
-Omitted is a valid completed state.
+Omitted is a valid completed state when Omitted is permitted by the question's effective answer_state_policy.
 Its visual language must feel intentional and settled, not like an unresolved warning.
 
 15. Display-Only / Derived Value Pattern
@@ -1372,7 +1372,9 @@ B5 grouped disclosure blocks currently use decorative placeholders instead of st
 
 Reason:
 
-B5 completion semantics currently remain datapoint-based and intentionally avoid synthetic logical numbering.
+B5 uses a specialized CTA completion projection while persistence remains datapoint-based.
+
+The decorative placeholder is purely a visual alignment device and must not imply a separate completion unit or synthetic question number.
 
 Recommended visual treatment:
 
@@ -1530,6 +1532,15 @@ Rules:
 
 The user should experience this as a single Amount field rather than separate Mass and Volume inputs.
 
+Unit-first interaction:
+
+- Amount input remains disabled until a Unit is selected
+- hovering the disabled Amount input shows: "Select a unit first."
+- selecting kg or t activates the Mass branch input path
+- selecting m3 activates the Volume branch input path
+
+The UI must not expose a separate measurement_mode control.
+
 26.4 Totals Pattern
 
 Totals are displayed below the table.
@@ -1561,10 +1572,11 @@ Rules:
 - row shell remains unchanged
 - visual treatment follows the canonical Omitted pattern
 
-Branch-level omitted totals apply:
+Aggregation behavior:
 
-- omitted Mass rows affect only Mass totals
-- omitted Volume rows affect only Volume totals
+- omitted Mass rows are excluded from the Mass total calculation
+- omitted Volume rows are excluded from the Volume total calculation
+- raw-row Omitted does not automatically mark the corresponding derived total as Omitted
 
 26.6 Advanced Actions Menu Behavior
 
@@ -1582,10 +1594,13 @@ Rules:
 The table supports table-level Not applicable.
 
 Rules:
-
 - rows are hidden
-- values remain preserved
-- totals remain governed by the canonical N/A answer-state pattern
+- underlying row values remain preserved
+- repeatable rows remain preserved
+- N/A state is reflected on the derived completion outputs
+- removing Not applicable restores the previous table state
+
+The table-level N/A interaction must not delete or clear preserved repeatable-row data.
 
 26.8 Consistency Rule
 

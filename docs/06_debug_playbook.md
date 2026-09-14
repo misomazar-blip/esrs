@@ -518,6 +518,9 @@ verify xbrl_technical exclusions in CTA v2
 verify omitted_sensitive handling
 verify source handling in helper write RPCs
 verify repeatable_instance_id joins where repeatable flow is involved
+verify B7 raw-input exclusions and derived-output completion projection
+verify B7 Mass / Volume branch eligibility where applicable
+verify obsolete B7 waste totals remain excluded from CTA completion
 
 If totals are wrong, inspect SQL first.
 Do not compensate in UI.
@@ -1116,18 +1119,19 @@ input answer states
 datapoint-specific product logic
 whether input is Missing, N/A, or Omitted
 
-Default rule where no specific logic exists:
+There is no universal answer-state propagation rule for derived datapoints.
 
-all required inputs N/A
-→ derived may become N/A
+Derived behavior must be verified against the datapoint-specific contract.
 
-some inputs Missing and not all inputs N/A
-→ derived should be Missing
+Do not infer that N/A or Omitted on a source input automatically propagates
+to the derived datapoint.
 
-Omitted input blocks computation
-→ derived should usually be Missing unless explicitly defined otherwise
+When debugging an unexpected derived state, verify:
 
-Do not globally propagate Omitted into derived datapoints.
+- the datapoint-specific recompute contract
+- which source rows are eligible for aggregation
+- whether the derived datapoint itself has an explicit N/A or Omitted state
+- whether numeric zero is being preserved as a valid value
 
 6.22.1 B3 derived GHG total mismatch
 
@@ -1192,6 +1196,64 @@ recompute_b3_derived_values(p_report_id uuid)
 The RPC is persistence authority.
 
 UI helper-computed values are preview-only and must not be used to repair persisted derived state.
+
+6.22.2 B7 derived total / branch mismatch
+
+Symptoms:
+
+B7 Waste or Relevant Materials total is incorrect
+Mass or Volume branch appears unexpectedly in completion
+a branch is missing from completion
+block-level N/A is not reflected after reload
+zero-valued input does not activate the expected branch
+
+Check:
+
+repeatable raw disclosure_answer rows
+repeatable_instance_id
+stored unit
+raw Mass and Volume value_numeric columns
+raw-row N/A / Omitted state
+persisted derived totals
+derived-total N/A / Omitted state
+CTA v2 branch eligibility
+
+Important:
+
+Mass and Volume are separate branches.
+
+Branch usage is inferred from preserved raw numeric values using:
+
+value_numeric IS NOT NULL
+
+Therefore:
+
+value_numeric = 0
+→ branch is used
+
+value_numeric = NULL
+→ does not by itself activate the branch
+
+N/A or Omitted overlays on a raw value do not erase the preserved numeric
+value and therefore do not deactivate an already-used branch.
+
+Raw repeatable facts are not completion authority.
+Eligible derived totals carry completion semantics.
+
+Do not infer branch activity from UI row visibility or from a separately
+persisted measurement_mode.
+
+For Waste derived-total persistence, inspect:
+
+recalculate_b7_waste_totals(p_report_id uuid)
+
+For Relevant Materials derived-total persistence, inspect:
+
+recalculate_b7_relevant_material_totals(p_report_id uuid)
+
+CTA branch eligibility remains authoritative in:
+
+get_vsme_ctas_for_report_v2
 
 6.23 Omitted summary mismatch
 

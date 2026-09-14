@@ -595,6 +595,8 @@ BEGIN
           AND LOWER(COALESCE(ir.rule_type, '')) = 'conditional_child'
           AND (
             pa.id IS NULL
+            OR COALESCE(LOWER(pa.value_jsonb->>'na'), 'false') = 'true'
+            OR COALESCE(LOWER(pa.value_jsonb->>'omitted_sensitive'), 'false') = 'true'
             OR COALESCE(pa.value_boolean::TEXT, pa.value_text, '')
                NOT ILIKE COALESCE(ir.config_jsonb->>'show_when_parent_value', '')
           )

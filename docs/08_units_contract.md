@@ -115,6 +115,37 @@ source = system
 
 must all resolve the same unit for the same datapoint unless an explicit disclosure_answer.unit override exists.
 
+4.1 B7 selectable-unit exception
+
+B7 Waste and Relevant Materials use a controlled selectable-unit model.
+
+For these repeatable inputs, the user selects a supported unit before entering
+the numeric value.
+
+Supported routing is:
+
+kg / t
+→ Mass branch
+
+m3
+→ Volume branch
+
+The selected unit is persisted with the answer and determines which canonical
+taxonomy branch receives the numeric value.
+
+This is an explicit product contract, not client-side unit inference.
+
+The UI must only offer units allowed by the authoritative datapoint/configuration
+contract and must not invent additional units.
+
+Mass and Volume remain separate taxonomy branches.
+
+No separate measurement_mode is persisted.
+Branch semantics are derived from the selected unit and the corresponding
+Mass / Volume datapoint.
+
+Mixed Mass and Volume rows within the same repeatable table are supported.
+
 5. Currency Model
 
 Currency is handled via datapoint:
@@ -234,7 +265,12 @@ Examples:
 
 Site-related text fields may have no unit.
 Subsidiary name/address fields may have no unit.
-Numeric repeatable fields, if introduced later, must still use vsme_datapoint.unit.
+Numeric repeatable fields follow the same authoritative unit contract.
+
+Fixed-unit repeatable datapoints use their canonical vsme_datapoint.unit.
+
+Explicit selectable-unit flows such as B7 Waste and Relevant Materials follow
+the controlled selectable-unit contract defined in section 4.1.
 
 7. Unit Alignment with VSME Standard
 
@@ -252,11 +288,16 @@ Area → m2
 Count → count
 Percentage → %
 
-Unit selection is defined at datapoint level.
+Unit selection is defined by the datapoint/unit contract.
 
-Never inferred per answer.
-Never inferred per report.
-Never derived from UI widget choice.
+For fixed-unit datapoints, the canonical unit is defined at datapoint level.
+
+For explicitly supported selectable-unit flows such as B7 Waste and Relevant
+Materials, the user selects from the allowed units defined by the authoritative
+contract.
+
+Units must never be guessed from the entered value, question text, report,
+or UI widget choice.
 
 8. Determinism Requirement
 
@@ -343,6 +384,21 @@ If a datapoint is INACTIVE and not rendered, absence of visible unit in UI does 
 
 If a field is cleared, unit resolution does not change.
 Clear affects answer value/state only, not unit.
+
+B7 selectable-unit UI rule:
+
+For B7 Waste and Relevant Materials repeatable numeric inputs:
+
+- Unit must be selected before the numeric input is enabled.
+- Until Unit is selected, the numeric input remains disabled.
+- Disabled-state guidance is: "Select a unit first."
+- kg and t route the value to the Mass branch.
+- m3 routes the value to the Volume branch.
+- the UI must not persist a separate measurement_mode
+- different repeatable rows may use different Mass / Volume branches
+
+Unit selection controls routing only through this explicit product contract.
+It must not become a general client-side unit inference mechanism.
 
 10. Composite / Multi-Member Pattern Clarification
 
@@ -457,6 +513,28 @@ Expected unit:
 
 tCO2e
 
+Specific B7 unit validation:
+
+Waste and Relevant Materials repeatable inputs must support the intended
+Mass / Volume routing:
+
+kg / t
+→ Mass
+
+m3
+→ Volume
+
+Verify that:
+
+- allowed units are limited to the configured supported set
+- numeric input is not accepted before unit selection
+- kg / t values persist to the Mass branch
+- m3 values persist to the Volume branch
+- selected unit is persisted with the answer
+- no separate measurement_mode is required
+- mixed Mass / Volume rows are supported
+- numeric zero remains a valid persisted value
+
 13. Guardrails
 
 Never:
@@ -478,13 +556,17 @@ Always:
 define unit in vsme_datapoint
 resolve unit via RPC
 treat vsme_datapoint.unit as canonical
-treat disclosure_answer.unit as optional override slot, not normal MVP behavior
+treat disclosure_answer.unit as an optional override slot for fixed-unit flows
+and as persisted selected-unit state only for explicitly supported selectable-unit
+flows such as B7
 
 14. Summary
 
 Unit authority:
 
-vsme_datapoint.unit
+vsme_datapoint.unit for fixed-unit datapoints
+
+explicit controlled selectable-unit contract for supported flows such as B7
 
 Resolution layer:
 

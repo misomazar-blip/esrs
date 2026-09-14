@@ -58,17 +58,22 @@ Prefill applies only when:
 
 - report.framework = 'VSME'
 - report.status != 'submitted'
-- answer is missing
+- the target field is eligible for prefill
 
-Definition of missing:
+A field is eligible when:
 
-- no disclosure_answer row exists  
+- no effective typed value exists and the field is not protected by user ownership
+
 OR
-- row exists but contains no typed value
-AND
-- value_jsonb.na is not true
-AND
-- value_jsonb.omitted_sensitive is not true
+
+- value_jsonb.source = 'company_profile'
+
+A field is not eligible when:
+
+- value_jsonb.source = 'user'
+- value_jsonb.na = true
+- value_jsonb.omitted_sensitive = true
+- a legacy row without source already contains a typed value
 
 Typed value columns include:
 
@@ -78,14 +83,14 @@ Typed value columns include:
 - value_date
 - value_boolean
 
+Empty string and NULL are treated as no typed value.
+
 Prefill must never run on submitted reports.
 
 Submitted reports are treated as immutable snapshots.
 
-Important clarification:
-
 Rows explicitly marked as N/A or Omitted are not eligible for prefill,
-even when typed value columns are empty.
+even when a typed value remains preserved underneath the active answer state.
 
 ---
 
@@ -173,13 +178,6 @@ Not allowed:
 If any typed value exists and is owned by user, prefill must skip that field.
 
 User answers always take precedence.
-
-Important clarification:
-
-If an answer is marked Omitted and an underlying typed value still exists,
-prefill must still skip that answer.
-
-Prefill must never replace preserved hidden values.
 
 Important clarification:
 
@@ -283,15 +281,15 @@ JSON metadata must always be treated as a mergeable object.
 
 # 8. Report Snapshot Principle
 
-Reports represent historical snapshots.
+Reports represent historical reporting snapshots.
 
-Changing company profile data must not modify
-existing report answers automatically.
+Company profile data may update eligible prefill-controlled fields in open reports according to the deterministic prefill rules.
 
-Prefill assists with initial population only.
+User-owned report answers must not be modified automatically by company profile changes.
 
-After a value exists in the report snapshot,
-that value becomes authoritative for the report.
+Prefill is a convenience mechanism for eligible fields in open reports, not a live synchronization authority.
+
+Once a field becomes user-owned, its report value is authoritative and must not be overwritten by prefill.
 
 Additional clarification:
 
@@ -434,7 +432,7 @@ Report answers (disclosure_answer):
 
 Store report snapshot data.
 
-Prefill only bridges the two during initial population.
+Prefill bridges the two only for eligible prefill-controlled fields in open reports.
 
 The two data domains must remain logically separate.
 
@@ -473,7 +471,7 @@ then prefill must always skip that answer.
 Reason:
 
 - Omitted is an explicit user / product-level disclosure decision
-- Omitted counts as completed
+- Omitted counts as completed when Omitted is permitted by the question's effective answer_state_policy
 - Omitted must not be overwritten by convenience automation
 - Preserved hidden typed values must remain untouched
 

@@ -109,6 +109,7 @@ omitted_count
 
 completed
 → answered_count + na_count + omitted_count
+N/A and Omitted are valid completion states only where permitted by the question's effective answer-state policy.
 
 missing_count
 → total − completed
@@ -129,7 +130,53 @@ Implications:
 
 NA and Omitted must never both be true at the same time.
 
+
+
 ---
+
+## Per-question Answer-State Policy
+
+Availability of N/A and Omitted is controlled per question through:
+
+disclosure_question.config_jsonb.answer_state_policy
+
+Supported flags:
+
+- allow_na
+- allow_omit
+
+Default behavior when no explicit policy is configured:
+
+- allow_na = true
+- allow_omit = true
+
+Explicit policy is required only where a question deviates from this default.
+
+The policy controls which answer states the user may select.
+
+It does not determine whether the datapoint is ACTIVE or INACTIVE.
+
+Examples of current explicit policy:
+
+B3:
+- TotalEnergyConsumption → allow_na = false, allow_omit = true
+- GrossScope1GreenhouseGasEmissions → allow_na = false, allow_omit = true
+- GrossLocationBasedScope2GreenhouseGasEmissions → allow_na = false, allow_omit = true
+- TotalGrossLocationBasedScope1AndScope2GHGEmissions → allow_na = false, allow_omit = true
+
+B6:
+- TotalAmountOfWaterWithdrawnFromAllSites → allow_na = false, allow_omit = true
+- AmountOfWaterWithdrawnAtSitesLocatedInAreasOfHighWaterStress → allow_na = false, allow_omit = true
+
+B7:
+- UndertakingAppliesCircularEconomyPrinciples → allow_na = false, allow_omit = true
+
+Important:
+
+N/A or Omitted counts as a valid completed answer state only where that state is permitted by the question's effective answer-state policy.
+
+Technical datapoints with kind = 'xbrl_technical' are not normal user-answerable disclosures and must not be treated as Omitted targets.
+_ _ _
 
 ## ACTIVE vs INACTIVE (storage vs runtime)
 
@@ -278,8 +325,11 @@ Rules:
 
 Important:
 
-When a question is set to N/A, typed value columns must not be treated as authoritative for progress.
-Current preferred behavior is to clear typed value columns when switching to N/A.
+When a question is set to N/A, existing typed value columns must be preserved unless a datapoint-specific contract explicitly requires otherwise.
+
+While value_jsonb.na = true, preserved typed values are ignored for answer-state classification and progress.
+
+When N/A is removed, the preserved typed value becomes authoritative again under normal answer-state interpretation.
 
 Important clarification:
 
@@ -561,93 +611,61 @@ Completion semantics remain:
 
 The UI must not invent synthetic logical completion rows unless explicitly defined by DB/RPC contracts.
 ---
-
-# 6. Conditional Child Behavior (current B1 pattern)
+# 6. Conditional Child Behavior
 
 Some questions are conditional children.
 
-Example:
+Examples:
 
 UndertakingsLegalForm → OtherUndertakingsLegalForm
 
-When the parent condition becomes false,
-the child question becomes inactive.
+PreviousReportExists → PreviousReportUnchangedDisclosures / PreviousReportLink
 
-Current UI contract (B1 pilot):
+PubliclyAvailableDisclosure → URLOrLinkToPubliclyAvailableDisclosure
 
-When child becomes inactive:
+UndertakingAppliesCircularEconomyPrinciples → DescriptionOfHowCircularEconomyPrinciplesAreApplied
 
-- typed value columns may be cleared
-- value_jsonb.na may be set to true
+A conditional child is ACTIVE only when the parent's EFFECTIVE factual answer matches the configured activation condition.
 
-Example stored row:
+Effective parent state must respect normal answer-state priority:
 
-value_text = NULL  
-value_numeric = NULL  
-value_date = NULL  
-value_jsonb = { "na": true }
+Omitted > N/A > Answered > Missing
 
-When the parent condition becomes true again:
+Therefore, preserved raw parent values must not activate a child while the parent is effectively N/A or Omitted.
 
-- na may be removed
-- user may enter value again
+When the activation condition is not satisfied, including when the parent is:
 
-Important:
+- factually non-matching
+- Missing
+- N/A
+- Omitted
 
-This behavior is currently implemented at the UI layer but follows the same answer-state contract used by progress logic.
+the child is INACTIVE and excluded from completion scope.
 
-Updated contract:
+Parent changes must not:
 
-For authoritative completion semantics, inactive questions are excluded from completion scope entirely.
-
-Therefore:
-
-- an inactive child must not be counted as Missing
-- an inactive child must not be counted as Answered / N/A / Omitted while inactive
-- if legacy UI behavior stores { "na": true } on an inactive child, this stored row must not be interpreted as a completion-bearing ACTIVE datapoint
-
-For progress purposes in current authoritative CTA logic:
-
-- ACTIVE + value_jsonb.na = true
-  → counts as N/A
-
-- INACTIVE
-  → excluded from completion scope
-
-Omitted is not automatically propagated between parent and child.
-
-If a child is inactive, it must not be interpreted as Omitted while inactive.
-
-Important clarification:
-
-Stored answer data may remain in disclosure_answer even while a child is INACTIVE.
-
-Such stored data is preserved, but has no effective completion meaning while the datapoint is outside ACTIVE scope.
-
-Preferred forward contract:
-
-Parent changes should not create child answers.
-
-Parent changes should not delete child answers.
-
-Parent changes should not mutate child answer states.
+- create child answers
+- delete child answers
+- automatically mark the child N/A
+- automatically mark the child Omitted
+- clear preserved child typed values
 
 When a child becomes INACTIVE:
 
-- stored child values may remain preserved
+- stored child typed values may remain preserved
 - stored N/A may remain preserved
 - stored Omitted may remain preserved
 - stored source metadata may remain preserved
-- completion ignores the stored child state while inactive
+- the child is excluded from completion scope
+- its stored state has no effective completion meaning while inactive
 
-When a child becomes ACTIVE again:
+When the child becomes ACTIVE again:
 
-- preserved child values become available again
-- preserved flags become effective again according to normal answer-state priority
-- no destructive restore operation should be necessary
+- preserved typed values become available again
+- preserved answer-state flags become effective again according to normal answer-state priority
+- no destructive restore operation is required
 
-This preferred non-destructive model supersedes older destructive pilot behavior for new conditional logic.
-
+Conditional-child activation is authoritative completion logic and must not be inferred only from preserved raw parent values.
 ---
 
 # 7. Save Rules (UI)
@@ -814,6 +832,7 @@ Omitted
 
 Completed
 → typed Answered + N/A + Omitted
+N/A and Omitted are valid completion states only where permitted by the question's effective answer-state policy.
 
 Missing
 → total_in_scope_active − completed
@@ -1912,78 +1931,25 @@ Normalization rules:
 - m3 inputs are aggregated directly
 
 ---
+### Raw-row Answer-State Handling
 
-### Omitted Propagation
+B7 Relevant Materials recompute respects answer-state overlays on repeatable raw inputs.
 
-B7 Relevant Materials intentionally uses branch-level omitted propagation.
+For aggregation:
 
-Mass branch:
+- raw rows marked N/A are excluded from the numeric aggregation
+- raw rows marked Omitted are excluded from the numeric aggregation
+- remaining eligible numeric rows continue to be aggregated
+- numeric zero is a valid value and must not be treated as Missing
 
-If any WeightOfMaterialUsed source datapoint is marked:
+Raw-row N/A or Omitted state does not automatically propagate the same answer state to the derived total.
 
-value_jsonb.omitted_sensitive = true
+The derived total follows its own canonical answer-state contract.
 
-then:
-
-TotalMassOfMaterialUsed receives:
-
-value_jsonb.omitted_sensitive = true
-
-Volume branch:
-
-If any VolumeOfMaterialUsed source datapoint is marked:
-
-value_jsonb.omitted_sensitive = true
-
-then:
-
-TotalVolumeOfMaterialUsed receives:
-
-value_jsonb.omitted_sensitive = true
-
-Important clarification:
-
-This propagation is a product-specific contract.
-
-It does not redefine the general answer-state model.
-
+If the derived total itself is explicitly marked N/A or Omitted, that state must be preserved and must take precedence over any stored numeric value.
 ---
 
-### Partial Aggregation Behavior
-
-B7 Relevant Materials intentionally differs from the strict B3 additive-total model.
-
-When omitted inputs exist:
-
-- omitted rows are excluded from aggregation
-- remaining non-omitted rows continue to be aggregated
-- the derived total receives omitted_sensitive = true
-
-Example:
-
-Mass rows:
-
-- 100 t (omitted)
-- 50 kg
-
-Result:
-
-TotalMassOfMaterialUsed
-
-value_numeric = 0.05
-value_jsonb.omitted_sensitive = true
-
-Important clarification:
-
-The omitted_sensitive flag is authoritative for disclosure semantics.
-
-UI and export must treat the derived total as omitted regardless of the stored numeric value.
-
-The numeric value may remain persisted as a technical recalculation result.
-
----
-
-### N/A Propagation
+### Block-level N/A
 
 If the Relevant Materials table is marked Not applicable:
 

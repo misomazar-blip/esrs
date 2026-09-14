@@ -685,12 +685,14 @@ export default function VsmeSectionClient() {
   const [b7OpenWasteTypeRowId, setB7OpenWasteTypeRowId] = useState<string | null>(null);
   const [b7TypedWasteTypeRowId, setB7TypedWasteTypeRowId] = useState<string | null>(null);
   const [b7OpenRowMenuId, setB7OpenRowMenuId] = useState<string | null>(null);
+  const [b7WasteDeletingRowId, setB7WasteDeletingRowId] = useState<string | null>(null);
   const b7WasteTypeInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const [b7WasteTypeDropdownPos, setB7WasteTypeDropdownPos] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
   const [b7MaterialDraftRows, setB7MaterialDraftRows] = useState<B7MaterialDraftRow[]>([
     { rowId: '1', instanceId: null, materialName: '', unit: '', amount: '' },
   ]);
   const [b7OpenMaterialRowMenuId, setB7OpenMaterialRowMenuId] = useState<string | null>(null);
+  const [b7MaterialDeletingRowId, setB7MaterialDeletingRowId] = useState<string | null>(null);
 
   const refreshCta = useCallback(async () => {
     if (!reportId) return;
@@ -1381,9 +1383,11 @@ export default function VsmeSectionClient() {
   const b4RowsHydratedRef = useRef(false);
   const b7RowsHydratedRef = useRef(false);
   const b7DerivedTotalsReconcilingRef = useRef(false);
+  const b7DerivedTotalsRerunNeededRef = useRef(false);
   const b7CreateRowPromiseByRowIdRef = useRef<Record<string, Promise<string | null> | null>>({});
   const b7MaterialRowsHydratedRef = useRef(false);
   const b7MaterialDerivedTotalsReconcilingRef = useRef(false);
+  const b7MaterialDerivedTotalsRerunNeededRef = useRef(false);
   const b7CreateMaterialRowPromiseByRowIdRef = useRef<Record<string, Promise<string | null> | null>>({});
   const b8CountryRowsHydratedRef = useRef(false);
   const b1NaceRowsHydratedRef = useRef(false);
@@ -2493,7 +2497,17 @@ export default function VsmeSectionClient() {
 
     const { data, error: rpcError } = await supabase.rpc('create_b7_relevant_material_row', payload);
     if (rpcError) {
-      console.error('B7 create_b7_relevant_material_row failed', { error: rpcError, payload });
+      const errorCode = String(rpcError.code ?? '').trim() || 'unknown';
+      const errorMessage = String(rpcError.message ?? '').trim() || 'No error message provided';
+
+      console.error(`B7 create_b7_relevant_material_row failed [${errorCode}] ${errorMessage}`, {
+        code: rpcError.code,
+        message: rpcError.message,
+        details: rpcError.details,
+        hint: rpcError.hint,
+        name: rpcError.name,
+        payload,
+      });
       return null;
     }
 
@@ -3259,6 +3273,7 @@ export default function VsmeSectionClient() {
   ) => {
     const existingRow = b7WasteDraftRows.find((row) => row.rowId === rowId);
     const existingInstanceId = String(existingRow?.instanceId ?? '').trim();
+
     if (existingInstanceId && isUuidValue(existingInstanceId)) return existingInstanceId;
 
     const inFlight = b7CreateRowPromiseByRowIdRef.current[rowId];
@@ -4129,7 +4144,7 @@ export default function VsmeSectionClient() {
             rowId: id,
             instanceId: id || null,
             sortOrder: Number.isFinite(Number(row?.sort_order)) ? Number(row.sort_order) : null,
-            wasteTypeCode: axisIdentifier,
+            wasteTypeCode: !isInternalWasteIdentifier(axisIdentifier) ? axisIdentifier : '',
             wasteType: displayWasteType,
             unit: selectedUnit,
             diverted: selectedDivertedValue,
@@ -4166,7 +4181,11 @@ export default function VsmeSectionClient() {
 
   useEffect(() => {
     if (normalizedSectionCode !== 'B7' || !reportId) return;
-    if (!b7RowsHydratedRef.current || b7DerivedTotalsReconcilingRef.current) return;
+    if (!b7RowsHydratedRef.current) return;
+    if (b7DerivedTotalsReconcilingRef.current) {
+      b7DerivedTotalsRerunNeededRef.current = true;
+      return;
+    }
 
     const resolveB7BranchFromUnit = (unit: string | null | undefined): 'mass' | 'volume' | null => {
       const normalized = String(unit ?? '').trim().toLowerCase();
@@ -4216,10 +4235,13 @@ export default function VsmeSectionClient() {
     b7DerivedTotalsReconcilingRef.current = true;
     void (async () => {
       try {
-        const synced = await syncB7DerivedTotalsOmittedState();
-        if (synced) {
-          await refreshB7DerivedTotalsAnswers();
-        }
+        do {
+          b7DerivedTotalsRerunNeededRef.current = false;
+          const synced = await syncB7DerivedTotalsOmittedState();
+          if (synced) {
+            await refreshB7DerivedTotalsAnswers();
+          }
+        } while (b7DerivedTotalsRerunNeededRef.current);
       } finally {
         b7DerivedTotalsReconcilingRef.current = false;
       }
@@ -4316,6 +4338,10 @@ export default function VsmeSectionClient() {
           }
         }
 
+        const isInternalMaterialIdentifier = (value: string) => (
+          /^material_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(value ?? '').trim())
+        );
+
         const rows = ((data as any[]) ?? []).map((row: any) => {
           const id = String(row?.id ?? '').trim();
           const axisIdentifier = String(row?.axis_identifier ?? '').trim();
@@ -4364,7 +4390,7 @@ export default function VsmeSectionClient() {
           return {
             rowId: id,
             instanceId: id || null,
-            materialName: String(nameAnswer?.valueText ?? (label || axisIdentifier || '')).trim(),
+            materialName: String(nameAnswer?.valueText ?? (!isInternalMaterialIdentifier(label) ? label : '')).trim(),
             unit: selectedUnit,
             amount: selectedAmount,
             isNa: allCandidates.length > 0 && allCandidates.every((candidate) => candidate.isNa === true),
@@ -4399,7 +4425,11 @@ export default function VsmeSectionClient() {
 
   useEffect(() => {
     if (normalizedSectionCode !== 'B7' || !reportId) return;
-    if (!b7MaterialRowsHydratedRef.current || b7MaterialDerivedTotalsReconcilingRef.current) return;
+    if (!b7MaterialRowsHydratedRef.current) return;
+    if (b7MaterialDerivedTotalsReconcilingRef.current) {
+      b7MaterialDerivedTotalsRerunNeededRef.current = true;
+      return;
+    }
 
     const isMassRow = (unit: string | null | undefined) => {
       const normalized = String(unit ?? '').trim().toLowerCase();
@@ -4433,10 +4463,13 @@ export default function VsmeSectionClient() {
     b7MaterialDerivedTotalsReconcilingRef.current = true;
     void (async () => {
       try {
-        const synced = await syncB7MaterialDerivedTotalsOmittedState();
-        if (synced) {
-          await refreshB7MaterialDerivedTotalsAnswers();
-        }
+        do {
+          b7MaterialDerivedTotalsRerunNeededRef.current = false;
+          const synced = await syncB7MaterialDerivedTotalsOmittedState();
+          if (synced) {
+            await refreshB7MaterialDerivedTotalsAnswers();
+          }
+        } while (b7MaterialDerivedTotalsRerunNeededRef.current);
       } finally {
         b7MaterialDerivedTotalsReconcilingRef.current = false;
       }
@@ -10067,19 +10100,26 @@ export default function VsmeSectionClient() {
     };
 
     const removeB7WasteDraftRow = async (rowId: string) => {
-      const row = b7WasteDraftRows.find((candidate) => candidate.rowId === rowId);
-      const instanceId = String(row?.instanceId ?? '').trim();
-      if (instanceId && isUuidValue(instanceId)) {
-        const deleted = await deleteB7WasteRow(instanceId);
-        if (!deleted) return;
-        await recalculateAndRefreshB7Totals();
-      }
+      if (b7WasteDeletingRowId) return;
 
-      setB7WasteDraftRows((prev) => {
-        const remaining = prev.filter((row) => row.rowId !== rowId);
-        if (remaining.length > 0) return remaining;
-        return [{ rowId: '1', instanceId: null, wasteTypeCode: '', wasteType: '', unit: '', diverted: '', disposal: '' }];
-      });
+      setB7WasteDeletingRowId(rowId);
+      try {
+        const row = b7WasteDraftRows.find((candidate) => candidate.rowId === rowId);
+        const instanceId = String(row?.instanceId ?? '').trim();
+        if (instanceId && isUuidValue(instanceId)) {
+          const deleted = await deleteB7WasteRow(instanceId);
+          if (!deleted) return;
+          await recalculateAndRefreshB7Totals();
+        }
+
+        setB7WasteDraftRows((prev) => {
+          const remaining = prev.filter((row) => row.rowId !== rowId);
+          if (remaining.length > 0) return remaining;
+          return [{ rowId: '1', instanceId: null, wasteTypeCode: '', wasteType: '', unit: '', diverted: '', disposal: '' }];
+        });
+      } finally {
+        setB7WasteDeletingRowId(null);
+      }
     };
 
     const getB7DraftTotal = (row: B7WasteDraftRow) => {
@@ -10159,7 +10199,17 @@ export default function VsmeSectionClient() {
       return formatNumericDisplay(parsed);
     };
 
-    const b7TableNaActive = b7WasteDraftRows.length > 0 && b7WasteDraftRows.every((row) => row.isNa === true);
+    const b7DerivedTotalQuestionIdsForNa = B7_DERIVED_TOTAL_DATAPOINT_IDS
+      .map((datapointId) => {
+        const q = (sectionQuestions as any[]).find((sq: any) =>
+          normalizeDatapointId((sq as any)?.vsme_datapoint_id ?? (sq as any)?.code) === datapointId,
+        );
+        return String((q as any)?.question_id ?? '').trim();
+      })
+      .filter(Boolean);
+    const b7TableNaActive =
+      b7DerivedTotalQuestionIdsForNa.length === B7_DERIVED_TOTAL_DATAPOINT_IDS.length
+      && b7DerivedTotalQuestionIdsForNa.every((questionId) => answersById[questionId]?.na === true);
     const b7MassDerivedOmitted = b7WasteDraftRows.some((row) => {
       const normalizedUnit = String(row.unit ?? '').trim().toLowerCase();
       return row.isOmitted === true && (normalizedUnit === 'kg' || normalizedUnit === 't');
@@ -10491,19 +10541,26 @@ export default function VsmeSectionClient() {
     };
 
     const removeB7MaterialDraftRow = async (rowId: string) => {
-      const row = b7MaterialDraftRows.find((candidate) => candidate.rowId === rowId);
-      const instanceId = String(row?.instanceId ?? '').trim();
-      if (instanceId && isUuidValue(instanceId)) {
-        const deleted = await deleteB7RelevantMaterialRow(instanceId);
-        if (!deleted) return;
-        await recalculateAndRefreshB7MaterialTotals();
-      }
+      if (b7MaterialDeletingRowId) return;
 
-      setB7MaterialDraftRows((prev) => {
-        const remaining = prev.filter((r) => r.rowId !== rowId);
-        if (remaining.length > 0) return remaining;
-        return [{ rowId: '1', instanceId: null, materialName: '', unit: '', amount: '' }];
-      });
+      setB7MaterialDeletingRowId(rowId);
+      try {
+        const row = b7MaterialDraftRows.find((candidate) => candidate.rowId === rowId);
+        const instanceId = String(row?.instanceId ?? '').trim();
+        if (instanceId && isUuidValue(instanceId)) {
+          const deleted = await deleteB7RelevantMaterialRow(instanceId);
+          if (!deleted) return;
+          await recalculateAndRefreshB7MaterialTotals();
+        }
+
+        setB7MaterialDraftRows((prev) => {
+          const remaining = prev.filter((r) => r.rowId !== rowId);
+          if (remaining.length > 0) return remaining;
+          return [{ rowId: '1', instanceId: null, materialName: '', unit: '', amount: '' }];
+        });
+      } finally {
+        setB7MaterialDeletingRowId(null);
+      }
     };
 
     const b7MaterialDerivedQuestionIdByDatapoint = new Map<string, string>();
@@ -10539,7 +10596,17 @@ export default function VsmeSectionClient() {
       return formatNumericDisplay(parsed);
     };
 
-    const b7MaterialsTableNaActive = b7MaterialDraftRows.length > 0 && b7MaterialDraftRows.every((row) => row.isNa === true);
+    const b7MaterialDerivedTotalQuestionIdsForNa = B7_MATERIAL_DERIVED_TOTAL_DATAPOINT_IDS
+      .map((datapointId) => {
+        const q = (sectionQuestions as any[]).find((sq: any) =>
+          normalizeDatapointId((sq as any)?.vsme_datapoint_id ?? (sq as any)?.code) === datapointId,
+        );
+        return String((q as any)?.question_id ?? '').trim();
+      })
+      .filter(Boolean);
+    const b7MaterialsTableNaActive =
+      b7MaterialDerivedTotalQuestionIdsForNa.length === B7_MATERIAL_DERIVED_TOTAL_DATAPOINT_IDS.length
+      && b7MaterialDerivedTotalQuestionIdsForNa.every((questionId) => answersById[questionId]?.na === true);
     const b7MaterialHasOmittedRow = b7MaterialDraftRows.some((row) => row.isOmitted === true);
 
     const toggleB7MaterialsTableNa = async (nextNa: boolean) => {
@@ -10799,7 +10866,7 @@ export default function VsmeSectionClient() {
               <div className="text-base font-semibold text-gray-900">Waste generated</div>
             </div>
             <div className="px-1 flex items-start justify-between gap-4">
-              <p className="flex-1 min-w-0 text-[11px] leading-5 text-gray-500">Enter the waste generated by your business during the year. For each type of waste, provide the quantity that was recycled or reused and the quantity that was sent for disposal. Totals are calculated automatically.</p>
+              <p className="flex-1 min-w-0 text-[11px] leading-5 text-gray-500">Enter the waste generated by your business during the year. For each type of waste, provide the quantity that was recycled or reused and the quantity that was sent for disposal. Totals are calculated automatically. If your business generates only household-type waste, you may mark this section as Not applicable.</p>
               <NaToggle
                 allowed={b7WasteTableNaAllowed}
                 checked={b7TableNaActive}
@@ -10952,39 +11019,53 @@ export default function VsmeSectionClient() {
                       </select>
                     </td>
                     <td className="px-3 py-2 border-b border-gray-200">
-                      <FormattedNumberInput
-                        inputMode="decimal"
-                        min={0}
-                        step="any"
-                        value={row.diverted}
-                        disabled={(row.isNa ?? false) || (row.isOmitted ?? false)}
-                        onChange={(e) => {
-                          const nextDiverted = e.target.value;
-                          updateB7WasteDraftRow(row.rowId, { diverted: nextDiverted });
-                        }}
-                        onBlur={(e) => {
-                          const blurredDiverted = e.target.value;
-                          void persistB7DivertedValue(row.rowId, blurredDiverted, row.unit, rowIndex);
-                        }}
-                        className="h-8 w-[120px] max-w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 disabled:bg-gray-50 disabled:text-gray-400"
-                        placeholder="0"
-                      />
+                      <div className="relative group">
+                        <FormattedNumberInput
+                          inputMode="decimal"
+                          min={0}
+                          step="any"
+                          value={row.diverted}
+                          disabled={(row.isNa ?? false) || (row.isOmitted ?? false) || !row.unit}
+                          onChange={(e) => {
+                            const nextDiverted = e.target.value;
+                            updateB7WasteDraftRow(row.rowId, { diverted: nextDiverted });
+                          }}
+                          onBlur={(e) => {
+                            const blurredDiverted = e.target.value;
+                            void persistB7DivertedValue(row.rowId, blurredDiverted, row.unit, rowIndex);
+                          }}
+                          className="h-8 w-[120px] max-w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 disabled:bg-gray-50 disabled:text-gray-400"
+                          placeholder="0"
+                        />
+                        {(!row.unit && !(row.isNa ?? false) && !(row.isOmitted ?? false)) ? (
+                          <div className="pointer-events-none absolute bottom-full left-0 z-10 mb-1 hidden whitespace-nowrap rounded bg-gray-900 px-2 py-1 text-xs text-white group-hover:block">
+                            Select a unit first.
+                          </div>
+                        ) : null}
+                      </div>
                     </td>
                     <td className="px-3 py-2 border-b border-gray-200">
-                      <FormattedNumberInput
-                        inputMode="decimal"
-                        min={0}
-                        step="any"
-                        value={row.disposal}
-                        disabled={(row.isNa ?? false) || (row.isOmitted ?? false)}
-                        onChange={(e) => updateB7WasteDraftRow(row.rowId, { disposal: e.target.value })}
-                        onBlur={(e) => {
-                          const blurredDisposal = e.target.value;
-                          void persistB7DisposalValue(row.rowId, blurredDisposal, row.unit, rowIndex);
-                        }}
-                        className="h-8 w-[120px] max-w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 disabled:bg-gray-50 disabled:text-gray-400"
-                        placeholder="0"
-                      />
+                      <div className="relative group">
+                        <FormattedNumberInput
+                          inputMode="decimal"
+                          min={0}
+                          step="any"
+                          value={row.disposal}
+                          disabled={(row.isNa ?? false) || (row.isOmitted ?? false) || !row.unit}
+                          onChange={(e) => updateB7WasteDraftRow(row.rowId, { disposal: e.target.value })}
+                          onBlur={(e) => {
+                            const blurredDisposal = e.target.value;
+                            void persistB7DisposalValue(row.rowId, blurredDisposal, row.unit, rowIndex);
+                          }}
+                          className="h-8 w-[120px] max-w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 disabled:bg-gray-50 disabled:text-gray-400"
+                          placeholder="0"
+                        />
+                        {(!row.unit && !(row.isNa ?? false) && !(row.isOmitted ?? false)) ? (
+                          <div className="pointer-events-none absolute bottom-full left-0 z-10 mb-1 hidden whitespace-nowrap rounded bg-gray-900 px-2 py-1 text-xs text-white group-hover:block">
+                            Select a unit first.
+                          </div>
+                        ) : null}
+                      </div>
                     </td>
                     <td className="px-3 py-2 border-b border-gray-200">
                       <div className="h-8 w-full rounded border border-gray-200 bg-gray-50 px-2.5 py-1 text-xs font-medium text-gray-500 flex items-center">
@@ -10998,8 +11079,24 @@ export default function VsmeSectionClient() {
                         {b7WasteDraftRows.length > 1 ? (
                           <button
                             type="button"
-                            onClick={() => { void removeB7WasteDraftRow(row.rowId); }}
-                            className="cursor-pointer whitespace-nowrap rounded border border-red-200 px-1.5 py-1 text-xs font-medium leading-none text-red-600 transition-colors duration-150 hover:bg-red-50"
+                            onClick={(event) => {
+                              console.log('B7_WASTE_DELETE_CLICK', {
+                                timeStamp: event.timeStamp,
+                                detail: event.detail,
+                                isTrusted: event.isTrusted,
+                                type: event.type,
+                                clientX: (event as any).clientX,
+                                clientY: (event as any).clientY,
+                                currentTargetText: event.currentTarget?.textContent,
+                                currentTargetTag: event.currentTarget?.tagName,
+                                rowId: row.rowId,
+                                instanceId: row.instanceId,
+                              });
+                              console.trace('[B7_WASTE_DIAG] delete click stack');
+                              void removeB7WasteDraftRow(row.rowId);
+                            }}
+                            disabled={b7WasteDeletingRowId === row.rowId}
+                            className="cursor-pointer whitespace-nowrap rounded border border-red-200 px-1.5 py-1 text-xs font-medium leading-none text-red-600 transition-colors duration-150 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             Delete row
                           </button>
@@ -11010,7 +11107,8 @@ export default function VsmeSectionClient() {
                             setB7OpenMaterialRowMenuId(null);
                             setB7OpenRowMenuId((current) => (current === row.rowId ? null : row.rowId));
                           }}
-                          className="group inline-flex h-6 w-6 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
+                          disabled={b7WasteDeletingRowId === row.rowId}
+                          className="group inline-flex h-6 w-6 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700 disabled:cursor-not-allowed disabled:opacity-50"
                           aria-label="Row options"
                         >
                           <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
@@ -11043,8 +11141,22 @@ export default function VsmeSectionClient() {
               <div className="px-1">
                 <button
                   type="button"
-                  onClick={() => { void addB7WasteDraftRow(); }}
-                  disabled={b7TableNaActive}
+                  onClick={(event) => {
+                    console.log('B7_WASTE_ADD_CLICK', {
+                      timeStamp: event.timeStamp,
+                      detail: event.detail,
+                      isTrusted: event.isTrusted,
+                      type: event.type,
+                      clientX: (event as any).clientX,
+                      clientY: (event as any).clientY,
+                      currentTargetText: event.currentTarget?.textContent,
+                      currentTargetTag: event.currentTarget?.tagName,
+                      b7WasteDeletingRowId,
+                    });
+                    console.trace('[B7_WASTE_DIAG] add click stack');
+                    void addB7WasteDraftRow();
+                  }}
+                  disabled={b7TableNaActive || b7WasteDeletingRowId !== null}
                   className="cursor-pointer rounded border border-gray-300 bg-white px-2 py-1 text-xs font-medium text-gray-600 transition-colors duration-150 hover:border-gray-400 hover:bg-gray-50 disabled:cursor-not-allowed disabled:border-gray-200 disabled:bg-gray-100 disabled:text-gray-400"
                 >
                   Add row
@@ -11226,18 +11338,26 @@ export default function VsmeSectionClient() {
                               </select>
                             </td>
                             <td className="px-3 py-2 border-b border-gray-200">
-                              <FormattedNumberInput
-                                inputMode="decimal"
-                                min={0}
-                                step="any"
-                                value={row.amount}
-                                onChange={(e) => updateB7MaterialDraftRow(row.rowId, { amount: e.target.value })}
-                                onBlur={(e) => {
-                                  void persistB7MaterialAmount(row.rowId, e.target.value, row.unit, rowIndex);
-                                }}
-                                className="h-8 w-[140px] max-w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
-                                placeholder="0"
-                              />
+                              <div className="relative group">
+                                <FormattedNumberInput
+                                  inputMode="decimal"
+                                  min={0}
+                                  step="any"
+                                  value={row.amount}
+                                  disabled={!row.unit}
+                                  onChange={(e) => updateB7MaterialDraftRow(row.rowId, { amount: e.target.value })}
+                                  onBlur={(e) => {
+                                    void persistB7MaterialAmount(row.rowId, e.target.value, row.unit, rowIndex);
+                                  }}
+                                  className="h-8 w-[140px] max-w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 disabled:bg-gray-50 disabled:text-gray-400"
+                                  placeholder="0"
+                                />
+                                {!row.unit ? (
+                                  <div className="pointer-events-none absolute bottom-full left-0 z-10 mb-1 hidden whitespace-nowrap rounded bg-gray-900 px-2 py-1 text-xs text-white group-hover:block">
+                                    Select a unit first.
+                                  </div>
+                                ) : null}
+                              </div>
                             </td>
                           </>
                         )}
@@ -11247,7 +11367,8 @@ export default function VsmeSectionClient() {
                               <button
                                 type="button"
                                 onClick={() => { void removeB7MaterialDraftRow(row.rowId); }}
-                                className="cursor-pointer whitespace-nowrap rounded border border-red-200 px-1.5 py-1 text-xs font-medium leading-none text-red-600 transition-colors duration-150 hover:bg-red-50"
+                                disabled={b7MaterialDeletingRowId === row.rowId}
+                                className="cursor-pointer whitespace-nowrap rounded border border-red-200 px-1.5 py-1 text-xs font-medium leading-none text-red-600 transition-colors duration-150 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
                               >
                                 Delete row
                               </button>
@@ -11258,7 +11379,8 @@ export default function VsmeSectionClient() {
                                 setB7OpenRowMenuId(null);
                                 setB7OpenMaterialRowMenuId((current) => (current === row.rowId ? null : row.rowId));
                               }}
-                              className="group inline-flex h-6 w-6 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
+                              disabled={b7MaterialDeletingRowId === row.rowId}
+                              className="group inline-flex h-6 w-6 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700 disabled:cursor-not-allowed disabled:opacity-50"
                               aria-label="Row options"
                             >
                               <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
@@ -11292,7 +11414,7 @@ export default function VsmeSectionClient() {
                 <button
                   type="button"
                   onClick={() => { void addB7MaterialDraftRow(); }}
-                  disabled={b7MaterialsTableNaActive}
+                  disabled={b7MaterialsTableNaActive || b7MaterialDeletingRowId !== null}
                   className="cursor-pointer rounded border border-gray-300 bg-white px-2 py-1 text-xs font-medium text-gray-600 transition-colors duration-150 hover:border-gray-400 hover:bg-gray-50 disabled:cursor-not-allowed disabled:border-gray-200 disabled:bg-gray-100 disabled:text-gray-400"
                 >
                   Add row
@@ -17116,6 +17238,7 @@ export default function VsmeSectionClient() {
                       <div className="mx-auto mt-6 max-w-[640px]">
                         <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
                           <div className="border-b border-gray-100 px-1 pb-2 text-base font-semibold text-gray-900">Land use</div>
+                          <p className="px-1 text-xs leading-5 text-gray-500">Land use disclosures are optional. For any information you choose not to report, mark the relevant disclosure as Not applicable.</p>
                           <ul className="m-0 list-none space-y-2 p-0">
                             {remainingB5Questions.map((q: any, idx: number) => renderQuestionCard(
                               enrichB5Question(q),
@@ -19381,6 +19504,7 @@ export default function VsmeSectionClient() {
                         <div className="mx-auto mt-6 max-w-[640px]">
                           <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
                             <div className="border-b border-gray-100 px-1 pb-2 text-base font-semibold text-gray-900">Land use</div>
+                            <p className="px-1 text-xs leading-5 text-gray-500">Land use disclosures are optional. For any information you choose not to report, mark the relevant disclosure as Not applicable.</p>
                             <ul className="m-0 list-none space-y-2 p-0">
                               {remainingB5Questions.map((q: any, idx: number) => renderQuestionCard(
                                 enrichB5Question(q),

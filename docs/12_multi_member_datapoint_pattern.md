@@ -684,8 +684,9 @@ Rules:
 only ACTIVE datapoints count
 only fact datapoints count
 technical datapoints are excluded
-Omitted counts as completed
-N/A counts as completed
+Omitted counts as completed when permitted by the datapoint's effective answer_state_policy
+
+N/A counts as completed when permitted by the datapoint's effective answer_state_policy
 
 Important:
 
@@ -700,6 +701,7 @@ Additional clarification:
 Completed means:
 
 Answered + N/A + Omitted
+N/A and Omitted contribute to completion only when the corresponding state is permitted by the datapoint's effective answer_state_policy.
 
 Missing means:
 
@@ -748,13 +750,13 @@ Omitted behavior:
 
 hides input
 preserves underlying value
-counts as completed
+counts as completed when Omitted is permitted by the datapoint's effective answer_state_policy
 
 N/A behavior:
 
 marks datapoint as not applicable
 preserves underlying typed value
-counts as completed
+counts as completed when N/A is permitted by the datapoint's effective answer_state_policy
 
 Important:
 
@@ -799,33 +801,15 @@ Current rule:
 
 Derived behavior is not globally standardized across all datapoints.
 
-Default recommendation where no explicit flow-specific rule exists:
+There is no universal N/A or Omitted propagation rule for derived datapoints.
 
-If all required inputs are N/A:
+Derived answer-state and recomputation behavior must be defined by the datapoint-specific product and persistence contract.
 
-→ derived datapoint may become N/A
-
-If some inputs are Missing and not all required inputs are N/A:
-
-→ derived datapoint should be Missing
-
-If an input is Omitted and the value is required for computation:
-
-→ derived datapoint should default to Missing unless datapoint-specific logic says otherwise
-
-Important semantic distinction:
-
-N/A means not applicable.
-
-Omitted means applicable but intentionally withheld.
-
-Therefore:
-
-Omitted must not globally auto-propagate to derived datapoints.
+N/A or Omitted on a source datapoint must not automatically propagate to a derived datapoint unless that behavior is explicitly defined for the specific flow.
 
 Important B3 GHG clarification:
 
-B3 additive GHG derived totals are stricter than the default recommendation above.
+B3 additive GHG derived totals follow a strict datapoint-specific recomputation contract.
 
 Scope 1 + Scope 2 totals:
 
@@ -997,22 +981,22 @@ Underlying datapoint rows remain authoritative.
 
 ## Completion semantics
 
-B5 currently preserves datapoint-based completion semantics.
+B5 uses a specialized CTA completion projection.
 
-The B5 table does not currently introduce synthetic logical completion rows.
+Repeatable biodiversity-sensitive site instances do not multiply the completion denominator.
 
-Reason:
+Persistence remains datapoint-based:
 
-Earlier synthetic CTA experiments introduced instability in:
+- disclosure_answer
+- repeatable_instance_id
 
-- sticky-header reconciliation
-- section counters
-- numbering semantics
+but completion represents disclosure coverage rather than the number of persisted site rows.
 
-Current product direction:
+The authoritative completion projection remains:
 
-keep B5 lightweight and stable for MVP.
+get_vsme_ctas_for_report_v2
 
+Land-use disclosures remain separate generic completion-bearing datapoints and are not converted into a fifth Optional answer state.
 ---
 
 ## Difference vs B3 Energy Pattern
@@ -1141,11 +1125,16 @@ The table maintains two derived totals:
 * TotalMassOfMaterialUsed
 * TotalVolumeOfMaterialUsed
 
-Current normalization:
+Unit routing:
 
-* kg values are converted to tonnes (t)
-* t values are aggregated directly
-* m3 values are aggregated directly
+- kg / t → Mass branch
+- m3 → Volume branch
+
+Mass and Volume remain separate taxonomy branches.
+
+Numeric zero remains a valid value.
+
+Unit normalization and canonical aggregation behavior must follow the deployed server-side recompute contract and must not be inferred by this generic pattern.
 
 Derived totals are persisted server-side.
 
@@ -1165,27 +1154,19 @@ Rows support Omitted.
 
 Rules:
 
-* omitted values remain stored
-* omitted rows are excluded from aggregation
+- omitted values remain preserved
+- omitted rows are excluded from aggregation
+- removing Omitted restores normal answer-state interpretation
+- remaining eligible numeric rows continue to contribute to the derived total
+- numeric zero remains a valid value
 
-Branch-level omitted propagation applies.
+Raw-row Omitted state does not automatically propagate to the derived total.
 
-If any Mass row is omitted:
+Each derived total follows its own canonical answer-state contract.
 
-* TotalMassOfMaterialUsed receives omitted_sensitive = true
+If a derived total is explicitly marked Omitted, that explicit state remains authoritative according to normal answer-state precedence.
 
-If any Volume row is omitted:
-
-* TotalVolumeOfMaterialUsed receives omitted_sensitive = true
-
-Important clarification:
-
-Derived totals continue to be recalculated from non-omitted rows.
-
-The omitted_sensitive flag is authoritative for disclosure semantics.
-
-UI and export must treat omitted_sensitive as controlling state.
-
+This behavior is datapoint-specific and must not be generalized to other derived datapoints.
 ---
 
 ## N/A semantics
@@ -1200,6 +1181,41 @@ Rules:
 * derived totals receive na = true
 
 Removing Not applicable restores the previous state.
+
+## Completion branch eligibility
+
+Raw repeatable datapoints:
+
+- NameOfMaterialUsed
+- WeightOfMaterialUsed
+- VolumeOfMaterialUsed
+
+do not directly drive CTA completion.
+
+Completion-bearing outputs are the eligible derived datapoints:
+
+- TotalMassOfMaterialUsed
+- TotalVolumeOfMaterialUsed
+
+Mass and Volume branch eligibility is based on preserved raw numeric values:
+
+- WeightOfMaterialUsed.value_numeric IS NOT NULL → Mass branch has been used
+- VolumeOfMaterialUsed.value_numeric IS NOT NULL → Volume branch has been used
+
+Numeric zero counts as branch use.
+
+Because N/A and Omitted preserve underlying typed values, those overlays do not by themselves deactivate a branch that has already been used.
+
+Branch projection:
+
+- neither branch used → both derived branches remain in scope as Missing
+- Mass only used → Mass branch is completion-active; Volume branch is excluded
+- Volume only used → Volume branch is completion-active; Mass branch is excluded
+- both branches used → both derived branches are completion-active
+
+An explicit N/A or Omitted state on a derived total remains authoritative according to normal answer-state precedence.
+
+Completion authority remains get_vsme_ctas_for_report_v2.
 
 ---
 

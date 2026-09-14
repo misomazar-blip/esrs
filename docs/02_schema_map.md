@@ -467,6 +467,20 @@ Important note:
 `answer_type` remains the storage/type contract.
 
 UI may choose a richer widget based on metadata in `config_jsonb`.
+`config_jsonb` may also define per-question Answer State Policy:
+
+- `config_jsonb.answer_state_policy.allow_na`
+- `config_jsonb.answer_state_policy.allow_omit`
+
+The implicit/default policy is:
+
+- `allow_na = true`
+- `allow_omit = true`
+
+Only deviations from this default need to be stored explicitly.
+
+Answer State Policy controls which answer states are available for a question.
+It does not control scope or activation.
 
 Example:
 
@@ -849,6 +863,13 @@ GrossScope3GreenhouseGasEmissions may be entered when applicable to the undertak
 Scope 3 participates in server-side B3 derived recomputation when a valid numeric value is present.
 
 Scope 3-dependent derived totals remain governed by the B3 derived recompute contract and must not be calculated or persisted independently by UI.
+Known live implementation debt:
+
+`get_vsme_ctas_for_report_v2` still contains stale `scope_3_temp_exclusions`
+for Scope 3 and Scope 3-dependent completion datapoints.
+
+These exclusions are not part of the intended Scope 3 architecture and must
+not be interpreted as an intentional product rule.
 
 ---
 
@@ -986,6 +1007,21 @@ Completion semantics:
 - `completed = answered_count + na_count + omitted_count`
 - `missing_count = total - completed`
 
+### B7-specific completion projection
+
+B7 repeatable Waste and Relevant Materials inputs use a raw-input / derived-output model.
+
+- repeatable raw input facts are excluded from CTA completion
+- derived totals are the completion-bearing outputs
+- Mass and Volume are separate sibling branches
+- branch usage is inferred from preserved raw `value_numeric IS NOT NULL`
+- numeric zero is a valid used-branch value
+- if neither branch has been used, both derived branches remain in scope
+- if only one branch has been used, the unused sibling branch is excluded
+- if both branches have been used, both remain in scope
+- N/A / Omitted overlays on raw values do not deactivate a previously used branch
+- explicit N/A / Omitted state on a derived total remains respected
+- no separately persisted `measurement_mode` is part of this model
 
 Legacy RPC:
 
@@ -1144,6 +1180,10 @@ N/A is stored as:
 When `na = true`, typed value columns do not count as Answered.
 
 The row is treated as N/A.
+Existing typed values may remain preserved underneath the N/A state.
+
+Removing N/A makes the preserved typed value available again under normal
+answer-state interpretation.
 
 ## 7.3 Omitted / Sensitive representation
 
@@ -1158,6 +1198,8 @@ The row is treated as Omitted.
 Omitted counts as completed.
 
 Existing typed values may remain preserved underneath the Omitted state.
+Removing Omitted makes the preserved typed value available again under normal
+answer-state interpretation.
 
 ## 7.4 Conditional child stored-state pattern
 
@@ -1166,23 +1208,39 @@ Older / pilot conditional-child flows may have stored inactive child state by:
 - clearing typed value columns
 - setting `value_jsonb.na = true`
 
-Preferred current model:
+Current architecture uses a non-destructive conditional-child model.
+
+Conditional-child eligibility is based on the parent's EFFECTIVE factual answer.
+
+A child is ACTIVE only when the parent's effective factual answer matches
+the rule's `show_when_parent_value`.
+
+Therefore:
+
+- matching factual parent value → child ACTIVE
+- non-matching factual parent value → child INACTIVE
+- parent Missing → child INACTIVE
+- parent N/A → child INACTIVE
+- parent Omitted → child INACTIVE
+
+N/A and Omitted may preserve the parent's underlying typed/raw value.
+Activation logic must inspect the effective parent answer state and must not
+activate a child solely from a preserved raw value.
 
 When a child becomes INACTIVE:
 
-- parent change should not create child answers
-- parent change should not delete child answers
-- parent change should not mutate child answer states
-- stored child values may remain preserved
+- parent change must not create child answers
+- parent change must not delete child answers
+- parent change must not mutate child answer states
+- stored child values and metadata may remain preserved
 - stored child state is ignored while inactive for completion
+- the child must not be automatically marked N/A or Omitted
 
-When it becomes ACTIVE again:
+When the child becomes ACTIVE again:
 
 - preserved values and metadata remain available
 
-This keeps the answer state deterministic and preserves user input.
-
-This behavior was originally piloted in B1, but new work should follow the preferred non-destructive model.
+This keeps answer state deterministic while preserving user input.
 
 ## 7.5 Unit Resolution
 
@@ -1260,7 +1318,11 @@ Derived additive totals are strict and non-partial.
 
 They are computed only when all required source inputs are valid numeric values.
 
-Missing, N/A, or Omitted source inputs block computation and result in a Missing derived value unless the derived target itself is explicitly marked N/A or Omitted.
+For the current B3 recompute contract, Missing, N/A, or Omitted required
+source inputs block computation of the affected derived value.
+
+Derived answer-state behavior must be defined by the explicit datapoint-specific
+or recompute contract; there is no universal derived-state propagation rule.
 
 Numeric zero is a valid source value and participates normally in additive calculations.
 
@@ -1584,13 +1646,9 @@ Current B1 behavior includes:
   - `Yes`
   - `No`
 - conditional child visibility using `question_interaction_rule`
-- pilot auto-NA behavior for inactive child questions
 
-This pilot establishes the pattern for future sections.
 
-Updated clarification:
-
-The preferred current model is non-destructive parent-child behavior.
+Current conditional-child architecture uses non-destructive parent-child behavior.
 
 When a child becomes INACTIVE:
 

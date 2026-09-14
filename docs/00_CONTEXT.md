@@ -75,7 +75,11 @@ Scope expansion is computed deterministically from report configuration.
 
 For VSME flow, formal materiality assessment is NOT required.
 
-All VSME questions are inherently applicable unless marked N/A or Omitted by user.
+Question applicability may still be controlled by explicit activation /
+conditional-child rules.
+
+N/A and Omitted are answer states only.
+They do not themselves change scope or activation.
 
 A question/datapoint is considered in scope if:
 
@@ -212,6 +216,27 @@ Additional clarification:
 
 This same preservation principle also applies to user-owned cleared states in prefillable flows:
 the absence of current visible value must not be confused with permission to repopulate the field automatically.
+
+### 4.2 Per-question Answer State Policy
+
+Question-level availability of N/A and Omitted is controlled through:
+
+config_jsonb.answer_state_policy
+
+Supported flags:
+
+allow_na
+allow_omit
+
+Implicit/default policy:
+
+allow_na = true
+allow_omit = true
+
+Only deviations from the default should be stored explicitly.
+
+This policy controls which answer-state actions are available for a question.
+It does not create additional answer states.
 
 5. Question Metadata Model
 
@@ -760,7 +785,16 @@ Numeric zero is a valid source value and must participate normally in additive c
 
 The UI may calculate live helper previews, but must not persist B3 derived totals or intensity directly.
 
-Scope 3 and Scope 3-dependent totals are no longer temporarily excluded from CTA completion semantics.
+Target/current product architecture:
+
+Scope 3 and Scope 3-dependent totals participate in normal B3 completion
+semantics and must not be intentionally excluded from CTA completion.
+
+Known live implementation debt:
+
+get_vsme_ctas_for_report_v2 still contains stale scope_3_temp_exclusions.
+This is an implementation inconsistency to be removed, not an intended
+completion rule.
 
 19. Question Grouping Model
 
@@ -871,6 +905,16 @@ cannot be marked as Omitted
 Parent → child behaviour
 
 Parent questions may control child visibility.
+Conditional-child eligibility is based on the parent's EFFECTIVE factual answer.
+
+A child is ACTIVE only when the parent's effective factual answer matches
+the rule's show_when_parent_value.
+
+Parent Missing, N/A or Omitted states do not activate the child,
+even if a matching raw typed value is preserved underneath the answer-state flag.
+
+Inactive children are excluded from completion scope.
+They must not be automatically marked N/A or Omitted.
 
 Example:
 
@@ -1001,6 +1045,27 @@ Public metadata datapoints:
 - URLOrLinkToThePubliclyAvailableDisclosure
 
 remain independent generic completion-bearing datapoints outside the pollutant projection logic.
+
+### 20.2 B7 Repeatable Raw / Derived Completion Pattern
+
+B7 Waste and Relevant Materials use repeatable raw input datapoints
+for persistence while completion is evaluated through derived
+VSME-facing totals.
+
+Raw repeatable inputs are persistence facts and are excluded from CTA completion.
+
+Mass and Volume are separate datapoint branches.
+Branch usage is inferred from persisted numeric branch values;
+there is no separately persisted measurement_mode field.
+
+CTA v2 applies B7-specific branch eligibility so that an unused sibling
+Mass/Volume branch does not incorrectly remain Missing once only one
+measurement branch is used.
+
+Numeric zero is a valid value.
+
+Detailed persistence, unit-routing and product-specific applicability rules
+are defined in their respective contracts.
 
 21. disclosure_answer JSONB metadata conventions
 
@@ -1254,7 +1319,7 @@ progress
 unit resolution
 question ordering
 section visibility
-activation state
+completion-layer activation state
 completion state
 
 UI must never recompute these rules.

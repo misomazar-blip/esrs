@@ -215,7 +215,7 @@ These datasets may differ intentionally.
 Examples:
 
 - technical datapoints may appear in render dataset
-- optional datapoints may be excluded from completion
+- datapoints explicitly excluded by the CTA projection may be excluded from completion
 - temporary exclusions may exist
 - inactive datapoints may exist in render flows but must not be counted toward completion
 - calculation inputs may be rendered and persisted but excluded from completion
@@ -400,14 +400,11 @@ For answer-state purposes:
 
 Completion is defined as:
 
-Completed = Answered + N/A + Omitted
+Completed = Answered + permitted N/A + permitted Omitted
 
 Missing = Total − Completed
 
-Omitted ALWAYS counts as completed:
-
-- even if no typed value exists
-- even if typed value exists but is hidden
+N/A and Omitted count as completed only when the corresponding state is permitted by the datapoint's effective answer_state_policy.
 
 Completion must be computed only from ACTIVE datapoints.
 
@@ -473,7 +470,7 @@ value_jsonb.na = true
 
 Rules:
 
-- N/A counts as completed
+- N/A counts as completed when permitted by the datapoint's effective answer_state_policy
 - toggling N/A must preserve metadata
 - setting N/A must remove omitted_sensitive
 - N/A toggle must not overwrite other metadata keys
@@ -519,7 +516,7 @@ value_jsonb.omitted_sensitive = true
 
 Rules:
 
-- counts as completed
+- counts as completed when permitted by the datapoint's effective answer_state_policy
 - must clear na when set
 - must not delete existing typed values by default
 - must preserve metadata
@@ -710,11 +707,13 @@ User answers always take precedence.
 
 # Report Snapshot Principle (CRITICAL)
 
-Reports represent immutable snapshots of answers.
+Reports represent historical reporting snapshots.
 
-Changing company profile data must not modify existing report answers.
+Company profile data may update eligible prefill-controlled fields in open reports according to the deterministic prefill rules.
 
-Prefill only assists with initial answer creation for eligible fields.
+User-owned report answers must not be modified automatically by company profile changes.
+
+Once a field becomes user-owned, its report value is authoritative and must not be overwritten by prefill.
 
 Historical report data must remain stable.
 
@@ -800,7 +799,7 @@ B3 Energy current behavior:
 - breakdown rows do not expose N/A / Omitted controls
 - breakdown rows are excluded from CTA completion
 - TotalEnergyConsumption is the completion-driving aggregate datapoint
-- TotalEnergyConsumption exposes normal answer-state controls
+- TotalEnergyConsumption exposes Omitted but not N/A, according to its explicit answer_state_policy (allow_na=false, allow_omit=true)
 
 ---
 
@@ -884,17 +883,11 @@ When N/A or Omitted is later removed from a derived target:
 - UI must trigger recompute
 - recompute may restore the derived value from latest persisted source inputs if valid
 
-Default rule where no datapoint-specific logic exists:
+There is no universal N/A or Omitted propagation rule for derived datapoints.
 
-For N/A inputs:
+Derived answer-state and recomputation behavior must be defined by the datapoint-specific product and persistence contract.
 
-- if all required inputs are N/A → derived may become N/A
-- if some inputs are Missing and not all inputs are N/A → derived should be Missing
-
-For Omitted inputs:
-
-- Omitted does not globally propagate
-- if Omitted blocks computation → derived should default to Missing unless explicitly defined otherwise
+N/A or Omitted on a source datapoint must not automatically propagate to a derived datapoint unless that behavior is explicitly defined for the specific flow.
 
 Important:
 
@@ -919,18 +912,22 @@ These tables control:
 
 Important rule:
 
-These tables do not define scope.
+These tables do not independently define report scope or progress.
 
-They do not define progress.
+For conditional-child rules, interaction metadata participates in activation semantics.
 
-They only influence how in-scope questions are rendered.
+The render layer may currently use this metadata together with current effective answers to determine ACTIVE / INACTIVE presentation.
 
-Updated rule:
+Completion-layer activation is authoritative in get_vsme_ctas_for_report_v2.
 
-- ACTIVE vs INACTIVE may currently be evaluated in render UI from interaction metadata and current answers
-- only ACTIVE datapoints participate in completion
-- completion activation is authoritative in CTA v2 RPC
-- long-term target is DB/RPC-authoritative activation for render as well
+For conditional_child:
+
+- the child is ACTIVE only when the parent's effective factual answer matches show_when_parent_value
+- factual non-match, Missing, N/A, or Omitted makes the child INACTIVE
+- INACTIVE children are excluded from completion
+- stored child answers and metadata remain preserved
+
+Long-term target is DB/RPC-authoritative activation for render as well.
 
 ---
 
@@ -1126,113 +1123,26 @@ Rules:
 - clear for prefillable fields must preserve row and set source = user
 
 ---
+## B7 Repeatable Mass / Volume Pattern
 
-## B7 – Annual mass-flow of relevant materials
+B7 Waste and Relevant Materials use repeatable raw persistence with separate canonical Mass and Volume taxonomy branches.
 
-Implemented:
+Core rules:
 
-* Repeatable table:
+- kg / t route to the Mass branch
+- m3 routes to the Volume branch
+- no separate measurement_mode is persisted
+- mixed Mass / Volume rows are supported
+- numeric zero is valid
+- raw repeatable facts are not completion authority
+- eligible derived totals represent completion outputs
+- row-level Omitted preserves the raw value and excludes that row from aggregation
+- raw-row Omitted does not automatically propagate Omitted to a derived total
+- table-level N/A preserves repeatable data
+- branch eligibility and completion projection are authoritative in get_vsme_ctas_for_report_v2
 
-  * group_code = B7_RELEVANT_MATERIALS_TABLE
-  * report_repeatable_instance based
+Detailed persistence, aggregation, unit-routing, branch-eligibility, and UI behavior are defined in the dedicated product, RPC, unit, multi-member, and UI contracts.
 
-Row fields:
-
-* NameOfMaterialUsed
-* WeightOfMaterialUsed
-* VolumeOfMaterialUsed
-
-UI:
-
-* Row ID column
-* Material name
-* Unit
-* Amount
-* Add row
-* Row-level Omit menu
-* Outside-click closes open row menus
-
-Units:
-
-Supported units:
-
-* kg
-* t
-* m3
-
-Branch logic:
-
-Mass branch:
-
-* WeightOfMaterialUsed
-* kg automatically normalized to t for derived totals
-* derived totals stored in tonnes (t)
-
-Volume branch:
-
-* VolumeOfMaterialUsed
-* stored and aggregated in m3
-
-Only one numeric branch may exist per row:
-
-* kg/t => WeightOfMaterialUsed
-* m3 => VolumeOfMaterialUsed
-
-Derived totals:
-
-* TotalMassOfMaterialUsed
-* TotalVolumeOfMaterialUsed
-
-Metadata:
-
-{
-"source": "system",
-"derived": true,
-"derived_from": "B7_RELEVANT_MATERIALS_TABLE"
-}
-
-Omit behavior:
-
-Row-level Omit supported.
-
-Rules:
-
-* omitted values remain stored
-* omitted rows are excluded from aggregation
-* if any mass row is omitted:
-
-  * TotalMassOfMaterialUsed receives omitted_sensitive = true
-* if any volume row is omitted:
-
-  * TotalVolumeOfMaterialUsed receives omitted_sensitive = true
-
-Branch isolation applies:
-
-* mass omit affects only mass total
-* volume omit affects only volume total
-
-N/A:
-
-Table-level N/A supported.
-
-Rules:
-
-* preserves answers
-* preserves repeatable rows
-* marks derived totals as na = true
-* values become active again when N/A is removed
-
-Verified:
-
-* persistence
-* refresh
-* delete row
-* unit switching
-* kg → t normalization
-* derived totals
-* N/A
-* Omit
-* branch-level omitted totals
 ---
 
 # Output Requirements for AI Patches
@@ -1256,7 +1166,7 @@ When proposing changes:
 - use recompute_b3_derived_values for B3 derived persistence
 - do not reintroduce partial B3 GHG total computation
 - do not reintroduce B3 Energy breakdown inputs into completion
-- When omitted-state propagation affects derived datapoints, summary synchronization must occur after derived recalculation.
+
 
 Always include verification steps.
 

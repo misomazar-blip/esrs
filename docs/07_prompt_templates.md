@@ -43,6 +43,9 @@ Non-negotiables:
 - INACTIVE datapoints must not be counted as Missing or Completed
 - Omitted is a first-class answer state and counts as completed
 - Omitted and N/A are mutually exclusive
+- Availability of N/A and Omitted is controlled per question by config_jsonb.answer_state_policy
+- Default answer-state policy is allow_na = true and allow_omit = true unless explicitly overridden
+- N/A or Omitted is a valid completed state only where permitted by the effective answer-state policy
 - Setting Omitted must preserve existing typed values by default unless product logic explicitly states otherwise
 - Setting N/A must preserve existing typed values by default unless product logic explicitly states otherwise
 - Preserved typed values under active N/A or Omitted state must not count as Answered
@@ -142,6 +145,8 @@ Critical rules:
 - completion is defined as Answered + N/A + Omitted.
 - inactive datapoints are excluded from completion scope.
 - Omitted is a valid completed state.
+- N/A and Omitted are valid completed states only where permitted by the question's effective answer_state_policy.
+- Default answer-state policy is allow_na = true and allow_omit = true unless explicitly overridden.
 - Omitted > N/A > Answered > Missing.
 - value_jsonb must be merged, not overwritten.
 - source metadata must be preserved unless intentionally changed.
@@ -340,6 +345,12 @@ If updating CTA v2 semantics, preserve these rules unless explicitly changing th
 - omitted_count counts explicit `value_jsonb.omitted_sensitive = true`
 - inactive datapoints are excluded from completion scope
 - technical datapoints are excluded from completion scope
+- B7 repeatable raw input facts must remain excluded from CTA completion
+- B7 completion must use eligible derived outputs
+- B7 Mass / Volume branch eligibility must follow preserved raw numeric values using value_numeric IS NOT NULL
+- numeric zero is a valid branch-activating value
+- N/A / Omitted overlays on preserved raw numeric values must not by themselves deactivate an already-used branch
+- obsolete B7 waste totals must remain excluded from CTA completion
 
 If updating helper write RPCs:
 
@@ -786,7 +797,7 @@ Additional rules:
 - omitted behavior, if supported, applies only to eligible fact datapoints
 - technical/member rows must not become completion-bearing solely because they render inside one composite card
 - derived behavior under Missing / N/A / Omitted inputs must be explicit and deterministic
-- Omitted should not globally propagate into derived datapoints unless explicitly defined
+- there is no universal answer-state propagation rule for derived datapoints; derived behavior must follow the datapoint-specific contract
 - For B3 GHG derived totals and intensity, persisted derived values must be produced through recompute_b3_derived_values(p_report_id uuid)
 - UI may calculate live helper previews for B3 derived values, but must not persist them directly
 - B3 additive totals are strict and non-partial
@@ -813,7 +824,7 @@ Verify:
 1. render dataset from get_vsme_questions_for_report_v2
 2. completion dataset from get_vsme_ctas_for_report_v2
 3. xbrl_technical exclusions
-4. temporary optional-branch exclusions
+4. ACTIVE / INACTIVE conditional exclusions and datapoint-specific CTA projections
 5. whether frontend is using CTA totals or local row counts
 
 Return:

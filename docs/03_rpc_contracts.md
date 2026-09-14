@@ -494,8 +494,6 @@ Technical / structural datapoints do not carry completion semantics and must not
 
 MULTI-MEMBER DATAPOINT CONTRACT
 
-MULTI-MEMBER DATAPOINT CONTRACT
-
 Some logical questionnaire blocks represent multiple related datapoints.
 
 Typical structure:
@@ -535,18 +533,6 @@ Additional clarification:
 
 Composite-card support for Omitted or N/A must not turn technical helper rows into completion-bearing datapoints.
 Only eligible fact datapoints may carry completion semantics.
-
-Additional B3 Energy clarification:
-
-B3 Energy currently uses a composite card where breakdown rows are optional calculation inputs and TotalEnergyConsumption is the completion-driving aggregate datapoint.
-
-The following B3 Energy breakdown datapoints are intentionally excluded from CTA completion:
-
-EnergyConsumptionFromElectricity
-EnergyConsumptionFromSelfGeneratedElectricity
-EnergyConsumptionFromFuels
-
-They may still be present in render flows and persisted as helper calculation inputs.
 
 ---
 
@@ -786,14 +772,30 @@ completion semantics track disclosure coverage per medium, not row volume.
 
 ---
 
-### Public Metadata Independence Rule
+### Public Metadata / Conditional Child Rule
 
-The following datapoints remain generic completion-bearing datapoints independent of the pollutant table projection:
+The following datapoints remain outside the B4 pollutant-table projection:
 
 - PubliclyAvailableDisclosure
 - URLOrLinkToThePubliclyAvailableDisclosure
 
-Conditional child activation rules still apply normally.
+`PubliclyAvailableDisclosure` remains a generic completion-bearing datapoint.
+
+`URLOrLinkToThePubliclyAvailableDisclosure` is a generic conditional child
+of `PubliclyAvailableDisclosure`.
+
+The URL is completion-active only when the EFFECTIVE factual parent answer
+activates the corresponding conditional-child rule.
+
+Therefore:
+
+- parent effective Yes → URL ACTIVE
+- parent effective No → URL INACTIVE
+- parent Missing → URL INACTIVE
+- parent N/A → URL INACTIVE
+- parent Omitted → URL INACTIVE
+
+A preserved raw parent value underneath N/A or Omitted must not activate the child.
 
 Example:
 
@@ -805,7 +807,7 @@ Result:
 - parent Answered
 - URL Missing
 
-This behavior remains governed by generic CTA activation semantics.
+This behavior remains governed by generic CTA conditional-child activation semantics.
 
 ---
 
@@ -833,18 +835,6 @@ B4 repeatable pollutant table may require refresh/revalidation before sticky-hea
 Authoritative RPC state remains correct.
 
 This is currently treated as acceptable transitional UI behavior rather than completion-authority inconsistency.
-
-Additional B3 Energy clarification:
-
-B3 Energy currently uses a composite card where breakdown rows are optional calculation inputs and TotalEnergyConsumption is the completion-driving aggregate datapoint.
-
-The following B3 Energy breakdown datapoints are intentionally excluded from CTA completion:
-
-EnergyConsumptionFromElectricity
-EnergyConsumptionFromSelfGeneratedElectricity
-EnergyConsumptionFromFuels
-
-They may still be present in render flows and persisted as helper calculation inputs.
 
 CROSS-SECTION DERIVED DATAPOINT CONTRACT
 
@@ -1388,6 +1378,73 @@ Current activation authority for completion is:
 get_vsme_ctas_for_report_v2 / DB logic
 
 This is authoritative even though render-layer activation is still currently resolved in UI.
+B7 completion projection
+
+B7 Waste and Relevant Materials use a raw-input / derived-output completion model.
+
+Repeatable raw input facts are excluded from CTA completion.
+
+Waste raw inputs include:
+
+- WasteDivertedToRecycleOrReuseMass
+- WasteDirectedToDisposalMass
+- WasteDivertedToRecycleOrReuseVolume
+- WasteDirectedToDisposalVolume
+
+Relevant Materials raw inputs include:
+
+- NameOfMaterialUsed
+- WeightOfMaterialUsed
+- VolumeOfMaterialUsed
+
+Eligible derived outputs carry completion semantics.
+
+Waste derived outputs include:
+
+- TotalHazardousWasteGeneratedMass
+- TotalNonHazardousWasteGeneratedMass
+- TotalWasteGeneratedMass
+- TotalHazardousWasteGeneratedVolume
+- TotalNonHazardousWasteGeneratedVolume
+- TotalWasteGeneratedVolume
+
+Relevant Materials derived outputs include:
+
+- TotalMassOfMaterialUsed
+- TotalVolumeOfMaterialUsed
+
+Mass and Volume are separate sibling branches.
+
+Branch usage is inferred from preserved raw numeric values using:
+
+`value_numeric IS NOT NULL`
+
+Numeric zero is a valid used-branch value.
+
+Branch eligibility:
+
+- neither Mass nor Volume used → both derived branches remain in scope
+- only Mass used → Mass branch in scope, Volume branch excluded
+- only Volume used → Volume branch in scope, Mass branch excluded
+- both used → both branches remain in scope
+
+N/A or Omitted overlays on raw values do not deactivate a branch when a
+preserved raw numeric value exists underneath.
+
+Explicit N/A or Omitted state on an eligible derived output remains respected.
+
+No separately persisted `measurement_mode` is part of this contract.
+
+Known Scope 3 completion debt
+
+`get_vsme_ctas_for_report_v2` currently still contains stale
+`scope_3_temp_exclusions` affecting Scope 3 and Scope 3-dependent completion
+datapoints.
+
+These exclusions are live implementation debt.
+
+They are not part of the intended Scope 3 architecture and must not be
+interpreted as an intentional product rule.
 
 Additional mapping clarification:
 
@@ -2540,6 +2597,51 @@ the function must always produce the same persisted derived snapshot.
 
 No client-side recompute logic is allowed to override this persistence contract.
 
+7.1 recalculate_b7_waste_totals(p_report_id uuid)
+
+Status: Active / helper recompute RPC
+
+Purpose
+
+Recalculate and persist B7 Waste derived totals from persisted repeatable raw
+Waste answers.
+
+This RPC is the server-side recompute authority for B7 Waste derived totals.
+
+Raw Mass inputs include:
+
+- WasteDivertedToRecycleOrReuseMass
+- WasteDirectedToDisposalMass
+
+Raw Volume inputs include:
+
+- WasteDivertedToRecycleOrReuseVolume
+- WasteDirectedToDisposalVolume
+
+Derived Mass outputs include:
+
+- TotalHazardousWasteGeneratedMass
+- TotalNonHazardousWasteGeneratedMass
+- TotalWasteGeneratedMass
+
+Derived Volume outputs include:
+
+- TotalHazardousWasteGeneratedVolume
+- TotalNonHazardousWasteGeneratedVolume
+- TotalWasteGeneratedVolume
+
+Important rules:
+
+- Mass and Volume remain separate calculation branches
+- numeric zero is a valid persisted numeric value
+- N/A and Omitted raw rows must be respected by recomputation
+- derived totals remain persisted disclosure_answer facts
+- UI must not become the persistence authority for these derived totals
+- no separately persisted `measurement_mode` is used
+
+CTA branch eligibility remains governed by `get_vsme_ctas_for_report_v2`
+and is not redefined by this recompute RPC.
+
 8. Questionnaire Interaction Metadata (non-RPC scope authority)
 
 Questionnaire Interaction Metadata is currently loaded separately from core question RPCs.
@@ -2580,37 +2682,50 @@ hidden technical rows
 legal form conditional child
 previous-report follow-up conditional children
 subsidiaries conditional group visibility
-pilot auto-NA behavior for inactive conditional child questions
 
-Important clarification:
+Conditional Child Contract
 
-For conditional child deactivation, older UI behavior may have:
+Older / pilot UI behavior may have:
 
-cleared typed child values
-set value_jsonb.na = true
+- cleared typed child values
+- set `value_jsonb.na = true`
 
-This is legacy / pilot interaction behavior only.
-Progress and scope still come from RPC + DB answer state.
+This is legacy behavior and is not the current architecture.
 
-Updated clarification:
+Current conditional-child completion behavior is non-destructive.
 
-Preferred completion semantics are now:
+Child activation is based on the parent's EFFECTIVE factual answer.
 
-inactive child questions are excluded from completion scope
-ACTIVE child questions may be Answered / N/A / Omitted / Missing
-Omitted is not automatically propagated between parent and child
+A child is ACTIVE only when the effective parent answer matches the
+interaction rule's `show_when_parent_value`.
 
-Updated clarification:
+Therefore:
 
-Preferred parent / child behavior is now non-destructive:
+- matching factual parent value → child ACTIVE
+- non-matching factual parent value → child INACTIVE
+- parent Missing → child INACTIVE
+- parent N/A → child INACTIVE
+- parent Omitted → child INACTIVE
 
-parent changes must not create child answers
-parent changes must not delete child answers
-parent changes must not mutate child answer states
-if child becomes INACTIVE, stored child values may remain preserved and ignored
-if child becomes ACTIVE again later, preserved values remain available
+Activation logic must inspect N/A and Omitted state and must not activate
+a child from a preserved raw parent value underneath those states.
 
-This preferred model supersedes older destructive pilot behavior and should guide new implementations and migrations.
+When a child becomes INACTIVE:
+
+- parent changes must not create child answers
+- parent changes must not delete child answers
+- parent changes must not mutate child answer states
+- stored child values and metadata may remain preserved
+- stored child state is ignored for completion
+- the child must not automatically become N/A or Omitted
+
+When the child becomes ACTIVE again:
+
+- preserved values and metadata remain available
+
+Inactive children are excluded from completion scope.
+
+ACTIVE children follow the normal Answered / N/A / Omitted / Missing model.
 
 Current B3 Behavior
 

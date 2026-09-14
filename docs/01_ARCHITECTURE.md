@@ -405,6 +405,25 @@ but have no effective answer-state semantics for current completion while INACTI
 
 This distinction is critical for parent/child behavior and CTA v2 completion logic.
 
+Per-question availability of N/A and Omitted is controlled through:
+
+config_jsonb.answer_state_policy
+
+Supported flags:
+
+allow_na
+allow_omit
+
+Implicit/default policy:
+
+allow_na = true
+allow_omit = true
+
+Only deviations from this default should be stored explicitly.
+
+This policy controls available answer states.
+It does not change scope or activation.
+
 Additional clarification:
 
 Provenance / ownership metadata (source) is separate from both answer-state model and activation model.
@@ -679,16 +698,13 @@ OtherUndertakingsLegalForm
 Previous report reuse question
 → controls follow-up explanation fields.
 
-Conditional logic is evaluated client-side, but rule definitions live in DB metadata.
+Conditional rule definitions live in DB metadata.
 
-This separation allows flexible UX without altering core scope logic.
+Render activation is currently evaluated client-side from these rules and current answers.
+Completion activation is evaluated independently by get_vsme_ctas_for_report_v2.
 
-Current authoritative split:
-
-render activation currently evaluated in UI from metadata + current answers
-completion activation currently evaluated in CTA v2 RPC / DB logic
-
-This split must be treated as explicit current architecture, not as a general permission for broader client-side scope or completion logic.
+This is a transitional architecture and must not be interpreted as permission
+to implement completion or scope logic client-side.
 
 Additional clarification:
 
@@ -719,11 +735,35 @@ When child became active again:
 na flag removed
 user could answer again
 
-Updated architecture direction:
+Current architecture:
 
-The preferred non-destructive model is now:
+The non-destructive conditional-child model is:
 
-When a child becomes INACTIVE:
+Conditional-child eligibility is based on the parent's EFFECTIVE factual answer.
+
+A child is ACTIVE only when the parent's effective factual answer matches
+the rule's show_when_parent_value.
+
+Therefore:
+
+matching factual parent value
+→ child ACTIVE
+
+non-matching factual parent value
+→ child INACTIVE
+
+parent Missing
+→ child INACTIVE
+
+parent N/A
+→ child INACTIVE
+
+parent Omitted
+→ child INACTIVE
+
+N/A and Omitted preserve the parent's underlying typed/raw value.
+Activation logic must therefore inspect the effective parent answer state
+and must not activate a child solely from a preserved raw value.
 
 stored child rows may remain preserved
 parent change must not create child answers
@@ -737,7 +777,10 @@ When a child becomes ACTIVE again:
 previously stored child values remain available
 previously stored child metadata remains available
 
-This preferred model supersedes destructive pilot behavior for new work and aligns with CTA v2 completion semantics.
+This model supersedes the destructive pilot behavior and aligns with CTA v2 completion semantics.
+
+An inactive child must not be automatically marked N/A or Omitted.
+It is simply excluded from completion scope.
 
 6. Section render model
 
@@ -1142,6 +1185,54 @@ all required inputs N/A
 Omitted input that blocks computation
 → derived defaults to Missing
 
+9.1 B7 repeatable raw / derived completion architecture
+
+B7 Waste and Relevant Materials use a separation between:
+
+repeatable raw input datapoints
+and
+derived VSME-facing completion datapoints.
+
+Raw repeatable datapoints are persistence/input facts.
+They are excluded from CTA completion.
+
+Derived totals represent the completion-bearing disclosure outputs.
+
+Mass and Volume are separate datapoint branches.
+
+There is no separately persisted measurement_mode field.
+
+Branch usage is inferred from persisted numeric raw values:
+
+value_numeric IS NOT NULL
+
+Numeric zero is therefore a valid branch-usage value.
+
+CTA v2 applies B7-specific sibling-branch eligibility:
+
+neither Mass nor Volume used
+→ both branches remain in completion scope
+
+only Mass used
+→ Mass branch remains in scope
+→ unused Volume branch is excluded
+
+only Volume used
+→ Volume branch remains in scope
+→ unused Mass branch is excluded
+
+both used
+→ both branches remain in scope
+
+N/A or Omitted overlays do not make a previously used branch inactive,
+because the underlying typed numeric value is intentionally preserved.
+
+Explicit answer states on derived totals must still be respected.
+
+This B7-specific projection prevents unused sibling measurement branches
+from incorrectly remaining Missing while preserving the canonical
+answer-state model.
+
 10. Conditional activation logic
 
 The architecture distinguishes between:
@@ -1227,7 +1318,16 @@ Missing, N/A, or Omitted required inputs block computation.
 
 Numeric zero is a valid source value.
 
-Scope 3 and Scope 3-dependent totals are no longer temporarily excluded from CTA completion semantics.
+Target/current product architecture:
+
+Scope 3 and Scope 3-dependent totals participate in normal B3 completion
+semantics and must not be intentionally excluded from CTA completion.
+
+Known live implementation debt:
+
+get_vsme_ctas_for_report_v2 still contains stale scope_3_temp_exclusions.
+This is an implementation inconsistency to be removed, not an intended
+completion rule.
 
 11. Sections Panel
 
