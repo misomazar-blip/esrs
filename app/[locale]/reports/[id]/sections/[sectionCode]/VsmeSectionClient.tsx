@@ -2199,7 +2199,7 @@ export default function VsmeSectionClient() {
         });
 
         if (!cancelled) {
-          const nextRows = filteredRows;
+          const nextRows = filteredRows.length > 0 ? filteredRows : [createEmptyB8CountryRow()];
           setB8CountryRows(nextRows);
           setB8CountryInputByRowId(nextRows.reduce<Record<string, string>>((acc, row) => {
             acc[row.id] = row.countryCode ? `${getB8CountryLabel(row.countryCode)} (${row.countryCode})` : '';
@@ -8735,8 +8735,7 @@ export default function VsmeSectionClient() {
         ? turnoverAverageEmployees
         : null;
     const showTurnoverConsistencyCheck = totalEmployeesNumeric !== null
-      && turnoverBeginning !== null
-      && turnoverEnd !== null;
+      && turnoverHasAllInputs;
     const turnoverConsistencyMatches = showTurnoverConsistencyCheck
       && turnoverConsistencyComparableValue !== null
       ? Math.abs((totalEmployeesNumeric as number) - (turnoverConsistencyComparableValue as number)) < 1e-9
@@ -9223,7 +9222,7 @@ export default function VsmeSectionClient() {
 
           <div className="px-1 flex items-start justify-between gap-4">
             <p className="max-w-xl text-xs text-gray-500">
-              Allocate employees across the countries where they are employed. Use the employee basis shown above.
+              Provide the breakdown if your undertaking operates in more than one country. If all employees are employed in a single country, you may mark this disclosure as Not applicable.
             </p>
 
             <div
@@ -9443,27 +9442,34 @@ export default function VsmeSectionClient() {
                           </td>
 
                           <td className="px-3 py-2 border-b border-gray-200 align-top">
-                            <FormattedNumberInput
-                              min={0}
-                              step="1"
-                              value={row.employees}
-                              onChange={(e) => {
-                                const next = e.target.value;
-                                setB8CountryRows((prev) => prev.map((candidate) => (
-                                  candidate.id === row.id ? { ...candidate, employees: next } : candidate
-                                )));
-                              }}
-                              onBlur={(e) => {
-                                const updatedRow: B8CountryRow = { ...row, employees: e.target.value };
-                                setB8CountryRows((prev) => prev.map((candidate) => (
-                                  candidate.id === row.id ? updatedRow : candidate
-                                )));
-                                void persistB8CountryRow(updatedRow);
-                              }}
-                              className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
-                              placeholder="0"
-                              disabled={countryTableLocked}
-                            />
+                            <div className="relative group">
+                              <FormattedNumberInput
+                                min={0}
+                                step="1"
+                                value={row.employees}
+                                onChange={(e) => {
+                                  const next = e.target.value;
+                                  setB8CountryRows((prev) => prev.map((candidate) => (
+                                    candidate.id === row.id ? { ...candidate, employees: next } : candidate
+                                  )));
+                                }}
+                                onBlur={(e) => {
+                                  const updatedRow: B8CountryRow = { ...row, employees: e.target.value };
+                                  setB8CountryRows((prev) => prev.map((candidate) => (
+                                    candidate.id === row.id ? updatedRow : candidate
+                                  )));
+                                  void persistB8CountryRow(updatedRow);
+                                }}
+                                className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                                placeholder="0"
+                                disabled={countryTableLocked || !row.countryCode}
+                              />
+                              {(!countryTableLocked && !row.countryCode) ? (
+                                <div className="pointer-events-none absolute bottom-full left-0 z-10 mb-1 hidden whitespace-nowrap rounded bg-gray-900 px-2 py-1 text-xs text-white group-hover:block">
+                                  Select a country first.
+                                </div>
+                              ) : null}
+                            </div>
                             {errorById[rowErrorKey] ? (
                               <div className="mt-1 text-[11px] text-red-600">{errorById[rowErrorKey]}</div>
                             ) : null}
@@ -9526,7 +9532,7 @@ export default function VsmeSectionClient() {
                 </div>
               ) : (
                 <div className="px-3 pt-1 text-xs font-medium text-gray-600">
-                  Enter total employees in Section B1 to evaluate allocation status.
+                  Employee count in Section B1 is missing. Complete B1 to validate the country allocation.
                 </div>
               )}
 
@@ -9631,7 +9637,7 @@ export default function VsmeSectionClient() {
             </div>
 
             <div className="px-1 text-xs text-gray-500">
-              Provide the inputs below to calculate the employee turnover rate automatically.
+              Employee turnover rate is required if your undertaking employs 50 or more employees, based on the employee basis and counting method selected in Section B1. If you employ fewer than 50 employees on that basis, you may mark this disclosure as Not applicable.
             </div>
 
             {turnoverState === 'omitted' ? (
@@ -9643,7 +9649,7 @@ export default function VsmeSectionClient() {
             ) : turnoverState === 'na' ? (
               <div className="px-1 py-2">
                 <div className="h-8 flex w-full items-center rounded border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700">
-                  {legacyNaDisplayText}
+                  {countryTableNaDisplayText}
                 </div>
               </div>
             ) : (
@@ -11509,27 +11515,49 @@ export default function VsmeSectionClient() {
     const beginning = parseB8TurnoverDraftNumber(draft.beginning);
     const end = parseB8TurnoverDraftNumber(draft.end);
 
-    if (left === null || beginning === null || end === null) {
-      setErrorById((prev) => ({ ...prev, [questionId]: null }));
-      return;
-    }
+    // EmployeeTurnoverRate is Answered only when all three helper inputs are
+    // present; otherwise value_numeric must be NULL (Missing), but whichever
+    // helper values ARE present must still be persisted so they survive a
+    // refresh and so clearing one input never discards the other two.
+    const hasAllInputs = left !== null && beginning !== null && end !== null;
+    const turnoverRate = hasAllInputs
+      ? (() => {
+          const averageEmployees = ((beginning as number) + (end as number)) / 2;
+          return averageEmployees > 0 ? (((left as number) / averageEmployees) * 100) : null;
+        })()
+      : null;
 
-    const averageEmployees = (beginning + end) / 2;
-    const turnoverRate = averageEmployees > 0 ? ((left / averageEmployees) * 100) : null;
+    const nextInputs: Record<string, number> = {};
+    if (beginning !== null) nextInputs.beginning = beginning;
+    if (end !== null) nextInputs.end = end;
+    if (left !== null) nextInputs.left = left;
 
     const existingJson = (((question as any)?.value_jsonb ?? {}) as Record<string, any>) || {};
-    const nextValueJsonb: Record<string, any> = {
-      ...existingJson,
-      source: 'system',
-      derived: true,
-      inputs: {
-        beginning,
-        end,
-        left,
-      },
-    };
+    const nextValueJsonb: Record<string, any> = { ...existingJson };
+
+    if (Object.keys(nextInputs).length > 0) {
+      nextValueJsonb.inputs = nextInputs;
+    } else {
+      delete nextValueJsonb.inputs;
+    }
+
+    // Editing/committing a helper input is always the user answering this
+    // disclosure directly, complete or not -- na/omitted_sensitive must never
+    // survive it (otherwise a stale "na" from before the edit started can
+    // make an incomplete/Missing state read back as N/A instead of Missing).
     delete nextValueJsonb.na;
     delete nextValueJsonb.omitted_sensitive;
+
+    if (hasAllInputs) {
+      nextValueJsonb.source = 'system';
+      nextValueJsonb.derived = true;
+    } else {
+      // Incomplete (including fully blank) helper state must not leave a
+      // stale derived/source flag behind -- there is no valid answer to
+      // attribute them to.
+      delete nextValueJsonb.source;
+      delete nextValueJsonb.derived;
+    }
 
     setSavingById((prev) => ({ ...prev, [questionId]: true }));
     setErrorById((prev) => ({ ...prev, [questionId]: null }));
@@ -11552,7 +11580,7 @@ export default function VsmeSectionClient() {
           value_numeric: turnoverRate === null ? '' : String(turnoverRate),
           na: false,
           omitted_sensitive: false,
-          source: 'system',
+          ...(hasAllInputs ? { source: 'system' } : {}),
         },
       }));
 
@@ -11573,7 +11601,7 @@ export default function VsmeSectionClient() {
     } catch (persistError: any) {
       setErrorById((prev) => ({
         ...prev,
-        [questionId]: persistError?.message ?? 'Failed to save derived turnover rate.',
+        [questionId]: persistError?.message ?? 'Failed to save turnover rate.',
       }));
     } finally {
       setSavingById((prev) => ({ ...prev, [questionId]: false }));
