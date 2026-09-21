@@ -795,9 +795,14 @@ export default function VsmeSectionClient() {
         details: (rpcError as any).details ?? null,
         hint: (rpcError as any).hint ?? null,
       });
+      setErrorById((prev) => ({
+        ...prev,
+        b8_contract_recalc: 'Failed to recalculate temporary contract employees. Please try again.',
+      }));
       return false;
     }
 
+    setErrorById((prev) => ({ ...prev, b8_contract_recalc: null }));
     return true;
   }, [reportId]);
 
@@ -909,8 +914,14 @@ export default function VsmeSectionClient() {
         details: (rpcError as any).details ?? null,
         hint: (rpcError as any).hint ?? null,
       });
+      setErrorById((prev) => ({
+        ...prev,
+        b8_gender_recalc: 'Failed to recalculate the "Not reported" gender value. Please try again.',
+      }));
       return false;
     }
+
+    setErrorById((prev) => ({ ...prev, b8_gender_recalc: null }));
 
     return true;
   }, [reportId]);
@@ -1390,6 +1401,7 @@ export default function VsmeSectionClient() {
   const b7MaterialDerivedTotalsRerunNeededRef = useRef(false);
   const b7CreateMaterialRowPromiseByRowIdRef = useRef<Record<string, Promise<string | null> | null>>({});
   const b8CountryRowsHydratedRef = useRef(false);
+  const b8CountryCreatePromiseByRowIdRef = useRef<Record<string, Promise<string | null> | null>>({});
   const b1NaceRowsHydratedRef = useRef(false);
   const b1NacePrefillDoneRef = useRef(false);
   const sitePrefillDoneRef = useRef(false);
@@ -1454,6 +1466,7 @@ export default function VsmeSectionClient() {
 
   useEffect(() => {
     b8CountryRowsHydratedRef.current = false;
+    b8CountryCreatePromiseByRowIdRef.current = {};
     setB8CountryRows([]);
     setB8CountryInputByRowId({});
     setB8OpenCountryRowId(null);
@@ -1957,6 +1970,117 @@ export default function VsmeSectionClient() {
     return '';
   }, [b8CountryOptions]);
 
+  const ensureB8CountryRowInstanceId = useCallback(async (rowId: string) => {
+    const inFlight = b8CountryCreatePromiseByRowIdRef.current[rowId];
+    if (inFlight) return await inFlight;
+
+    const createPromise = (async () => {
+      if (!reportId) return null;
+      const supabase = createSupabaseBrowserClient();
+      const { data: createdId, error: createError } = await supabase.rpc('create_b8_country_employment_instance', {
+        p_report_id: reportId,
+        p_country_code: null,
+      });
+      if (createError) throw createError;
+      const resolved = String(createdId ?? '').trim();
+      return resolved || null;
+    })();
+
+    b8CountryCreatePromiseByRowIdRef.current[rowId] = createPromise;
+    try {
+      return await createPromise;
+    } finally {
+      b8CountryCreatePromiseByRowIdRef.current[rowId] = null;
+    }
+  }, [reportId]);
+
+  // Re-reads DB truth for one B8 Country instance and syncs local row state
+  // to it. Used only when a compensating-rollback RPC call itself fails, so
+  // local state is not left pointing at an id in an unknown state.
+  const reconcileB8CountryRow = useCallback(async (rowId: string, instanceId: string) => {
+    if (!reportId) return;
+    try {
+      const supabase = createSupabaseBrowserClient();
+
+      const { data: instanceRows, error: instanceError } = await supabase
+        .from('report_repeatable_instance')
+        .select('id')
+        .eq('id', instanceId)
+        .eq('report_id', reportId)
+        .eq('section_code', 'B8')
+        .eq('group_code', B8_COUNTRY_EMPLOYMENT_GROUP_CODE);
+      if (instanceError) throw instanceError;
+
+      if (!instanceRows || instanceRows.length === 0) {
+        setB8CountryRows((prev) => prev.map((candidate) => (
+          candidate.id === rowId ? { ...candidate, instanceId: null, countryCode: '', employees: '' } : candidate
+        )));
+        setB8CountryInputByRowId((prev) => ({ ...prev, [rowId]: '' }));
+        return;
+      }
+
+      const { data: questionRows, error: questionError } = await supabase
+        .from('disclosure_question')
+        .select('id,vsme_datapoint_id,code')
+        .eq('section_code', 'B8')
+        .or([
+          'vsme_datapoint_id.eq.CountryOfEmploymentContractAxis',
+          'code.eq.CountryOfEmploymentContractAxis',
+          'vsme_datapoint_id.eq.NumberOfEmployeesForCountryOfEmploymentContract',
+          'code.eq.NumberOfEmployeesForCountryOfEmploymentContract',
+        ].join(','));
+      if (questionError) throw questionError;
+
+      let countryQuestionId = '';
+      let employeesQuestionId = '';
+      for (const questionRow of ((questionRows ?? []) as any[])) {
+        const id = String(questionRow?.id ?? '').trim();
+        if (!id) continue;
+        const datapointId = normalizeDatapointId(questionRow?.vsme_datapoint_id);
+        const questionCode = normalizeDatapointId(questionRow?.code);
+        if (!countryQuestionId && (datapointId === B8_COUNTRY_AXIS_DATAPOINT_ID || questionCode === B8_COUNTRY_AXIS_DATAPOINT_ID)) {
+          countryQuestionId = id;
+        }
+        if (!employeesQuestionId && (datapointId === B8_COUNTRY_EMPLOYEES_DATAPOINT_ID || questionCode === B8_COUNTRY_EMPLOYEES_DATAPOINT_ID)) {
+          employeesQuestionId = id;
+        }
+      }
+
+      let countryCode = '';
+      let employees = '';
+      const answerQuestionIds = [countryQuestionId, employeesQuestionId].filter(Boolean);
+      if (answerQuestionIds.length > 0) {
+        const { data: answerRows, error: answerError } = await supabase
+          .from('disclosure_answer')
+          .select('question_id,value_text,value_numeric')
+          .eq('report_id', reportId)
+          .eq('repeatable_instance_id', instanceId)
+          .in('question_id', answerQuestionIds);
+        if (answerError) throw answerError;
+
+        for (const answer of ((answerRows ?? []) as any[])) {
+          const questionId = String(answer?.question_id ?? '').trim();
+          if (questionId === countryQuestionId) {
+            countryCode = String(answer?.value_text ?? '').trim().toUpperCase();
+          }
+          if (questionId === employeesQuestionId) {
+            employees = answer?.value_numeric == null ? '' : String(answer.value_numeric);
+          }
+        }
+      }
+
+      setB8CountryRows((prev) => prev.map((candidate) => (
+        candidate.id === rowId ? { ...candidate, instanceId, countryCode, employees } : candidate
+      )));
+      setB8CountryInputByRowId((prev) => ({
+        ...prev,
+        [rowId]: countryCode ? `${getB8CountryLabel(countryCode)} (${countryCode})` : '',
+      }));
+    } catch {
+      // Best-effort: leave existing local state untouched rather than guessing.
+    }
+  }, [reportId, getB8CountryLabel]);
+
   const persistB8CountryRow = useCallback(async (row: B8CountryRow) => {
     if (!reportId) return;
 
@@ -1985,27 +2109,31 @@ export default function VsmeSectionClient() {
       return;
     }
 
+    // Captured before any await: a per-call, race-free fact about whether
+    // this call is responsible for creating-or-joining a fresh instance.
+    // Multiple concurrent callers can share the same create promise, so this
+    // is deliberately NOT "did I personally run the create RPC" -- it's
+    // "did my row start unpersisted" -- which is what determines whether a
+    // rollback attempt is appropriate on failure at all.
+    const resolvedViaCreateThisCall = !row.instanceId;
+    let resolvedInstanceId = row.instanceId;
+
     setSavingById((prev) => ({ ...prev, [rowErrorKey]: true }));
     setErrorById((prev) => ({ ...prev, [rowErrorKey]: null }));
 
-    try {
-      const supabase = createSupabaseBrowserClient();
-      let resolvedInstanceId = row.instanceId;
+    const supabase = createSupabaseBrowserClient();
 
+    try {
       if (!resolvedInstanceId) {
-        const { data: createdId, error: createError } = await supabase.rpc('create_b8_country_employment_instance', {
-          p_report_id: reportId,
-          p_country_code: null,
-        });
-        if (createError) throw createError;
-        resolvedInstanceId = String(createdId ?? '').trim();
-        if (!resolvedInstanceId) throw new Error('Failed to create B8 country instance.');
+        const createdInstanceId = await ensureB8CountryRowInstanceId(row.id);
+        if (!createdInstanceId) throw new Error('Failed to create B8 country instance.');
+        resolvedInstanceId = createdInstanceId;
         setB8CountryRows((prev) => prev.map((candidate) => (
-          candidate.id === row.id ? { ...candidate, instanceId: resolvedInstanceId } : candidate
+          candidate.id === row.id ? { ...candidate, instanceId: createdInstanceId } : candidate
         )));
       }
 
-      const { error: upsertError } = await supabase.rpc('upsert_b8_country_employment_row', {
+      const { data: survivingId, error: upsertError } = await supabase.rpc('upsert_b8_country_employment_row', {
         p_report_id: reportId,
         p_b8_repeatable_instance_id: resolvedInstanceId,
         p_country_code: normalizedCountry || null,
@@ -2015,9 +2143,47 @@ export default function VsmeSectionClient() {
 
       if (upsertError) throw upsertError;
 
+      const nextInstanceId = survivingId ? String(survivingId) : null;
+      setB8CountryRows((prev) => prev.map((candidate) => (
+        candidate.id === row.id ? { ...candidate, instanceId: nextInstanceId } : candidate
+      )));
+
       setErrorById((prev) => ({ ...prev, [rowErrorKey]: null, [`b8country:${resolvedInstanceId}`]: null }));
       await refreshCta();
     } catch (error: any) {
+      if (resolvedViaCreateThisCall && resolvedInstanceId) {
+        const rollbackInstanceId = resolvedInstanceId;
+        try {
+          const { data: outcome, error: rollbackError } = await supabase.rpc(
+            'delete_b8_country_employment_instance_if_orphaned',
+            { p_report_id: reportId, p_b8_repeatable_instance_id: rollbackInstanceId },
+          );
+
+          if (rollbackError) {
+            // Uncertain: do not guess. Keep the known id and reconcile from DB.
+            setB8CountryRows((prev) => prev.map((candidate) => (
+              candidate.id === row.id ? { ...candidate, instanceId: rollbackInstanceId } : candidate
+            )));
+            void reconcileB8CountryRow(row.id, rollbackInstanceId);
+          } else if (outcome === 'retained') {
+            // A concurrent sibling call wrote real data to this same instance.
+            setB8CountryRows((prev) => prev.map((candidate) => (
+              candidate.id === row.id ? { ...candidate, instanceId: rollbackInstanceId } : candidate
+            )));
+          } else {
+            // 'deleted' or 'not_found' -- the id is dead either way.
+            setB8CountryRows((prev) => prev.map((candidate) => (
+              candidate.id === row.id ? { ...candidate, instanceId: null } : candidate
+            )));
+          }
+        } catch {
+          setB8CountryRows((prev) => prev.map((candidate) => (
+            candidate.id === row.id ? { ...candidate, instanceId: rollbackInstanceId } : candidate
+          )));
+          void reconcileB8CountryRow(row.id, rollbackInstanceId);
+        }
+      }
+
       setErrorById((prev) => ({
         ...prev,
         [rowErrorKey]: error?.message ?? 'Failed to save country allocation row.',
@@ -2025,9 +2191,14 @@ export default function VsmeSectionClient() {
     } finally {
       setSavingById((prev) => ({ ...prev, [rowErrorKey]: false }));
     }
-  }, [b8CountryRows, refreshCta, reportId]);
+  }, [b8CountryRows, ensureB8CountryRowInstanceId, reconcileB8CountryRow, refreshCta, reportId]);
 
   const deleteB8CountryRow = useCallback(async (rowId: string) => {
+    const inFlightCreate = b8CountryCreatePromiseByRowIdRef.current[rowId];
+    if (inFlightCreate) {
+      await inFlightCreate.catch(() => null);
+    }
+
     const row = b8CountryRows.find((candidate) => candidate.id === rowId);
     if (!row) return;
 
@@ -8604,8 +8775,13 @@ export default function VsmeSectionClient() {
     };
 
     const parseQuestionNumeric = (question: any, localAnswer?: LocalAnswer): number | null => {
-      const localValue = parseLocalNumeric(localAnswer?.value_numeric);
-      if (localValue !== null) return localValue;
+      // If local state explicitly owns value_numeric (even '', null, or a
+      // just-cleared field), it is authoritative -- never fall back to a
+      // possibly-stale question.value_numeric snapshot merely because the
+      // local value parses to null.
+      if (hasOwn(localAnswer, 'value_numeric')) {
+        return parseLocalNumeric(localAnswer?.value_numeric);
+      }
       const questionValue = question?.value_numeric;
       if (questionValue === null || questionValue === undefined || questionValue === '') return null;
       const parsed = Number(questionValue);
@@ -8701,10 +8877,8 @@ export default function VsmeSectionClient() {
     const employeeBasisMetricDisplay = getEmployeeBasisMetricDisplay();
     const employeeBasisMethodDisplay = getEmployeeBasisMethodDisplay();
     const employeeBasisMethodType = getEmployeeBasisMethodType();
-    const contractTypeHelperText = 'Temporary contract employees are calculated automatically based on the employee count reported in Section B1.';
-    const contractTypeNaHelperText = 'If this value is shown as Not applicable, review the employee count in Section B1 and check whether it has been provided, or whether it is marked as Not applicable or Omitted.';
-    const genderHelperText = 'Employees with gender not reported are calculated automatically based on the employee count reported in Section B1.';
-    const genderNaHelperText = 'If this value is shown as Not applicable, review the employee count in Section B1 and check whether it has been provided, or whether it is marked as Not applicable or Omitted.';
+    const contractTypeHelperText = 'Temporary contract employees are calculated automatically based on the employee count reported in Section B1. If the employee count in Section B1 is omitted, the derived values cannot be calculated and are shown as Sensitive information omitted.';
+    const genderHelperText = 'Employees with gender not reported are calculated automatically based on the employee count reported in Section B1. If the employee count in Section B1 is omitted, the derived values cannot be calculated and are shown as Sensitive information omitted.';
     const turnoverDraftFromPersisted = (() => {
       const inputs = (turnoverQuestion as any)?.value_jsonb?.inputs as Record<string, unknown> | undefined;
       const toDraftValue = (value: unknown) => {
@@ -9137,8 +9311,10 @@ export default function VsmeSectionClient() {
 
           <div className="px-1 pt-1 text-xs text-gray-500">
             <div>{contractTypeHelperText}</div>
-            <div className="mt-1">{contractTypeNaHelperText}</div>
           </div>
+          {errorById.b8_contract_recalc ? (
+            <div className="px-1 pt-1 text-xs font-medium text-red-600">{errorById.b8_contract_recalc}</div>
+          ) : null}
         </div>
 
         <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
@@ -9213,8 +9389,10 @@ export default function VsmeSectionClient() {
 
           <div className="px-1 pt-1 text-xs text-gray-500">
             <div>{genderHelperText}</div>
-            <div className="mt-1">{genderNaHelperText}</div>
           </div>
+          {errorById.b8_gender_recalc ? (
+            <div className="px-1 pt-1 text-xs font-medium text-red-600">{errorById.b8_gender_recalc}</div>
+          ) : null}
         </div>
 
         <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
@@ -9775,6 +9953,11 @@ export default function VsmeSectionClient() {
                             </div>
                           </div>
                         )}
+                      </div>
+                    ) : null}
+                    {totalState === 'omitted' ? (
+                      <div className="col-span-2 mt-1 border-t border-gray-200 pt-1 text-xs font-medium text-amber-700">
+                        Section B1 total employees is omitted as sensitive/confidential information. Consider marking Employee turnover rate as Omitted as well, or update Section B1.
                       </div>
                     ) : null}
                   </div>
@@ -11913,10 +12096,14 @@ export default function VsmeSectionClient() {
     const b1TotalState = resolveAnswerState(b1TotalEmployeesQuestion, b1TotalLocal);
 
     const parseQuestionNumericValue = (question: any, localAnswer?: LocalAnswer) => {
-      const localValue = String(localAnswer?.value_numeric ?? '').trim();
-      if (localValue) {
+      // If local state explicitly owns value_numeric (even '', cleared), it is
+      // authoritative -- never fall back to a possibly-stale question.value_numeric
+      // snapshot merely because the local value parses to null.
+      if (hasOwn(localAnswer, 'value_numeric')) {
+        const localValue = String(localAnswer?.value_numeric ?? '').trim();
+        if (!localValue) return null;
         const parsed = Number(localValue);
-        if (Number.isFinite(parsed)) return parsed;
+        return Number.isFinite(parsed) ? parsed : null;
       }
       const questionValue = question?.value_numeric;
       if (questionValue === null || questionValue === undefined || questionValue === '') return null;
@@ -12239,7 +12426,7 @@ export default function VsmeSectionClient() {
     };
 
     return (
-      <div className="mx-auto max-w-[860px] space-y-4">
+      <div className="mx-auto max-w-[640px] space-y-4">
         <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
           <div className="border-b border-gray-100 px-1 pb-2 text-base font-semibold text-gray-900">Workforce health & safety</div>
 
@@ -12365,14 +12552,9 @@ export default function VsmeSectionClient() {
     const b1WorkforceLocal = b1WorkforceQuestionId ? ((answersById[b1WorkforceQuestionId] ?? {}) as LocalAnswer) : {};
     const b1WorkforceState = resolveAnswerState(b1WorkforceQuestion, b1WorkforceLocal);
 
-    const parseDraftNumber = (raw: string) => {
-      const parsed = Number(String(raw ?? '').trim());
-      return Number.isFinite(parsed) ? parsed : null;
-    };
-
-    const maleHourlyPay = parseDraftNumber(payGapDraft.male);
-    const femaleHourlyPay = parseDraftNumber(payGapDraft.female);
-    const coveredEmployees = parseDraftNumber(collectiveBargainingDraft.coveredEmployees);
+    const maleHourlyPay = parseB10PayGapDraftNumber(payGapDraft.male);
+    const femaleHourlyPay = parseB10PayGapDraftNumber(payGapDraft.female);
+    const coveredEmployees = parseB10CollectiveCoverageDraftNumber(collectiveBargainingDraft.coveredEmployees);
     const workforceResolvedNumeric = getResolvedAnswerField(b1WorkforceQuestion, b1WorkforceLocal, 'value_numeric');
     const workforceNumericRaw = String(workforceResolvedNumeric ?? '').trim();
     const workforceNumeric = workforceNumericRaw && Number.isFinite(Number(workforceNumericRaw)) ? Number(workforceNumericRaw) : null;
@@ -12423,9 +12605,6 @@ export default function VsmeSectionClient() {
                     type="button"
                     onClick={async () => {
                       await toggleSensitive(questionId, true, { clearNaOnMark: true });
-                      if (questionId === payGapQuestionId) {
-                        await persistB10PayGapDerivedAnswer(payGapQuestion, questionId);
-                      }
                     }}
                     className="rounded bg-gray-900 px-2 py-1 text-xs text-white hover:bg-gray-800"
                   >
@@ -12449,9 +12628,6 @@ export default function VsmeSectionClient() {
                 disabled={isSensitive}
                 onChange={async (nextChecked) => {
                   await toggleNA(questionId, nextChecked);
-                  if (questionId === payGapQuestionId) {
-                    await persistB10PayGapDerivedAnswer(payGapQuestion, questionId);
-                  }
                 }}
               />
             ) : null}
@@ -12491,9 +12667,6 @@ export default function VsmeSectionClient() {
                           return;
                         }
                         await toggleSensitive(questionId, !isSensitive, { clearNaOnMark: true });
-                        if (questionId === payGapQuestionId) {
-                          await persistB10PayGapDerivedAnswer(payGapQuestion, questionId);
-                        }
                       }}
                     />
                   </div>
@@ -12722,7 +12895,7 @@ export default function VsmeSectionClient() {
 
           {!payGapInputsHidden ? (
             <div className="px-1 text-xs leading-5 text-gray-500">
-              Enter the average hourly pay for male and female employees. The pay gap is calculated automatically.
+              Enter the average gross hourly pay for male and female employees. The gender pay gap is calculated automatically based on these values. If your undertaking has fewer than 150 employees, you may mark this as Not applicable. If you have no male or no female employees, mark it as Not applicable.
             </div>
           ) : null}
 
@@ -12831,7 +13004,7 @@ export default function VsmeSectionClient() {
           <div className="border-b border-gray-100 px-1 pb-2 text-base font-semibold text-gray-900">Training hours</div>
 
           <div className="px-1 text-xs leading-5 text-gray-500">
-            Report the average annual training hours per employee (FTE) by gender. Gender categories follow the workforce breakdown reported in Section B8.
+            Report the average annual training hours per employee (FTE) by gender. Gender categories follow the workforce breakdown reported in Section B8. If employees in this category received no training, enter 0. If you have no employees in this category, mark it as Not applicable.
           </div>
 
           <div className="overflow-x-auto px-1">
@@ -12866,7 +13039,7 @@ export default function VsmeSectionClient() {
 
           {!collectiveInputsHidden ? (
             <div className="px-1 text-xs leading-5 text-gray-500">
-              Enter the number of employees covered by collective bargaining agreements. Use the same workforce basis as reported in Section B1 where applicable.
+              Enter the number of employees covered by collective bargaining agreements. Use the same workforce basis as reported in Section B1. If you have employees but none are covered, enter 0. If you have no employees, mark this as Not applicable.
             </div>
           ) : null}
 
@@ -12966,7 +13139,10 @@ export default function VsmeSectionClient() {
         {minimumWageQuestion ? (
           <ul className="list-none space-y-0 p-0 m-0">
             {renderQuestionCard(
-              minimumWageQuestion,
+              {
+                ...minimumWageQuestion,
+                guidance_text: 'Select "Yes" if all employees receive pay equal to or above the applicable minimum wage in the country or countries where you operate. If there are any exceptions, select "No". If you have no employees, mark this as Not applicable.',
+              },
               findIndex(minimumWageQuestion),
               allB10Total,
               'full',
