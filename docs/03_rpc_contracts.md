@@ -1435,16 +1435,31 @@ Explicit N/A or Omitted state on an eligible derived output remains respected.
 
 No separately persisted `measurement_mode` is part of this contract.
 
-Known Scope 3 completion debt
+B8 Workforce completion rules
 
-`get_vsme_ctas_for_report_v2` currently still contains stale
-`scope_3_temp_exclusions` affecting Scope 3 and Scope 3-dependent completion
-datapoints.
+B8 uses question-specific Answer State Policy.
 
-These exclusions are live implementation debt.
+Contract Type and Gender:
 
-They are not part of the intended Scope 3 architecture and must not be
-interpreted as an intentional product rule.
+- `allow_na = false`
+- `allow_omit = true`
+
+Country:
+
+- `allow_na = true`
+- country breakdown is reported when employees are present in more than one country
+- for a single-country workforce, N/A is allowed
+
+Turnover:
+
+- required when the undertaking has at least 50 employees according to the B1 employee-count method
+- below that threshold, N/A is allowed
+- turnover is derived from beginning employees, end employees and employees who left
+- numeric zero is a valid answered value
+
+These rules affect B8 completion through the authoritative CTA dataset.
+
+They must not be reimplemented as independent client-side completion logic.
 
 Additional mapping clarification:
 
@@ -1456,6 +1471,34 @@ GreenhouseGasEmissionReductionTargetBaseYear
 GreenhouseGasEmissionReductionTargetYear
 
 They should be mapped under C3 target / transition logic where applicable.
+
+Answer State Policy Contract
+
+Per-question availability of N/A and Omitted is controlled by:
+
+`config_jsonb.answer_state_policy`
+
+Supported policy fields:
+
+- `allow_na`
+- `allow_omit`
+
+Policy resolution uses explicit-false semantics:
+
+- missing `answer_state_policy` means both states are allowed
+- missing `allow_na` means N/A is allowed
+- missing `allow_omit` means Omitted is allowed
+- only explicit `false` disables the corresponding state
+
+Answer State Policy controls which answer states are available for a question.
+
+It does not change:
+
+- render scope
+- completion scope
+- activation
+- answer-state priority
+- completion classification of an already valid stored state
 
 Answer State Model (Authoritative)
 

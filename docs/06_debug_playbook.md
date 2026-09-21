@@ -231,11 +231,12 @@ Prefill overwrote or restored a user-cleared value due to missing source metadat
 
 Verify:
 
-(report_id, question_id) conflict key
+base answer identity: report_id + question_id
+repeatable_instance_id where repeatable flow is involved
+exact DB uniqueness / upsert strategy for the affected flow
 Correct typed column
 value_jsonb merge logic
 source metadata
-repeatable_instance_id if repeatable flow is involved
 
 Also check trigger errors in logs:
 
@@ -758,6 +759,18 @@ If not:
 Also verify that the datapoint is currently ACTIVE.
 An INACTIVE datapoint with stored omitted_sensitive must not count.
 
+Also verify the question's Answer State Policy.
+
+Check:
+
+config_jsonb.answer_state_policy.allow_omit
+
+Policy uses explicit-false semantics:
+
+- missing answer_state_policy → Omitted is allowed
+- missing allow_omit → Omitted is allowed
+- allow_omit = false → Omitted is not allowed
+
 6.10 Omitted + N/A both true
 
 This must never happen.
@@ -858,6 +871,18 @@ If the typed value was cleared in DB when N/A was enabled:
 If the typed value still exists in DB but is not restored after N/A is removed:
 
 → likely render / state-interpretation issue
+
+Also verify the question's Answer State Policy.
+
+Check:
+
+config_jsonb.answer_state_policy.allow_na
+
+Policy uses explicit-false semantics:
+
+- missing answer_state_policy → N/A is allowed
+- missing allow_na → N/A is allowed
+- allow_na = false → N/A is not allowed
 
 For B3 derived targets, also verify that removing N/A triggers:
 

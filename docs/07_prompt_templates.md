@@ -45,6 +45,7 @@ Non-negotiables:
 - Omitted and N/A are mutually exclusive
 - Availability of N/A and Omitted is controlled per question by config_jsonb.answer_state_policy
 - Default answer-state policy is allow_na = true and allow_omit = true unless explicitly overridden
+- Answer-state policy uses explicit-false semantics: missing answer_state_policy or a missing allow_na / allow_omit field means that state remains allowed; only explicit false disables it
 - N/A or Omitted is a valid completed state only where permitted by the effective answer-state policy
 - Setting Omitted must preserve existing typed values by default unless product logic explicitly states otherwise
 - Setting N/A must preserve existing typed values by default unless product logic explicitly states otherwise
@@ -147,6 +148,7 @@ Critical rules:
 - Omitted is a valid completed state.
 - N/A and Omitted are valid completed states only where permitted by the question's effective answer_state_policy.
 - Default answer-state policy is allow_na = true and allow_omit = true unless explicitly overridden.
+- Answer-state policy uses explicit-false semantics: missing answer_state_policy or a missing allow_na / allow_omit field means that state remains allowed; only explicit false disables it.
 - Omitted > N/A > Answered > Missing.
 - value_jsonb must be merged, not overwritten.
 - source metadata must be preserved unless intentionally changed.
@@ -192,6 +194,8 @@ Constraints:
 - No client-side unit logic
 - No client-side progress logic that overrides CTA
 - No client-side completion logic that reinterprets Answered / N/A / Omitted
+- Respect per-question config_jsonb.answer_state_policy when exposing N/A / Omitted controls
+- Treat missing answer_state_policy or missing allow_na / allow_omit as allowed; only explicit false disables the corresponding state
 - No client-side overwrite of value_jsonb metadata
 - Preserve source ownership semantics
 - Preserve Omitted hidden typed values unless explicitly changing product logic

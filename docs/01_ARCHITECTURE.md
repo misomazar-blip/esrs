@@ -420,6 +420,12 @@ allow_na = true
 allow_omit = true
 
 Only deviations from this default should be stored explicitly.
+Policy resolution uses explicit-false semantics:
+
+- missing answer_state_policy means both states are allowed
+- missing allow_na means N/A is allowed
+- missing allow_omit means Omitted is allowed
+- only explicit false disables the corresponding state
 
 This policy controls available answer states.
 It does not change scope or activation.
@@ -1133,7 +1139,7 @@ Missing, N/A, and Omitted source inputs must not be interpreted as zero.
 
 The derived total must not be automatically set to N/A or Omitted.
 
-If computation is blocked, the derived target becomes Missing unless the derived target itself is explicitly marked N/A or Omitted by the user.
+If computation is blocked, the derived target becomes Missing unless the derived target itself is already in a valid N/A or Omitted state.
 
 Current B3 intensity rules:
 
@@ -1323,11 +1329,27 @@ Target/current product architecture:
 Scope 3 and Scope 3-dependent totals participate in normal B3 completion
 semantics and must not be intentionally excluded from CTA completion.
 
-Known live implementation debt:
+### 10.2 B8 Workforce semantics
 
-get_vsme_ctas_for_report_v2 still contains stale scope_3_temp_exclusions.
-This is an implementation inconsistency to be removed, not an intended
-completion rule.
+B8 uses question-specific answer-state and applicability rules.
+
+Contract Type and Gender:
+
+- allow_na = false
+- allow_omit = true
+
+Country:
+
+- allow_na = true
+- Country breakdown is reported only when employees are present in more than one country
+- for a single-country workforce, Country is N/A
+
+Turnover:
+
+- required when the undertaking has at least 50 employees according to the B1 employee-count method
+- below that threshold, N/A is allowed
+- turnover is derived from beginning employees, end employees and employees who left
+- numeric zero is a valid answered value
 
 11. Sections Panel
 

@@ -703,6 +703,13 @@ Completed means:
 Answered + N/A + Omitted
 N/A and Omitted contribute to completion only when the corresponding state is permitted by the datapoint's effective answer_state_policy.
 
+Answer-state policy uses explicit-false semantics:
+
+- missing answer_state_policy means both N/A and Omitted are allowed
+- missing allow_na means N/A is allowed
+- missing allow_omit means Omitted is allowed
+- only explicit false disables the corresponding state
+
 Missing means:
 
 Total − Completed
@@ -855,7 +862,7 @@ Turnover > 0
 Turnover is not N/A
 Turnover is not Omitted
 
-Otherwise intensity becomes Missing unless the intensity target itself is user-marked N/A or Omitted.
+Otherwise intensity becomes Missing unless the intensity target itself is already in a valid N/A or Omitted state.
 
 Additional recompute clarification:
 
@@ -1291,4 +1298,4 @@ redefine scope
 redefine completion
 redefine answer-state logic
 
-They are purely a rendering abstraction over deterministic datapoint storage.
+They are a UI/composition abstraction over deterministic datapoint storage and may include explicitly defined calculation, relation, or branch logic without creating a separate answer-state model.

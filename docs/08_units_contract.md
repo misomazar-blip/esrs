@@ -193,7 +193,7 @@ Example display:
 
 Important:
 
-Stored numeric values remain unit-agnostic.
+The numeric value column itself remains unit-agnostic.
 
 Currency context is presentation logic.
 
@@ -459,15 +459,16 @@ Empty repeatable rows should not be exported, but this does not change unit auth
 
 Audit datapoints without unit:
 
-select id
+select id, value_type
 from vsme_datapoint
-where unit is null
-and id not in ('template_currency');
+where unit is null;
 
-Expected result:
+Review result:
 
-0 rows
-or only explicitly approved non-unit datapoints
+Unitless datapoints are valid where no reporting unit applies, for example
+textual, lookup-backed, boolean, date, or other non-unit facts.
+
+Numeric / integer datapoints without a unit require separate validation below.
 
 Audit numeric datapoints without unit:
 

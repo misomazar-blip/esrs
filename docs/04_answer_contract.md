@@ -152,6 +152,13 @@ Default behavior when no explicit policy is configured:
 
 Explicit policy is required only where a question deviates from this default.
 
+Policy resolution uses explicit-false semantics:
+
+- missing answer_state_policy means both states are allowed
+- missing allow_na means N/A is allowed
+- missing allow_omit means Omitted is allowed
+- only explicit false disables the corresponding state
+
 The policy controls which answer states the user may select.
 
 It does not determine whether the datapoint is ACTIVE or INACTIVE.
@@ -170,6 +177,13 @@ B6:
 
 B7:
 - UndertakingAppliesCircularEconomyPrinciples → allow_na = false, allow_omit = true
+
+B8:
+
+- Contract Type → allow_na = false, allow_omit = true
+- Gender → allow_na = false, allow_omit = true
+- Country → allow_na = true
+- EmployeeTurnoverRate → allow_na = true
 
 Important:
 
@@ -1727,7 +1741,7 @@ B3 derived totals must never be automatically set to N/A.
 
 B3 derived totals must never be automatically set to Omitted.
 
-If computation is blocked, the derived target becomes Missing unless the derived target itself is explicitly marked N/A or Omitted by the user.
+If computation is blocked, the derived target becomes Missing unless the derived target itself is already in a valid N/A or Omitted state.
 
 Operationally, Missing derived totals are stored as:
 
@@ -1787,7 +1801,7 @@ The derived totals must never be automatically set to N/A.
 
 The derived totals must never be automatically set to Omitted.
 
-If computation is blocked, the derived target becomes Missing unless the derived target itself is explicitly marked N/A or Omitted by the user.
+If computation is blocked, the derived target becomes Missing unless the derived target itself is already in a valid N/A or Omitted state.
 
 A numeric zero is a valid source value and must participate in the calculation normally.
 

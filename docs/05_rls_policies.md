@@ -558,10 +558,10 @@ report_repeatable_instance is part of the active repeatable-answer model.
 
 Its access policy must align with the parent report/company access model.
 
-Required stance:
+Required security stance:
 
-- SELECT only for users who can access the parent report/company
-- INSERT / UPDATE / DELETE only for users who can edit the relevant report/topic flow
+- SELECT must be limited to users who can access the parent report/company
+- INSERT / UPDATE / DELETE must be limited to users who can edit the relevant report/topic flow
 - no global readability
 - no cross-company leakage
 

@@ -271,11 +271,17 @@ This does not make company profile data live report data.
 
 Stores answers to reporting questions.
 
-Identity constraint:
+Base identity pattern:
 
 `(report_id, question_id)`
 
-Each question has at most one answer per report.
+For non-repeatable questions, each question has at most one answer per report.
+
+For repeatable entity flows, answer identity may additionally include
+`repeatable_instance_id` according to the active DB uniqueness strategy.
+
+Repeatable uniqueness must be confirmed from the physical schema and must not
+be inferred independently by UI.
 
 Answers represent the report snapshot.
 
@@ -479,6 +485,13 @@ The implicit/default policy is:
 
 Only deviations from this default need to be stored explicitly.
 
+Policy resolution uses explicit-false semantics:
+
+- missing `answer_state_policy` means both states are allowed
+- missing `allow_na` means N/A is allowed
+- missing `allow_omit` means Omitted is allowed
+- only explicit `false` disables the corresponding state
+
 Answer State Policy controls which answer states are available for a question.
 It does not control scope or activation.
 
@@ -518,6 +531,7 @@ Current examples:
 These sections own the four "Disclosure of any other..." datapoints.
 
 Visible section names are a presentation concern and may differ from the
+internal `section_code`.
 
 ---
 
@@ -863,13 +877,6 @@ GrossScope3GreenhouseGasEmissions may be entered when applicable to the undertak
 Scope 3 participates in server-side B3 derived recomputation when a valid numeric value is present.
 
 Scope 3-dependent derived totals remain governed by the B3 derived recompute contract and must not be calculated or persisted independently by UI.
-Known live implementation debt:
-
-`get_vsme_ctas_for_report_v2` still contains stale `scope_3_temp_exclusions`
-for Scope 3 and Scope 3-dependent completion datapoints.
-
-These exclusions are not part of the intended Scope 3 architecture and must
-not be interpreted as an intentional product rule.
 
 ---
 

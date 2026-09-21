@@ -288,6 +288,11 @@
 --   allow_na = true
 --   allow_omit = true
 -- - Only deviations from the default need to be stored explicitly.
+-- - Policy resolution uses explicit-false semantics:
+--   missing answer_state_policy -> both states are allowed
+--   missing allow_na -> N/A is allowed
+--   missing allow_omit -> Omitted is allowed
+--   only explicit false disables the corresponding state
 -- - Answer State Policy controls available answer states; it does not control scope or activation.
 -- section_code is an application section ownership identifier.
 -- It is not limited to official EFRAG chapter names.
@@ -726,11 +731,8 @@
 -- - N/A / Omitted overlays on raw values do not deactivate a previously used branch
 -- - no separately persisted measurement_mode is part of this model
 --
--- Known live implementation debt:
--- - get_vsme_ctas_for_report_v2 still contains stale scope_3_temp_exclusions
--- - these exclusions are not part of the intended Scope 3 completion architecture
---
-- Application-owned sections participate in CTA exactly like standard
+
+-- Application-owned sections participate in CTA exactly like standard
 -- sections.
 -- No synthetic completion buckets or virtual sections are used.
 

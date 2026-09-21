@@ -410,6 +410,13 @@ N/A toggle should align with the input/value row where practical.
 Rules:
 
 N/A is utility, not primary content
+N/A control is shown only when N/A is allowed by the question's effective answer_state_policy.
+
+Policy resolution uses explicit-false semantics:
+
+- missing answer_state_policy → N/A is allowed
+- missing allow_na → N/A is allowed
+- allow_na = false → N/A control is not shown
 Must be visually lighter (color + font-weight)
 Must NOT dominate the header
 Advanced actions trigger must feel like a compact utility control, not a primary CTA
@@ -807,6 +814,13 @@ Purpose:
 keep the main form calm
 move secondary actions out of the primary answering path
 support state transitions such as Omitted / sensitive marking
+Omitted action is exposed only when Omitted is allowed by the question's effective answer_state_policy.
+
+Policy resolution uses explicit-false semantics:
+
+- missing answer_state_policy → Omitted is allowed
+- missing allow_omit → Omitted is allowed
+- allow_omit = false → Omitted action is not shown
 
 Rules:
 
@@ -1407,7 +1421,7 @@ When a row/datapoint becomes Omitted:
 - show calm readonly informational messaging
 - maintain compact row rhythm
 
-N/A and Omitted controls remain utility-tier interactions.
+Where allowed by the effective answer_state_policy, N/A and Omitted controls remain utility-tier interactions.
 
 25.8 B5 Density Principle
 
@@ -1908,8 +1922,8 @@ Unit labels remain utility-tier information and must not compete with the questi
 B11 follows the canonical answer-state model:
 
 - Answered
-- N/A
-- Omitted
+- N/A, where allowed by the effective answer_state_policy
+- Omitted, where allowed by the effective answer_state_policy
 - Missing
 
 When N/A or Omitted is active:

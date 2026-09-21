@@ -216,7 +216,6 @@ Examples:
 
 - technical datapoints may appear in render dataset
 - datapoints explicitly excluded by the CTA projection may be excluded from completion
-- temporary exclusions may exist
 - inactive datapoints may exist in render flows but must not be counted toward completion
 - calculation inputs may be rendered and persisted but excluded from completion
 - derived datapoints may be displayed in composite cards while CTA remains the completion authority
@@ -384,6 +383,13 @@ Implications:
 - typed value alone implies Answered only when neither omitted nor na is set
 
 N/A and Omitted must never both be true.
+
+Answer-state policy uses explicit-false semantics:
+
+- missing answer_state_policy means both N/A and Omitted are allowed
+- missing allow_na means N/A is allowed
+- missing allow_omit means Omitted is allowed
+- only explicit false disables the corresponding state
 
 Empty string does not count as Answered.
 
@@ -627,7 +633,7 @@ Missing derived values should clear the derived typed value while preserving / m
 
 value_jsonb.source = "system"
 
-unless the derived target is user-marked N/A or Omitted.
+unless the derived target itself is already in a valid N/A or Omitted state.
 
 ---
 
@@ -984,6 +990,17 @@ Subsidiaries:
 - no automatic implicit N/A when no row is added
 - soft validation only
 - no hard blocking for partial rows
+
+B8 Workforce:
+
+- Contract Type and Gender use allow_na = false and allow_omit = true
+- Country uses allow_na = true
+- Country breakdown is reported only when employees are present in more than one country
+- for a single-country workforce, Country is N/A
+- EmployeeTurnoverRate is required when the undertaking has at least 50 employees according to the B1 employee-count method
+- below that threshold, N/A is allowed
+- turnover is derived from beginning employees, end employees and employees who left
+- numeric zero is a valid answered value
 
 ---
 

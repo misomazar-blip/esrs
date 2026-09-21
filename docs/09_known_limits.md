@@ -300,6 +300,13 @@ question's effective answer_state_policy.
 Overrides typed value presence for answer-state interpretation.
 N/A and Omitted are mutually exclusive.
 
+Answer-state policy uses explicit-false semantics:
+
+- missing answer_state_policy means both N/A and Omitted are allowed
+- missing allow_na means N/A is allowed
+- missing allow_omit means Omitted is allowed
+- only explicit false disables the corresponding state
+
 Setting N/A or Omitted preserves the existing typed value unless a
 datapoint-specific contract explicitly requires otherwise.
 
@@ -1099,17 +1106,13 @@ Their export representation must be defined separately per export contract.
 26) report_repeatable_instance RLS / policy confirmation
 If report_repeatable_instance exists in the active schema,
 its RLS policies must be confirmed from Supabase/Postgres introspection.
-Required stance:
+Required security stance:
 
+SELECT must be limited to users with access to parent report/company
 
-SELECT only for users with access to parent report/company
-
-
-INSERT/UPDATE/DELETE only for users with edit rights to the relevant report/topic flow
-
+INSERT/UPDATE/DELETE must be limited to users with edit rights to the relevant report/topic flow
 
 no global readability
-
 
 no cross-company leakage
 
@@ -1648,33 +1651,5 @@ Current B11 scope contains only:
 Current CTA completion total for B11 = 2.
 
 This reassignment is intentional and must not be reverted unless the VSME catalog mapping is explicitly redesigned.
-
-41) B3 Scope 3 CTA temporary exclusion debt
-
-Scope 3 is implemented and supported by the current product architecture.
-
-However, get_vsme_ctas_for_report_v2 still contains stale temporary completion
-exclusions for Scope 3 and Scope 3-dependent outputs.
-
-Affected datapoints:
-
-- GrossScope3GreenhouseGasEmissions
-- TotalGrossLocationBasedGHGEmissions
-- TotalGrossMarketBasedGHGEmissions
-- TotalLocationBasedGreenhouseGasEmissionsIntensityValue
-- TotalMarketBasedGreenhouseGasEmissionsIntensityValue
-
-This is known live technical debt.
-
-It must not be interpreted as intentional product scope or as evidence that
-Scope 3 is not implemented.
-
-Target state:
-
-remove the stale scope_3_temp_exclusions and allow the normal current
-completion architecture to govern these datapoints.
-
-Until that debt is resolved, documentation and new feature work must not
-reinforce the temporary exclusion as an architectural rule.
 
 END OF DOCUMENT

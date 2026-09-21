@@ -234,6 +234,12 @@ allow_na = true
 allow_omit = true
 
 Only deviations from the default should be stored explicitly.
+Policy resolution uses explicit-false semantics:
+
+- missing answer_state_policy means both states are allowed
+- missing allow_na means N/A is allowed
+- missing allow_omit means Omitted is allowed
+- only explicit false disables the corresponding state
 
 This policy controls which answer-state actions are available for a question.
 It does not create additional answer states.
@@ -790,11 +796,6 @@ Target/current product architecture:
 Scope 3 and Scope 3-dependent totals participate in normal B3 completion
 semantics and must not be intentionally excluded from CTA completion.
 
-Known live implementation debt:
-
-get_vsme_ctas_for_report_v2 still contains stale scope_3_temp_exclusions.
-This is an implementation inconsistency to be removed, not an intended
-completion rule.
 
 19. Question Grouping Model
 
@@ -1067,6 +1068,28 @@ Numeric zero is a valid value.
 Detailed persistence, unit-routing and product-specific applicability rules
 are defined in their respective contracts.
 
+### 20.3 B8 Workforce Product Semantics
+
+B8 applies question-specific answer-state policies.
+
+Contract Type and Gender:
+
+- allow_na = false
+- allow_omit = true
+
+Country:
+
+- allow_na = true
+- Country breakdown is reported only when employees are present in more than one country
+- for a single-country workforce, Country is N/A
+
+Turnover:
+
+- required when the undertaking has at least 50 employees according to the B1 employee-count method
+- below that threshold, N/A is allowed
+- turnover is derived from beginning employees, end employees and employees who left
+- numeric zero is a valid answered value
+
 21. disclosure_answer JSONB metadata conventions
 
 value_jsonb is NOT NULL.
@@ -1276,10 +1299,19 @@ existing repeatable_instance persistence shape
 
 Docs maintenance process:
 
-Paste relevant docs into GPT.
-GPT performs light updates only.
-GPT returns the full updated file.
-Replace file in /docs.
+Paste the full relevant doc into GPT.
+
+GPT:
+
+- reads the full file
+- compares it against the current live implementation
+- identifies obsolete, missing or contradictory rules
+- proposes small, precise documentation patches
+- avoids unrelated rewrites
+- verifies the resulting document for internal consistency
+
+After verification, update the file in /docs.
+
 VSC AI reads /docs as source of truth.
 
 25. System Data Flow (Mental Model)

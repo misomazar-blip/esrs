@@ -139,6 +139,13 @@ Answered applies only if neither Omitted nor N/A is set
 
 N/A and Omitted are mutually exclusive.
 
+Answer-state policy uses explicit-false semantics:
+
+- missing answer_state_policy means both N/A and Omitted are allowed
+- missing allow_na means N/A is allowed
+- missing allow_omit means Omitted is allowed
+- only explicit false disables the corresponding state
+
 ACTIVE vs INACTIVE Clarification
 
 Question-state semantics apply only to ACTIVE questions.
@@ -1243,7 +1250,7 @@ B3 Scope 1 + Scope 2 totals must not be auto-set to N/A.
 
 B3 Scope 1 + Scope 2 totals must not be auto-set to Omitted.
 
-If the total cannot be computed, the persisted derived target should become Missing unless the derived target itself is explicitly marked N/A or Omitted by the user.
+If the total cannot be computed, the persisted derived target should become Missing unless the derived target itself is already in a valid N/A or Omitted state.
 
 Operationally, Missing for the derived target means:
 
@@ -1303,7 +1310,7 @@ Missing, N/A, or Omitted source inputs must not be interpreted as zero.
 
 The derived total must not be auto-set to N/A or Omitted.
 
-If the total cannot be computed, the persisted derived target becomes Missing unless the derived target itself is explicitly marked N/A or Omitted by the user.
+If the total cannot be computed, the persisted derived target becomes Missing unless the derived target itself is already in a valid N/A or Omitted state.
 
 Intensity (division):
 
@@ -1380,7 +1387,7 @@ If source inputs block computation:
 
 the derived datapoint becomes Missing
 
-unless the derived target itself is explicitly marked N/A or Omitted by the user.
+unless the derived target itself is already in a valid N/A or Omitted state.
 
 20.4 User Intent Preservation for Derived Datapoints
 
@@ -1689,15 +1696,9 @@ GHG intensity datapoints
 
 Important:
 
-Target product state:
+Current product state:
 
 Scope 3 and Scope 3-dependent totals and intensities participate in normal B3 completion semantics according to their effective answer state and completion eligibility.
-
-Known live implementation debt:
-
-get_vsme_ctas_for_report_v2 still contains stale scope_3_temp_exclusions for Scope 3 and dependent completion datapoints.
-
-This temporary exclusion must not be interpreted as intentional product scope or as evidence that Scope 3 is not implemented.
 
 B3 Energy breakdown calculation inputs remain intentionally excluded from CTA completion:
 
@@ -2737,6 +2738,9 @@ Rules:
 Multiple countries may be reported.
 Duplicate countries are not allowed.
 Country values use canonical country codes.
+Country breakdown is reported only when employees are present in more than one country.
+
+For a single-country workforce, Country is N/A.
 Users may continue completing the table even if B1 employee count is unavailable.
 Employee Turnover Rate
 
@@ -2754,6 +2758,11 @@ Average employees
 Employee turnover rate
 
 The calculated turnover rate is stored as the official disclosure value.
+Applicability rule:
+
+EmployeeTurnoverRate is required when the undertaking has at least 50 employees according to the B1 employee-count method.
+
+Below that threshold, N/A is allowed.
 
 Average employees is displayed for transparency and consistency checks but is not itself a reported disclosure.
 

@@ -452,7 +452,7 @@ These are determined exclusively by RPC functions such as:
 get_vsme_questions_for_report_v2  
 get_vsme_ctas_for_report_v2
 
-Prefill only affects initial answer population.
+Prefill only affects eligible prefill-controlled answer population in open reports.
 
 Legacy note:
 
