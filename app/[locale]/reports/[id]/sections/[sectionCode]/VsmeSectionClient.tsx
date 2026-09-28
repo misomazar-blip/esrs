@@ -11049,7 +11049,7 @@ export default function VsmeSectionClient() {
           </div>
         ) : null}
 
-        <div className="relative left-1/2 w-screen max-w-[1100px] -translate-x-1/2 px-3 sm:px-4">
+        <div className="relative left-1/2 w-screen max-w-[1100px] -translate-x-1/2 px-3 sm:px-4 lg:left-0 lg:translate-x-0 lg:w-[min(1100px,calc(50vw+160px))]">
           <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2 overflow-visible">
             <div className="px-1 pb-2 border-b border-gray-100">
               <div className="text-base font-semibold text-gray-900">Waste generated</div>
@@ -14301,8 +14301,10 @@ export default function VsmeSectionClient() {
   };
 
   return (
-    <div className="min-h-screen bg-gray-100 p-8 pb-24">
-      <div className="max-w-3xl mx-auto">
+    <div className="min-h-screen bg-gray-100 p-8 pb-24 lg:pt-0">
+      <div className="max-w-3xl mx-auto lg:max-w-none lg:flex lg:items-stretch lg:justify-start lg:gap-x-8">
+        <aside className="lg:min-h-[calc(100vh-4rem)] lg:w-[352px] lg:shrink-0 lg:border-r lg:border-gray-200 lg:bg-gray-200 lg:px-4">
+        <div className="lg:sticky lg:top-16">
         {/* REPORT BOX (must be on top) */}
         <div className="mx-auto max-w-[640px] bg-white rounded-xl border border-gray-200 shadow p-3 mb-6">
           <div className="flex items-center justify-between gap-3">
@@ -14363,19 +14365,6 @@ export default function VsmeSectionClient() {
             {loadingHeader ? <div className="mt-2 text-xs text-gray-400">Loading report summary…</div> : null}
           </div>
         </div>
-
-        {targetSectionCode && targetSectionCode !== normalizedSectionCode ? (
-          <div className="mx-auto max-w-[640px] mt-6 mb-4 flex justify-end">
-            <div className="w-[360px] flex justify-end">
-              <Link
-                href={`/${locale}/reports/${reportId}/sections/${targetSectionCode}`}
-                className="flex w-full items-center rounded-full bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-5 py-2.5 transition shadow-sm"
-              >
-                Continue {targetSectionCode} — {targetSectionTitle}
-              </Link>
-            </div>
-          </div>
-        ) : null}
 
         {/* SECTIONS PANEL */}
         <div className="mx-auto max-w-[640px] mb-6 bg-white rounded-xl border border-gray-200 shadow p-3">
@@ -14463,7 +14452,10 @@ export default function VsmeSectionClient() {
           })}
           </div>
         </div>
+        </div>
+        </aside>
 
+        <div className="lg:w-[768px] lg:max-w-[768px] lg:shrink-0">
         <div className="sticky top-16 z-50 mb-4 mx-auto max-w-[640px] bg-white backdrop-blur-sm border-b border-gray-300">
           <div className="flex items-center justify-between px-3 py-2">
             <div className="min-w-0 text-base font-semibold text-gray-900 truncate">
@@ -17815,7 +17807,7 @@ export default function VsmeSectionClient() {
                     };
 
                     const policyPilotBlock = topicRows.length > 0 ? (
-                      <div className="relative left-1/2 w-[min(940px,calc(100vw-2rem))] max-w-4xl -translate-x-1/2 space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
+                      <div className="relative left-1/2 w-[min(940px,calc(100vw-2rem))] max-w-4xl -translate-x-1/2 space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2 lg:left-0 lg:translate-x-0 lg:w-[min(896px,calc(50vw+160px))]">
                         <div className="px-1 pb-2 border-b border-gray-100">
                           <div className="text-base font-semibold text-gray-900">Sustainability policies and practices</div>
                           <div className="mt-1 text-xs text-gray-500">
@@ -18133,7 +18125,7 @@ export default function VsmeSectionClient() {
                     };
 
                     const b4MainCard = (
-                      <div className="mx-auto w-full max-w-[720px] space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
+                      <div className="mx-auto w-full max-w-[720px] space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2 lg:ml-0 lg:mr-0">
                         <div className="px-1 pb-2 border-b border-gray-100">
                           <div className="text-base font-semibold text-gray-900">Pollutants emitted to air, water and soil</div>
                         </div>
@@ -19858,9 +19850,10 @@ export default function VsmeSectionClient() {
             ) : null}
           </>
         )}
+        </div>
 
         {showStickyNav && displayedQuestionCount > 0 && !loading && !error && (prevChapterCode || nextChapterCode) ? (
-          <div className="fixed bottom-6 left-0 right-0 z-40 pointer-events-none">
+          <div className="fixed bottom-6 left-0 right-0 z-40 pointer-events-none lg:left-1/2 lg:right-auto lg:w-[640px] lg:-translate-x-1/2 lg:ml-[192px]">
             <div className="mx-auto max-w-[640px] pointer-events-auto">
               <div className="grid grid-cols-2 gap-4">
               {prevChapterCode ? (
