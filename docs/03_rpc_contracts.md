@@ -294,6 +294,7 @@ code text
 question_text text
 
 guidance_text text nullable
+detailed_guidance_text text nullable
 example_answer text nullable
 
 answer_type text
@@ -319,6 +320,15 @@ value_jsonb jsonb
 unit text
 
 updated_at timestamptz
+
+Added (Phase 5E.1):
+
+detailed_guidance_text text nullable
+
+Layer 2 -- longer curated guidance shown only in RightContextPanel. Distinct
+from guidance_text (Layer 1, short inline guidance shown on the question
+card). NULL until populated by a later, separate content-authoring pass; UI
+must not fall back to guidance_text when it is NULL.
 
 Render Dataset Contract
 

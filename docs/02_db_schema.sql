@@ -27,7 +27,7 @@
 -- - disclosure_answer guarded by enforce_answer_framework_match trigger
 -- - RLS enabled; topic access enforced via policies + company_member_topic_access
 -- - Packs (add-ons) are driven by report.vsme_pack_codes + report_pack + vsme_datapoint_pack
--- - Question UX guidance is stored in disclosure_question.guidance_text and disclosure_question.example_answer (read-only metadata)
+-- - Question UX guidance is stored in disclosure_question.guidance_text, disclosure_question.detailed_guidance_text (Phase 5E.1, Layer 2 / RightContextPanel only), and disclosure_question.example_answer (read-only metadata)
 -- - Preferred render/question-loading RPC for UI is get_vsme_questions_for_report_v2
 -- - Preferred completion/progress RPC for UI is get_vsme_ctas_for_report_v2
 -- - Reporting scope is controlled via report.vsme_mode and report.vsme_pack_codes (editable via Report Settings page)
@@ -257,6 +257,7 @@
 -- parent_question_id uuid null -> disclosure_question.id
 -- level int default 1
 -- guidance_text text null
+-- detailed_guidance_text text null -- Phase 5E.1: Layer 2 guidance (RightContextPanel only, distinct from guidance_text)
 -- example_answer text null
 -- valid_from date null
 -- valid_to date null
@@ -271,6 +272,9 @@
 -- vsme_level text null
 
 -- Notes (important):
+-- - guidance_text (Layer 1, short inline) and detailed_guidance_text (Layer 2,
+--   longer, RightContextPanel only -- added Phase 5E.1) are separate fields;
+--   the UI must not fall back from one to the other when either is NULL.
 -- - guidance_text and example_answer are optional UX metadata for guided reporting.
 -- - They are read-only from UI perspective and must never be stored in disclosure_answer.
 -- - They do NOT affect scope, progress, readiness, or answer validity.
@@ -678,7 +682,7 @@
 --
 -- Expected characteristics:
 -- - ordered
--- - includes guidance_text / example_answer
+-- - includes guidance_text / detailed_guidance_text / example_answer
 -- - includes resolved unit
 -- - includes datapoint_kind
 -- - includes value_jsonb answer metadata

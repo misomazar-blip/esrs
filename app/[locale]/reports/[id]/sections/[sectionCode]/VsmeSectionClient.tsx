@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState, useCallback, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState, useCallback, useRef } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { createPortal } from 'react-dom';
@@ -13,7 +13,9 @@ import { formatNumericDisplay } from '@/lib/formatNumericDisplay';
 import type { VsmeQuestion } from '@/types/vsme';
 import { VSME_SECTION_META } from '@/config/vsmeSections';
 import { getAnswerStatePolicy } from '@/lib/vsme/answerStatePolicy';
-import { NaToggle, OmitMenuAction } from '@/components/vsme/AnswerStateControls';
+import { NaToggle, OmitMenuAction, AnswerStateActions } from '@/components/vsme/AnswerStateControls';
+import { RightContextPanel } from '@/components/vsme/RightContextPanel';
+import { QuestionStatusIcon, getQuestionStatus } from '@/components/vsme/QuestionStatusIcon';
 
 const b4PollutantInputStyle = {
   height: '2rem',
@@ -301,6 +303,27 @@ const REPEATABLE_SITES_TECHNICAL_DATAPOINT_IDS = new Set([
 ]);
 const B1_NACE_DATAPOINT_ID = 'NACESECTORCLASSIFICATIONCODES';
 const B1_NACE_ADDITIONAL_GROUP_CODE = 'B1_NACE_ADDITIONAL_TABLE';
+// Phase 5E.2: same six datapoints as the Company Information UI grouping
+// further below (that block keeps its own local copy already in scope
+// there) -- this module-level copy exists so the top-level activeContextRoot
+// memo can determine container membership without depending on the nested
+// render closure.
+const B1_COMPANY_INFO_DATAPOINTS = new Set([
+  'TEMPLATE_REPORTING_ENTITY_NAME',
+  'UNDERTAKINGSLEGALFORM',
+  'OTHERUNDERTAKINGSLEGALFORM',
+  'TEMPLATE_REPORTING_ENTITY_IDENTIFIER_SCHEME',
+  'TEMPLATE_REPORTING_ENTITY_IDENTIFIER',
+  'TEMPLATE_CURRENCY',
+]);
+// Phase 5E.2: covers the standalone-fallback Subsidiaries rendering path
+// (used when there is no real subsidiaries question_group), whose two
+// fields are matched by datapoint the same way the generic grouped path is
+// matched by subsidiaryQuestionIds -- see activeContextRoot below.
+const B1_SUBSIDIARIES_STANDALONE_DATAPOINTS = new Set([
+  'NAMEOFTHESUBSIDIARY',
+  'REGISTEREDADDRESSOFTHESUBSIDIARY',
+]);
 const B7_WASTE_GROUP_CODE = 'B7_WASTE_GENERATED_TABLE';
 const B7_MATERIALS_GROUP_CODE = 'B7_RELEVANT_MATERIALS_TABLE';
 const B7_DIVERTED_MASS_DATAPOINT_ID = 'WASTEDIVERTEDTORECYCLEORREUSEMASS';
@@ -1410,8 +1433,6 @@ export default function VsmeSectionClient() {
   const siteRePrefillAttemptedRef = useRef(false);
   const [b9HoursPerFteDraft, setB9HoursPerFteDraft] = useState<string>('');
   const [reportCurrency, setReportCurrency] = useState<string | null>(null);
-  const [scrolledPastThreshold, setScrolledPastThreshold] = useState(false);
-  const [footerNavVisible, setFooterNavVisible] = useState(false);
   const footerNavRef = useRef<HTMLDivElement | null>(null);
   const allQuestionsRef = useRef<VsmeQuestion[]>([]);
 
@@ -1420,8 +1441,39 @@ export default function VsmeSectionClient() {
     return next || null;
   }, []);
 
-  // Sections panel state
-  const [openGroup, setOpenGroup] = useState<SectionGroup>(currentGroup);
+  // Sections panel state. A set (not a single value) so "Expand all" /
+  // "Collapse all" can genuinely open/close every group at once --
+  // clicking one group header still just toggles that group's own
+  // membership, preserving the current per-group accordion behavior.
+  const [openGroups, setOpenGroups] = useState<Set<SectionGroup>>(() => new Set([currentGroup]));
+
+  // Phase 4A: UI-only active-question tracking for the Right Context panel.
+  // Never read by persistence, completion, CTA, or conditional-activation
+  // logic -- purely drives active visual treatment and panel content.
+  const [activeQuestionId, setActiveQuestionId] = useState<string | null>(null);
+
+  // Phase 5D/5E.2: scopes the data-question-id / data-active-context-root
+  // lookup to the center answering column, and gives the sticky in-column
+  // section-header bar a ref so its (scroll-independent) rendered height can
+  // be used to compute a constant safe sticky boundary. The alignment effect
+  // itself lives further below, after activeContextRoot/siteQuestionIds/
+  // subsidiaryQuestionIds exist (it needs them), but reads these same refs.
+  const centerColumnRef = useRef<HTMLDivElement | null>(null);
+  const sectionHeaderBarRef = useRef<HTMLDivElement | null>(null);
+  // Phase 5E.3D: exemption refs for the workspace-wide background-click
+  // deselector further below -- the left rail and the RightContextPanel's
+  // own white card are real content/navigation surfaces, not background,
+  // even though neither carries a data-question-id/data-active-context-root
+  // marker.
+  const navRailRef = useRef<HTMLElement | null>(null);
+  const rightPanelCardRef = useRef<HTMLDivElement | null>(null);
+  // Phase 5E.2: replaces the single Phase 5D contextPanelTopPx viewport
+  // coordinate (which was conceptually wrong -- see the effect below) with
+  // two independent values: a one-time initial vertical spacer (normal
+  // document flow, scrolls with the page) and a constant sticky `top`
+  // threshold (never recalculated from scroll position).
+  const [contextPanelSpacerPx, setContextPanelSpacerPx] = useState(0);
+  const [contextPanelStickyTopPx, setContextPanelStickyTopPx] = useState(64);
 
   useEffect(() => {
     allQuestionsRef.current = allQuestions;
@@ -3592,8 +3644,16 @@ export default function VsmeSectionClient() {
     setOpenSubsidiaryFieldOptionsKey(null);
   }, [normalizedSectionCode, reportId]);
 
+  // Phase 4A: activeQuestionId must never point at a question the user can
+  // no longer see. Clear on section navigation (the conditional-child
+  // safety net, which needs b1GroupedRenderModel, is registered further
+  // below, after that model is declared).
   useEffect(() => {
-    setOpenGroup(currentGroup);
+    setActiveQuestionId(null);
+  }, [normalizedSectionCode, reportId]);
+
+  useEffect(() => {
+    setOpenGroups(new Set([currentGroup]));
   }, [currentGroup]);
 
   useEffect(() => {
@@ -5025,35 +5085,6 @@ export default function VsmeSectionClient() {
       : undefined;
   const prevChapterTitle = prevChapterCode ? VSME_SECTION_META[prevChapterCode]?.title || prevChapterCode : '';
   const nextChapterTitle = nextChapterCode ? VSME_SECTION_META[nextChapterCode]?.title || nextChapterCode : '';
-  const showStickyNav = scrolledPastThreshold && !footerNavVisible;
-
-  useEffect(() => {
-    const onScroll = () => {
-      setScrolledPastThreshold(window.scrollY > 450);
-    };
-
-    onScroll();
-    window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
-  }, []);
-
-  useEffect(() => {
-    const node = footerNavRef.current;
-    if (!node) {
-      setFooterNavVisible(false);
-      return;
-    }
-
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        setFooterNavVisible(entry.isIntersecting);
-      },
-      { threshold: 0 },
-    );
-
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [sectionQuestions.length, loading, error, prevChapterCode, nextChapterCode]);
 
   const templateCurrencyQuestionId = useMemo(() => {
     const inSection = sectionQuestions.find((q: any) => String(q?.vsme_datapoint_id ?? '') === 'template_currency');
@@ -5393,6 +5424,20 @@ export default function VsmeSectionClient() {
     return { hasMetadata: true, grouped, consumedQuestionIds: shownQuestionIds, isQuestionVisible, totalQuestions };
   }, [isBSection, sectionQuestions, b1QuestionGroups, b1QuestionGroupItems, b1InteractionRules, answersById]);
 
+  // Phase 4A: for the generic grouped-render path, where conditional-child
+  // visibility is already modeled via b1GroupedRenderModel.isQuestionVisible,
+  // clear activeQuestionId if it becomes a hidden conditional child. Reads
+  // the existing conditional-activation model; does not change it.
+  useEffect(() => {
+    if (!activeQuestionId || !b1GroupedRenderModel?.hasMetadata) return;
+    const activeQuestion = (sectionQuestions as any[]).find(
+      (q: any) => String(q?.question_id ?? '') === activeQuestionId,
+    );
+    if (activeQuestion && !b1GroupedRenderModel.isQuestionVisible(activeQuestion)) {
+      setActiveQuestionId(null);
+    }
+  }, [activeQuestionId, b1GroupedRenderModel, sectionQuestions]);
+
   const sectionRenderModel = useMemo(() => {
     if (!isBSection || !b1GroupedRenderModel?.hasMetadata) {
       return null;
@@ -5536,6 +5581,169 @@ export default function VsmeSectionClient() {
       .map((q: any) => String(q?.question_id ?? '').trim())
       .filter(Boolean);
   }, [siteQuestions]);
+
+  // Phase 5E.2: which B1 visual CONTAINER (if any) activeQuestionId belongs
+  // to. activeQuestionId itself is unchanged -- this is a presentation-only
+  // derivation used to (a) give the whole container the active border/halo
+  // instead of an individual field and (b) pick the right DOM node to align
+  // the RightContextPanel to. null for any question outside these four B1
+  // containers (including every other section), which keeps their existing
+  // individual-card active behavior untouched.
+  const activeContextRoot = useMemo((): 'company-info' | 'nace' | 'sites' | 'subsidiaries' | null => {
+    if (!activeQuestionId) return null;
+
+    const activeQuestion = (allQuestions as VsmeQuestion[]).find(
+      (q) => String(q?.question_id ?? '') === activeQuestionId,
+    );
+    if (activeQuestion) {
+      const dp = String(activeQuestion.vsme_datapoint_id ?? '').trim().toUpperCase();
+      const code = String(activeQuestion.code ?? '').trim().toUpperCase();
+      if (B1_COMPANY_INFO_DATAPOINTS.has(dp) || B1_COMPANY_INFO_DATAPOINTS.has(code)) return 'company-info';
+      if (dp === B1_NACE_DATAPOINT_ID || code === B1_NACE_DATAPOINT_ID) return 'nace';
+      if (B1_SUBSIDIARIES_STANDALONE_DATAPOINTS.has(dp) || B1_SUBSIDIARIES_STANDALONE_DATAPOINTS.has(code)) return 'subsidiaries';
+    }
+    if (siteQuestionIds.includes(activeQuestionId)) return 'sites';
+    if (
+      subsidiaryQuestionIds.includes(activeQuestionId)
+      || String(subsidiaryNaQuestion?.question_id ?? '') === activeQuestionId
+    ) return 'subsidiaries';
+    return null;
+  }, [activeQuestionId, allQuestions, siteQuestionIds, subsidiaryQuestionIds, subsidiaryNaQuestion]);
+
+  // Phase 5E.2B: single shared resolver for "click/focus anywhere in a
+  // grouped B1 container" (Company Information / Sites / Subsidiaries).
+  // Priority order, highest first:
+  //   1. the interaction is inside an element carrying a real
+  //      data-question-id -- that specific question always wins, even
+  //      during event bubbling up to the container's own handler.
+  //   2. the interaction is on an action control (button, link, label --
+  //      covers the NaToggle/OmitToggle <label>+<input> pair --, select, or
+  //      one of the existing row-menu root markers) that is NOT itself
+  //      inside a data-question-id row -- e.g. Add/Remove site, the
+  //      Subsidiaries card-level N/A toggle, or a row's three-dot menu.
+  //      These must perform their own action and must never change
+  //      activeQuestionId to an unrelated default.
+  //   3. otherwise (neutral header/background space) -- fall back to the
+  //      container's own deterministic default real question.
+  // activeQuestionId is always set to a real disclosure_question id (the
+  // field's own id, or the container's default real question); never a
+  // synthetic container id.
+  const activateGroupedContainer = useCallback((
+    e: React.SyntheticEvent<HTMLElement>,
+    defaultQuestionId: string | null,
+  ) => {
+    const container = e.currentTarget;
+    const target = e.target as HTMLElement;
+
+    const fieldRow = target.closest<HTMLElement>('[data-question-id]');
+    if (fieldRow && container.contains(fieldRow)) {
+      const qid = fieldRow.getAttribute('data-question-id');
+      if (qid) setActiveQuestionId(qid);
+      return;
+    }
+
+    const actionEl = target.closest<HTMLElement>(
+      'button, a, label, select, [data-question-options-root], [data-subsidiary-instance-options-root], [data-site-instance-options-root]',
+    );
+    if (actionEl && container.contains(actionEl)) return;
+
+    if (defaultQuestionId) setActiveQuestionId(defaultQuestionId);
+  }, []);
+
+  // Phase 5E.3D: clicking genuine empty/background space anywhere in the
+  // desktop reporting workspace (rail + center + right panel row) clears
+  // activeQuestionId, returning RightContextPanel to its existing initial
+  // empty state (activeContextRoot and the sticky panel's alignment spacer
+  // both already reset to their defaults purely as a side effect of
+  // activeQuestionId becoming null -- no separate reset logic needed).
+  //
+  // Phase 5E.3C attached this only to the 660px center column. That missed
+  // two real grey areas the user can click: (a) the flex `gap-x-6` space
+  // between columns and any grey to the right/below the right panel column,
+  // none of which is inside the center column's own box at all -- it's the
+  // background of the shared flex row (or the page wrapper behind it)
+  // showing through; and (b) the right panel's own alignment spacer div,
+  // which *is* inside the right column but wasn't covered since the handler
+  // wasn't attached there. Root cause confirmed by reading the actual JSX:
+  // <aside> (rail), the center column, and the right panel column are three
+  // siblings under one shared flex row
+  // (`max-w-3xl mx-auto xl:flex ... xl:gap-x-6`); that row -- not the center
+  // column -- is the common ancestor that actually bounds all the grey
+  // space described above, so the handler now lives there instead.
+  //
+  // Moving the boundary out to that row means the rail and the
+  // RightContextPanel card (neither of which carries a data-question-id or
+  // data-active-context-root marker) must now be explicitly exempted, in
+  // addition to the existing closest()-based protection (question/container
+  // markers, form controls, buttons, links, row-menu roots) and the sticky
+  // section-status bar exemption. The right panel's *spacer* div is
+  // deliberately left unprotected -- clicking the grey area behind the
+  // panel's natural resting position is exactly the "click behind the
+  // panel" case that should still deselect.
+  const handleWorkspaceBackgroundClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    const container = e.currentTarget;
+    const target = e.target as HTMLElement;
+
+    if (navRailRef.current && navRailRef.current.contains(target)) return;
+    if (sectionHeaderBarRef.current && sectionHeaderBarRef.current.contains(target)) return;
+    if (rightPanelCardRef.current && rightPanelCardRef.current.contains(target)) return;
+
+    const protectedAncestor = target.closest<HTMLElement>(
+      '[data-question-id], [data-active-context-root], button, a, input, select, textarea, label, [data-question-options-root], [data-subsidiary-instance-options-root], [data-site-instance-options-root]',
+    );
+    if (protectedAncestor && container.contains(protectedAncestor)) return;
+
+    setActiveQuestionId(null);
+  }, []);
+
+  // Phase 5E.2: corrects the Phase 5D sticky model. The old implementation
+  // used the active question's live getBoundingClientRect().top (a viewport
+  // coordinate that changes every time the page scrolls) directly as the
+  // CSS `top` of a position:sticky element -- but sticky `top` must be a
+  // FIXED threshold, not a moving viewport position, so the panel ended up
+  // either frozen at its initial Y or fighting the scroll. The fix splits
+  // this into two independent, correctly-scoped values, computed once per
+  // activeQuestionId/activeContextRoot change (never on scroll):
+  //   - contextPanelSpacerPx: a normal-document-flow spacer placed above the
+  //     sticky panel, sized to the active target's position RELATIVE TO the
+  //     center column's own top (both measured in the same instant, so the
+  //     current scroll offset cancels out -- this is scroll-position
+  //     independent, unlike a raw getBoundingClientRect().top). This is what
+  //     makes the panel's initial position visually line up with the active
+  //     card/container.
+  //   - contextPanelStickyTopPx: the constant CSS `top` for the sticky panel
+  //     itself, derived from the section header bar's rendered height
+  //     (offsetHeight -- scroll-independent, unlike getBoundingClientRect(),
+  //     which only equals this once the bar has actually started sticking).
+  //     This is the fixed safe boundary the panel sticks to once scrolling
+  //     carries it there; it does not change per active question.
+  // Alignment target: data-active-context-root first (the whole B1
+  // container, for Company Information/NACE/Sites/Subsidiaries), falling
+  // back to data-question-id (ordinary cards, B8, etc.) -- see Part H/I.
+  useLayoutEffect(() => {
+    const barHeight = sectionHeaderBarRef.current?.offsetHeight ?? 0;
+    const stickyTop = 64 + barHeight + 16;
+    setContextPanelStickyTopPx(stickyTop);
+
+    if (!activeQuestionId) {
+      setContextPanelSpacerPx(0);
+      return;
+    }
+    const container = centerColumnRef.current;
+    if (!container) {
+      setContextPanelSpacerPx(0);
+      return;
+    }
+    const target = activeContextRoot
+      ? container.querySelector<HTMLElement>(`[data-active-context-root="${activeContextRoot}"]`)
+      : container.querySelector<HTMLElement>(`[data-question-id="${CSS.escape(activeQuestionId)}"]`);
+    if (!target) {
+      setContextPanelSpacerPx(0);
+      return;
+    }
+    const offset = target.getBoundingClientRect().top - container.getBoundingClientRect().top;
+    setContextPanelSpacerPx(Math.round(Math.max(0, offset)));
+  }, [activeQuestionId, activeContextRoot]);
 
   const siteQuestionIdsKey = useMemo(() => siteQuestionIds.join('|'), [siteQuestionIds]);
 
@@ -8999,14 +9207,14 @@ export default function VsmeSectionClient() {
                 onBlur={(e) => {
                   void saveAnswer(questionId, String((question as any)?.answer_type ?? 'number'), e.target.value);
                 }}
-                className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                 placeholder="0"
               />
             )}
           </td>
 
           <td className="px-3 py-2 border-b border-gray-200 align-middle">
-            <div className="relative flex h-8 items-center gap-2" data-question-options-root>
+            <div className="relative flex min-h-8 items-center gap-2" data-question-options-root>
               {showSensitiveConfirm ? (
                 <div className="absolute right-0 top-9 z-30 w-[260px] rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
                   <div className="text-xs text-gray-700">Marking this question as sensitive/confidential will remove 'Not applicable'. Continue?</div>
@@ -9033,54 +9241,34 @@ export default function VsmeSectionClient() {
                 </div>
               ) : null}
 
-              <NaToggle
-                allowed={answerStatePolicy.allowNa}
-                checked={isNa}
-                disabled={isSensitive}
-                onChange={(nextChecked) => {
+              <AnswerStateActions
+                allowNa={answerStatePolicy.allowNa}
+                allowOmit={answerStatePolicy.allowOmit}
+                isNa={isNa}
+                isOmitted={isSensitive}
+                naDisabled={isSensitive}
+                onToggleNa={(nextChecked) => {
                   void toggleNA(questionId, nextChecked);
                 }}
+                onToggleOmit={() => {
+                  if (!isSensitive && isNa) {
+                    setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
+                    return;
+                  }
+                  void toggleSensitive(questionId, !isSensitive);
+                }}
+                isMenuOpen={optionsMenuOpen && !showSensitiveConfirm}
+                onToggleMenuOpen={() => {
+                  setOpenQuestionOptionsId((current) => {
+                    const nextOpen = current === questionId ? null : questionId;
+                    if (nextOpen !== questionId) {
+                      setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
+                    }
+                    return nextOpen;
+                  });
+                }}
+                menuLabel="Question options"
               />
-
-              <div className="relative shrink-0" data-question-options-root>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenQuestionOptionsId((current) => {
-                      const nextOpen = current === questionId ? null : questionId;
-                      if (nextOpen !== questionId) {
-                        setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
-                      }
-                      return nextOpen;
-                    });
-                  }}
-                  className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
-                  aria-label="Question options"
-                  title="Question options"
-                >
-                  <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
-                    <span className="h-1 w-1 rounded-full bg-current" />
-                    <span className="h-1 w-1 rounded-full bg-current" />
-                    <span className="h-1 w-1 rounded-full bg-current" />
-                  </span>
-                </button>
-
-                {optionsMenuOpen && !showSensitiveConfirm ? (
-                  <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                    <OmitMenuAction
-                      allowed={answerStatePolicy.allowOmit}
-                      isOmitted={isSensitive}
-                      onToggle={() => {
-                        if (!isSensitive && isNa) {
-                          setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
-                          return;
-                        }
-                        void toggleSensitive(questionId, !isSensitive);
-                      }}
-                    />
-                  </div>
-                ) : null}
-              </div>
             </div>
           </td>
         </>
@@ -9127,8 +9315,8 @@ export default function VsmeSectionClient() {
           <div className="text-xs text-slate-700"><span className="font-semibold">Counting method:</span> {employeeBasisMethodDisplay}</div>
         </div>
 
-        <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
-          <div className="border-b border-gray-100 px-1 pb-2 text-base font-semibold text-gray-900">Employment by contract type</div>
+        <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2">
+          <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] font-medium text-[#19201C]">Employment by contract type</div>
 
           <div className="px-1 text-xs text-gray-500">
             Break down your total workforce by permanent and temporary employment contracts.
@@ -9149,7 +9337,7 @@ export default function VsmeSectionClient() {
                 </tr>
               </thead>
               <tbody>
-                <tr>
+                <tr onClick={() => permanentQuestionId && setActiveQuestionId(permanentQuestionId)} onFocusCapture={() => permanentQuestionId && setActiveQuestionId(permanentQuestionId)}>
                   <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Permanent contract</td>
                   <td className="px-3 py-2 border-b border-gray-200">
                     {permanentQuestion ? (
@@ -9180,7 +9368,7 @@ export default function VsmeSectionClient() {
                           onBlur={(e) => {
                             void saveAnswer(permanentQuestionId, String((permanentQuestion as any)?.answer_type ?? 'number'), e.target.value);
                           }}
-                          className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                          className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                           placeholder="0"
                         />
                       )
@@ -9191,7 +9379,7 @@ export default function VsmeSectionClient() {
 
                   <td className="px-3 py-2 border-b border-gray-200 align-middle">
                     {permanentQuestion ? (
-                      <div className="relative flex h-8 items-center gap-2" data-question-options-root>
+                      <div className="relative flex min-h-8 items-center gap-2" data-question-options-root>
                         {showPermanentSensitiveConfirm ? (
                           <div className="absolute right-0 top-9 z-30 w-[260px] rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
                             <div className="text-xs text-gray-700">Marking this question as sensitive/confidential will remove 'Not applicable'. Continue?</div>
@@ -9220,57 +9408,37 @@ export default function VsmeSectionClient() {
                           </div>
                         ) : null}
 
-                        <NaToggle
-                          allowed={getAnswerStatePolicy(permanentQuestion).allowNa}
-                          checked={permanentIsNa}
-                          disabled={permanentIsSensitive}
-                          onChange={(nextChecked) => {
+                        <AnswerStateActions
+                          allowNa={getAnswerStatePolicy(permanentQuestion).allowNa}
+                          allowOmit={getAnswerStatePolicy(permanentQuestion).allowOmit}
+                          isNa={permanentIsNa}
+                          isOmitted={permanentIsSensitive}
+                          naDisabled={permanentIsSensitive}
+                          onToggleNa={(nextChecked) => {
                             if (!permanentQuestionId) return;
                             void toggleNA(permanentQuestionId, nextChecked);
                           }}
+                          onToggleOmit={() => {
+                            if (!permanentQuestionId) return;
+                            if (!permanentIsSensitive && permanentIsNa) {
+                              setPendingSensitiveConfirmById((prev) => ({ ...prev, [permanentQuestionId]: true }));
+                              return;
+                            }
+                            void toggleSensitive(permanentQuestionId, !permanentIsSensitive);
+                          }}
+                          isMenuOpen={permanentOptionsMenuOpen && !showPermanentSensitiveConfirm}
+                          onToggleMenuOpen={() => {
+                            if (!permanentQuestionId) return;
+                            setOpenQuestionOptionsId((current) => {
+                              const nextOpen = current === permanentQuestionId ? null : permanentQuestionId;
+                              if (nextOpen !== permanentQuestionId) {
+                                setPendingSensitiveConfirmById((prev) => ({ ...prev, [permanentQuestionId]: false }));
+                              }
+                              return nextOpen;
+                            });
+                          }}
+                          menuLabel="Question options"
                         />
-
-                        <div className="relative shrink-0" data-question-options-root>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!permanentQuestionId) return;
-                              setOpenQuestionOptionsId((current) => {
-                                const nextOpen = current === permanentQuestionId ? null : permanentQuestionId;
-                                if (nextOpen !== permanentQuestionId) {
-                                  setPendingSensitiveConfirmById((prev) => ({ ...prev, [permanentQuestionId]: false }));
-                                }
-                                return nextOpen;
-                              });
-                            }}
-                            className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
-                            aria-label="Question options"
-                            title="Question options"
-                          >
-                            <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
-                              <span className="h-1 w-1 rounded-full bg-current" />
-                              <span className="h-1 w-1 rounded-full bg-current" />
-                              <span className="h-1 w-1 rounded-full bg-current" />
-                            </span>
-                          </button>
-
-                          {permanentOptionsMenuOpen && !showPermanentSensitiveConfirm ? (
-                            <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                              <OmitMenuAction
-                                allowed={getAnswerStatePolicy(permanentQuestion).allowOmit}
-                                isOmitted={permanentIsSensitive}
-                                onToggle={() => {
-                                  if (!permanentQuestionId) return;
-                                  if (!permanentIsSensitive && permanentIsNa) {
-                                    setPendingSensitiveConfirmById((prev) => ({ ...prev, [permanentQuestionId]: true }));
-                                    return;
-                                  }
-                                  void toggleSensitive(permanentQuestionId, !permanentIsSensitive);
-                                }}
-                              />
-                            </div>
-                          ) : null}
-                        </div>
                       </div>
                     ) : null}
                   </td>
@@ -9317,8 +9485,8 @@ export default function VsmeSectionClient() {
           ) : null}
         </div>
 
-        <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
-          <div className="border-b border-gray-100 px-1 pb-2 text-base font-semibold text-gray-900">Workforce by gender</div>
+        <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2">
+          <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] font-medium text-[#19201C]">Workforce by gender</div>
 
           <div className="px-1 text-xs text-gray-500">
             Break down your total workforce by gender.
@@ -9339,17 +9507,17 @@ export default function VsmeSectionClient() {
                 </tr>
               </thead>
               <tbody>
-                <tr>
+                <tr onClick={() => maleQuestionId && setActiveQuestionId(maleQuestionId)} onFocusCapture={() => maleQuestionId && setActiveQuestionId(maleQuestionId)}>
                   <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Male</td>
                   {renderGenderEditableCells(maleQuestion, maleQuestionId, maleLocal, maleState)}
                 </tr>
 
-                <tr>
+                <tr onClick={() => femaleQuestionId && setActiveQuestionId(femaleQuestionId)} onFocusCapture={() => femaleQuestionId && setActiveQuestionId(femaleQuestionId)}>
                   <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Female</td>
                   {renderGenderEditableCells(femaleQuestion, femaleQuestionId, femaleLocal, femaleState)}
                 </tr>
 
-                <tr>
+                <tr onClick={() => otherGenderQuestionId && setActiveQuestionId(otherGenderQuestionId)} onFocusCapture={() => otherGenderQuestionId && setActiveQuestionId(otherGenderQuestionId)}>
                   <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Other</td>
                   {renderGenderEditableCells(otherGenderQuestion, otherGenderQuestionId, otherGenderLocal, otherGenderState)}
                 </tr>
@@ -9395,8 +9563,22 @@ export default function VsmeSectionClient() {
           ) : null}
         </div>
 
-        <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
-          <div className="border-b border-gray-100 px-1 pb-2 text-base font-semibold text-gray-900">Workforce by country of employment</div>
+        <div
+          data-question-id={effectiveCountryTableCarrierQuestionId || undefined}
+          className={[
+            'space-y-1.5 rounded-[10px] border bg-white px-3 py-2 transition-colors duration-150',
+            effectiveCountryTableCarrierQuestionId && activeQuestionId === effectiveCountryTableCarrierQuestionId
+              ? 'border-[#1D6340] shadow-[0_0_0_3px_#E3F0E8]'
+              : 'border-[#DFE5E1]',
+          ].join(' ')}
+          onClick={() => {
+            if (effectiveCountryTableCarrierQuestionId) setActiveQuestionId(effectiveCountryTableCarrierQuestionId);
+          }}
+          onFocusCapture={() => {
+            if (effectiveCountryTableCarrierQuestionId) setActiveQuestionId(effectiveCountryTableCarrierQuestionId);
+          }}
+        >
+          <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] font-medium text-[#19201C]">Workforce by country of employment</div>
 
           <div className="px-1 flex items-start justify-between gap-4">
             <p className="max-w-xl text-xs text-gray-500">
@@ -9605,7 +9787,7 @@ export default function VsmeSectionClient() {
                                 currentCode: row.countryCode,
                                 availableOptions: availableCountries,
                                 disabled: countryTableLocked,
-                                inputClassName: 'h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900',
+                                inputClassName: 'h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]',
                                 errorKey: rowErrorKey,
                                 validateResolvedCode: (resolvedCode) => (usedCountriesInOtherRows.has(resolvedCode) ? 'This country is already added.' : null),
                                 onCommitCode: (nextCode) => {
@@ -9638,7 +9820,7 @@ export default function VsmeSectionClient() {
                                   )));
                                   void persistB8CountryRow(updatedRow);
                                 }}
-                                className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                                className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                                 placeholder="0"
                                 disabled={countryTableLocked || !row.countryCode}
                               />
@@ -9732,9 +9914,17 @@ export default function VsmeSectionClient() {
         </div>
 
         {turnoverQuestion && turnoverQuestionId ? (
-          <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
-            <div className="border-b border-gray-100 px-1 pb-2 flex items-center justify-between gap-4">
-              <div className="text-base font-semibold text-gray-900">Employee turnover rate</div>
+          <div
+            data-question-id={turnoverQuestionId}
+            className={[
+              'space-y-1.5 rounded-[10px] border bg-white px-3 py-2 transition-colors duration-150',
+              activeQuestionId === turnoverQuestionId ? 'border-[#1D6340] shadow-[0_0_0_3px_#E3F0E8]' : 'border-[#DFE5E1]',
+            ].join(' ')}
+            onClick={() => setActiveQuestionId(turnoverQuestionId)}
+            onFocusCapture={() => setActiveQuestionId(turnoverQuestionId)}
+          >
+            <div className="border-b border-[#DFE5E1] px-1 pb-2 flex items-center justify-between gap-4">
+              <div className="text-[16px] leading-[24px] font-medium text-[#19201C]">Employee turnover rate</div>
 
               <div className="relative flex shrink-0 items-center gap-2" data-question-options-root>
                 {showTurnoverSensitiveConfirm ? (
@@ -9763,54 +9953,34 @@ export default function VsmeSectionClient() {
                   </div>
                 ) : null}
 
-                <NaToggle
-                  allowed={getAnswerStatePolicy(turnoverQuestion).allowNa}
-                  checked={turnoverIsNa}
-                  disabled={turnoverIsSensitive}
-                  onChange={(nextChecked) => {
+                <AnswerStateActions
+                  allowNa={getAnswerStatePolicy(turnoverQuestion).allowNa}
+                  allowOmit={getAnswerStatePolicy(turnoverQuestion).allowOmit}
+                  isNa={turnoverIsNa}
+                  isOmitted={turnoverIsSensitive}
+                  naDisabled={turnoverIsSensitive}
+                  onToggleNa={(nextChecked) => {
                     void toggleNA(turnoverQuestionId, nextChecked);
                   }}
+                  onToggleOmit={() => {
+                    if (!turnoverIsSensitive && turnoverIsNa) {
+                      setPendingSensitiveConfirmById((prev) => ({ ...prev, [turnoverQuestionId]: true }));
+                      return;
+                    }
+                    void toggleSensitive(turnoverQuestionId, !turnoverIsSensitive);
+                  }}
+                  isMenuOpen={turnoverOptionsMenuOpen && !showTurnoverSensitiveConfirm}
+                  onToggleMenuOpen={() => {
+                    setOpenQuestionOptionsId((current) => {
+                      const nextOpen = current === turnoverQuestionId ? null : turnoverQuestionId;
+                      if (nextOpen !== turnoverQuestionId) {
+                        setPendingSensitiveConfirmById((prev) => ({ ...prev, [turnoverQuestionId]: false }));
+                      }
+                      return nextOpen;
+                    });
+                  }}
+                  menuLabel="Question options"
                 />
-
-                <div className="relative shrink-0" data-question-options-root>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenQuestionOptionsId((current) => {
-                        const nextOpen = current === turnoverQuestionId ? null : turnoverQuestionId;
-                        if (nextOpen !== turnoverQuestionId) {
-                          setPendingSensitiveConfirmById((prev) => ({ ...prev, [turnoverQuestionId]: false }));
-                        }
-                        return nextOpen;
-                      });
-                    }}
-                    className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
-                    aria-label="Question options"
-                    title="Question options"
-                  >
-                    <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
-                      <span className="h-1 w-1 rounded-full bg-current" />
-                      <span className="h-1 w-1 rounded-full bg-current" />
-                      <span className="h-1 w-1 rounded-full bg-current" />
-                    </span>
-                  </button>
-
-                  {turnoverOptionsMenuOpen && !showTurnoverSensitiveConfirm ? (
-                    <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                      <OmitMenuAction
-                        allowed={getAnswerStatePolicy(turnoverQuestion).allowOmit}
-                        isOmitted={turnoverIsSensitive}
-                        onToggle={() => {
-                          if (!turnoverIsSensitive && turnoverIsNa) {
-                            setPendingSensitiveConfirmById((prev) => ({ ...prev, [turnoverQuestionId]: true }));
-                            return;
-                          }
-                          void toggleSensitive(turnoverQuestionId, !turnoverIsSensitive);
-                        }}
-                      />
-                    </div>
-                  ) : null}
-                </div>
               </div>
             </div>
 
@@ -9861,7 +10031,7 @@ export default function VsmeSectionClient() {
                             onBlur={() => {
                               void persistB8TurnoverDerivedAnswer(turnoverQuestion, turnoverQuestionId);
                             }}
-                            className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                            className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                             placeholder="0"
                           />
                         </td>
@@ -9889,7 +10059,7 @@ export default function VsmeSectionClient() {
                             onBlur={() => {
                               void persistB8TurnoverDerivedAnswer(turnoverQuestion, turnoverQuestionId);
                             }}
-                            className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                            className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                             placeholder="0"
                           />
                         </td>
@@ -9917,7 +10087,7 @@ export default function VsmeSectionClient() {
                             onBlur={() => {
                               void persistB8TurnoverDerivedAnswer(turnoverQuestion, turnoverQuestionId);
                             }}
-                            className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                            className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                             placeholder="0"
                           />
                         </td>
@@ -11029,8 +11199,8 @@ export default function VsmeSectionClient() {
       <div className="space-y-4">
         {circularParentQuestion ? (
           <div className="mx-auto max-w-[640px]">
-            <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2 overflow-visible">
-              <div className="border-b border-gray-100 px-1 pb-2 text-base font-semibold text-gray-900">Circular economy principles</div>
+            <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2 overflow-visible">
+              <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] font-medium text-[#19201C]">Circular economy principles</div>
               <div className="px-1">
                 <ul className="m-0 list-none space-y-2 p-0">
                   {renderQuestionCard(circularParentQuestion, 1, Math.max(sectionCompleteness.total, 1), 'full', {
@@ -11049,10 +11219,10 @@ export default function VsmeSectionClient() {
           </div>
         ) : null}
 
-        <div className="relative left-1/2 w-screen max-w-[1100px] -translate-x-1/2 px-3 sm:px-4 lg:left-0 lg:translate-x-0 lg:w-[min(1100px,calc(50vw+160px))]">
-          <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2 overflow-visible">
-            <div className="px-1 pb-2 border-b border-gray-100">
-              <div className="text-base font-semibold text-gray-900">Waste generated</div>
+        <div className="relative left-1/2 w-screen max-w-[1100px] -translate-x-1/2 px-3 sm:px-4 xl:left-0 xl:translate-x-0 xl:w-[min(1100px,calc(100vw-380px))] 2xl:w-[660px]">
+          <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2 overflow-visible">
+            <div className="px-1 pb-2 border-b border-[#DFE5E1]">
+              <div className="text-[16px] leading-[24px] font-medium text-[#19201C]">Waste generated</div>
             </div>
             <div className="px-1 flex items-start justify-between gap-4">
               <p className="flex-1 min-w-0 text-[11px] leading-5 text-gray-500">Enter the waste generated by your business during the year. For each type of waste, provide the quantity that was recycled or reused and the quantity that was sent for disposal. Totals are calculated automatically. If your business generates only household-type waste, you may mark this section as Not applicable.</p>
@@ -11199,7 +11369,7 @@ export default function VsmeSectionClient() {
                             void persistB7DisposalValue(row.rowId, currentDisposal, nextUnit, rowIndex);
                           }
                         }}
-                        className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 disabled:bg-gray-50 disabled:text-gray-400"
+                        className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-gray-50 disabled:text-gray-400"
                       >
                         <option value="">Select</option>
                         <option value="kg">kg</option>
@@ -11223,7 +11393,7 @@ export default function VsmeSectionClient() {
                             const blurredDiverted = e.target.value;
                             void persistB7DivertedValue(row.rowId, blurredDiverted, row.unit, rowIndex);
                           }}
-                          className="h-8 w-[120px] max-w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 disabled:bg-gray-50 disabled:text-gray-400"
+                          className="h-8 w-[120px] max-w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-gray-50 disabled:text-gray-400"
                           placeholder="0"
                         />
                         {(!row.unit && !(row.isNa ?? false) && !(row.isOmitted ?? false)) ? (
@@ -11246,7 +11416,7 @@ export default function VsmeSectionClient() {
                             const blurredDisposal = e.target.value;
                             void persistB7DisposalValue(row.rowId, blurredDisposal, row.unit, rowIndex);
                           }}
-                          className="h-8 w-[120px] max-w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 disabled:bg-gray-50 disabled:text-gray-400"
+                          className="h-8 w-[120px] max-w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-gray-50 disabled:text-gray-400"
                           placeholder="0"
                         />
                         {(!row.unit && !(row.isNa ?? false) && !(row.isOmitted ?? false)) ? (
@@ -11413,9 +11583,9 @@ export default function VsmeSectionClient() {
         </div>
 
         <div className="mx-auto w-full max-w-[1100px] px-3 sm:px-4">
-          <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2 overflow-visible">
-            <div className="px-1 pb-2 border-b border-gray-100">
-              <div className="text-base font-semibold text-gray-900">Annual mass-flow of relevant materials</div>
+          <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2 overflow-visible">
+            <div className="px-1 pb-2 border-b border-[#DFE5E1]">
+              <div className="text-[16px] leading-[24px] font-medium text-[#19201C]">Annual mass-flow of relevant materials</div>
             </div>
             <div className="px-1 flex items-start justify-between gap-4">
               <p className="flex-1 min-w-0 text-[11px] leading-5 text-gray-500">Complete this table if your business operates in a sector with significant material use (for example manufacturing, construction, packaging or similar activities). List the key materials used during the year and provide either a mass (kg/t) or volume (m3) value for each material. If this is not relevant to your business, mark the table as Not applicable. Totals are calculated automatically.</p>
@@ -11483,7 +11653,7 @@ export default function VsmeSectionClient() {
                                 onBlur={(e) => {
                                   void persistB7MaterialName(row.rowId, e.target.value, rowIndex);
                                 }}
-                                className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                                className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                                 placeholder="Material name"
                               />
                             </td>
@@ -11518,7 +11688,7 @@ export default function VsmeSectionClient() {
                                     void persistB7MaterialAmount(row.rowId, currentAmount, nextUnit, rowIndex);
                                   }
                                 }}
-                                className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                                className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                               >
                                 <option value="">Select</option>
                                 <option value="kg">kg</option>
@@ -11538,7 +11708,7 @@ export default function VsmeSectionClient() {
                                   onBlur={(e) => {
                                     void persistB7MaterialAmount(row.rowId, e.target.value, row.unit, rowIndex);
                                   }}
-                                  className="h-8 w-[140px] max-w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 disabled:bg-gray-50 disabled:text-gray-400"
+                                  className="h-8 w-[140px] max-w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-gray-50 disabled:text-gray-400"
                                   placeholder="0"
                                 />
                                 {!row.unit ? (
@@ -12211,7 +12381,7 @@ export default function VsmeSectionClient() {
 
       return (
         <td className="pl-5 pr-3 py-2 border-b border-gray-200 align-middle">
-          <div className="relative flex h-8 w-full items-center justify-end gap-4" data-question-options-root>
+          <div className="relative flex min-h-8 w-full items-center justify-end gap-4" data-question-options-root>
             {showSensitiveConfirm ? (
               <div className="absolute right-0 top-9 z-30 w-[260px] rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
                 <div className="text-xs text-gray-700">Marking this question as sensitive/confidential will remove 'Not applicable'. Continue?</div>
@@ -12234,56 +12404,34 @@ export default function VsmeSectionClient() {
               </div>
             ) : null}
 
-            {wantsNa ? (
-              <NaToggle
-                allowed={answerStatePolicy.allowNa}
-                checked={isNa}
-                disabled={isSensitive}
-                onChange={(nextChecked) => { void toggleNA(questionId, nextChecked); }}
-              />
-            ) : null}
-
-            {wantsMenu ? (
-              <div className="relative shrink-0" data-question-options-root>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenQuestionOptionsId((current) => {
-                      const nextOpen = current === questionId ? null : questionId;
-                      if (nextOpen !== questionId) {
-                        setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
-                      }
-                      return nextOpen;
-                    });
-                  }}
-                  className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
-                  aria-label="Row options"
-                  title="Row options"
-                >
-                  <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
-                    <span className="h-1 w-1 rounded-full bg-current" />
-                    <span className="h-1 w-1 rounded-full bg-current" />
-                    <span className="h-1 w-1 rounded-full bg-current" />
-                  </span>
-                </button>
-
-                {openQuestionOptionsId === questionId && !showSensitiveConfirm ? (
-                  <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                    <OmitMenuAction
-                      allowed={answerStatePolicy.allowOmit}
-                      isOmitted={isSensitive}
-                      onToggle={() => {
-                        if (!isSensitive && isNa) {
-                          setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
-                          return;
-                        }
-                        void toggleSensitive(questionId, !isSensitive, { clearNaOnMark: true });
-                      }}
-                    />
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
+            <AnswerStateActions
+              allowNa={answerStatePolicy.allowNa}
+              allowOmit={answerStatePolicy.allowOmit}
+              isNa={isNa}
+              isOmitted={isSensitive}
+              naDisabled={isSensitive}
+              onToggleNa={(nextChecked) => { void toggleNA(questionId, nextChecked); }}
+              onToggleOmit={() => {
+                if (!isSensitive && isNa) {
+                  setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
+                  return;
+                }
+                void toggleSensitive(questionId, !isSensitive, { clearNaOnMark: true });
+              }}
+              isMenuOpen={openQuestionOptionsId === questionId && !showSensitiveConfirm}
+              onToggleMenuOpen={() => {
+                setOpenQuestionOptionsId((current) => {
+                  const nextOpen = current === questionId ? null : questionId;
+                  if (nextOpen !== questionId) {
+                    setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
+                  }
+                  return nextOpen;
+                });
+              }}
+              showNa={wantsNa}
+              showMenu={wantsMenu}
+              menuLabel="Row options"
+            />
           </div>
         </td>
       );
@@ -12351,7 +12499,7 @@ export default function VsmeSectionClient() {
                     const nextValue = String(e.target.value ?? '').trim();
                     void saveAnswer(effectiveQuestionId, 'number', nextValue || fallbackValue || '');
                   }}
-                  className="h-8 w-[120px] min-w-[120px] rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                  className="h-8 w-[120px] min-w-[120px] rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                   placeholder={fallbackValue || '0'}
                 />
                 {unitLabel ? <span className="shrink-0 text-xs text-gray-500">{unitLabel}</span> : null}
@@ -12427,8 +12575,8 @@ export default function VsmeSectionClient() {
 
     return (
       <div className="mx-auto max-w-[640px] space-y-4">
-        <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
-          <div className="border-b border-gray-100 px-1 pb-2 text-base font-semibold text-gray-900">Workforce health & safety</div>
+        <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2">
+          <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] font-medium text-[#19201C]">Workforce health & safety</div>
 
           <div className="overflow-x-auto px-1">
             <table className="w-full table-fixed border-separate border-spacing-0 text-left text-xs text-gray-900">
@@ -12472,7 +12620,7 @@ export default function VsmeSectionClient() {
                         onBlur={(e) => {
                           void saveB9HoursPerFte(e.target.value);
                         }}
-                        className="h-8 w-[120px] min-w-[120px] rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                        className="h-8 w-[120px] min-w-[120px] rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                         placeholder={String(B9_HOURS_PER_FTE_DEFAULT)}
                       />
                       <span className="shrink-0 text-xs text-gray-500">HOURS</span>
@@ -12596,7 +12744,7 @@ export default function VsmeSectionClient() {
 
       return (
         <td className="px-3 py-2 border-b border-gray-200 align-middle">
-          <div className="relative flex h-8 items-center justify-end gap-2" data-question-options-root>
+          <div className="relative flex min-h-8 items-center justify-end gap-2" data-question-options-root>
             {showSensitiveConfirm ? (
               <div className="absolute right-0 top-9 z-30 w-[260px] rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
                 <div className="text-xs text-gray-700">Marking this question as sensitive/confidential will remove 'Not applicable'. Continue?</div>
@@ -12621,58 +12769,36 @@ export default function VsmeSectionClient() {
               </div>
             ) : null}
 
-            {wantsNa ? (
-              <NaToggle
-                allowed={answerStatePolicy.allowNa}
-                checked={isNa}
-                disabled={isSensitive}
-                onChange={async (nextChecked) => {
-                  await toggleNA(questionId, nextChecked);
-                }}
-              />
-            ) : null}
-
-            {wantsMenu ? (
-              <div className="relative shrink-0" data-question-options-root>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenQuestionOptionsId((current) => {
-                      const nextOpen = current === questionId ? null : questionId;
-                      if (nextOpen !== questionId) {
-                        setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
-                      }
-                      return nextOpen;
-                    });
-                  }}
-                  className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
-                  aria-label="Row options"
-                  title="Row options"
-                >
-                  <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
-                    <span className="h-1 w-1 rounded-full bg-current" />
-                    <span className="h-1 w-1 rounded-full bg-current" />
-                    <span className="h-1 w-1 rounded-full bg-current" />
-                  </span>
-                </button>
-
-                {openQuestionOptionsId === questionId && !showSensitiveConfirm ? (
-                  <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                    <OmitMenuAction
-                      allowed={answerStatePolicy.allowOmit}
-                      isOmitted={isSensitive}
-                      onToggle={async () => {
-                        if (!isSensitive && isNa) {
-                          setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
-                          return;
-                        }
-                        await toggleSensitive(questionId, !isSensitive, { clearNaOnMark: true });
-                      }}
-                    />
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
+            <AnswerStateActions
+              allowNa={answerStatePolicy.allowNa}
+              allowOmit={answerStatePolicy.allowOmit}
+              isNa={isNa}
+              isOmitted={isSensitive}
+              naDisabled={isSensitive}
+              onToggleNa={async (nextChecked) => {
+                await toggleNA(questionId, nextChecked);
+              }}
+              onToggleOmit={async () => {
+                if (!isSensitive && isNa) {
+                  setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
+                  return;
+                }
+                await toggleSensitive(questionId, !isSensitive, { clearNaOnMark: true });
+              }}
+              isMenuOpen={openQuestionOptionsId === questionId && !showSensitiveConfirm}
+              onToggleMenuOpen={() => {
+                setOpenQuestionOptionsId((current) => {
+                  const nextOpen = current === questionId ? null : questionId;
+                  if (nextOpen !== questionId) {
+                    setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
+                  }
+                  return nextOpen;
+                });
+              }}
+              showNa={wantsNa}
+              showMenu={wantsMenu}
+              menuLabel="Row options"
+            />
           </div>
         </td>
       );
@@ -12714,54 +12840,34 @@ export default function VsmeSectionClient() {
             </div>
           ) : null}
 
-          <NaToggle
-            allowed={answerStatePolicy.allowNa}
-            checked={isNa}
-            disabled={isSensitive}
-            onChange={async (nextChecked) => {
+          <AnswerStateActions
+            allowNa={answerStatePolicy.allowNa}
+            allowOmit={answerStatePolicy.allowOmit}
+            isNa={isNa}
+            isOmitted={isSensitive}
+            naDisabled={isSensitive}
+            onToggleNa={async (nextChecked) => {
               await toggleNA(questionId, nextChecked);
             }}
+            onToggleOmit={async () => {
+              if (!isSensitive && isNa) {
+                setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
+                return;
+              }
+              await toggleSensitive(questionId, !isSensitive, { clearNaOnMark: true });
+            }}
+            isMenuOpen={openQuestionOptionsId === questionId && !showSensitiveConfirm}
+            onToggleMenuOpen={() => {
+              setOpenQuestionOptionsId((current) => {
+                const nextOpen = current === questionId ? null : questionId;
+                if (nextOpen !== questionId) {
+                  setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
+                }
+                return nextOpen;
+              });
+            }}
+            menuLabel="Row options"
           />
-
-          <div className="relative shrink-0" data-question-options-root>
-            <button
-              type="button"
-              onClick={() => {
-                setOpenQuestionOptionsId((current) => {
-                  const nextOpen = current === questionId ? null : questionId;
-                  if (nextOpen !== questionId) {
-                    setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
-                  }
-                  return nextOpen;
-                });
-              }}
-              className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
-              aria-label="Row options"
-              title="Row options"
-            >
-              <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
-                <span className="h-1 w-1 rounded-full bg-current" />
-                <span className="h-1 w-1 rounded-full bg-current" />
-                <span className="h-1 w-1 rounded-full bg-current" />
-              </span>
-            </button>
-
-            {openQuestionOptionsId === questionId && !showSensitiveConfirm ? (
-              <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                <OmitMenuAction
-                  allowed={answerStatePolicy.allowOmit}
-                  isOmitted={isSensitive}
-                  onToggle={async () => {
-                    if (!isSensitive && isNa) {
-                      setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
-                      return;
-                    }
-                    await toggleSensitive(questionId, !isSensitive, { clearNaOnMark: true });
-                  }}
-                />
-              </div>
-            ) : null}
-          </div>
         </div>
       );
     };
@@ -12814,7 +12920,7 @@ export default function VsmeSectionClient() {
                   onBlur={(e) => {
                     void saveAnswer(questionId, 'number', String(e.target.value ?? '').trim());
                   }}
-                  className="h-8 w-[112px] min-w-[112px] rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                  className="h-8 w-[112px] min-w-[112px] rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                   placeholder="0"
                 />
                 {unitLabel ? <span className="min-w-[42px] shrink-0 text-left text-xs text-gray-500">{unitLabel}</span> : null}
@@ -12887,9 +12993,9 @@ export default function VsmeSectionClient() {
 
     return (
       <div className="mx-auto max-w-[640px] space-y-4">
-        <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
-          <div className="flex items-center justify-between gap-3 border-b border-gray-100 px-1 pb-2">
-            <div className="text-base font-semibold text-gray-900">Pay gap</div>
+        <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2">
+          <div className="flex items-center justify-between gap-3 border-b border-[#DFE5E1] px-1 pb-2">
+            <div className="text-[16px] leading-[24px] font-medium text-[#19201C]">Pay gap</div>
             {renderPayGapHeaderActions(payGapQuestion, payGapQuestionId, payGapIsNa, payGapIsSensitive)}
           </div>
 
@@ -12931,7 +13037,7 @@ export default function VsmeSectionClient() {
                           if (!payGapQuestionId) return;
                           await persistB10PayGapDerivedAnswer(payGapQuestion, payGapQuestionId);
                         }}
-                        className="h-8 w-[140px] min-w-[140px] rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                        className="h-8 w-[140px] min-w-[140px] rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                         placeholder="0"
                       />
                     </td>
@@ -12961,7 +13067,7 @@ export default function VsmeSectionClient() {
                           if (!payGapQuestionId) return;
                           await persistB10PayGapDerivedAnswer(payGapQuestion, payGapQuestionId);
                         }}
-                        className="h-8 w-[140px] min-w-[140px] rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                        className="h-8 w-[140px] min-w-[140px] rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                         placeholder="0"
                       />
                     </td>
@@ -13000,8 +13106,8 @@ export default function VsmeSectionClient() {
           ) : null}
         </div>
 
-        <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
-          <div className="border-b border-gray-100 px-1 pb-2 text-base font-semibold text-gray-900">Training hours</div>
+        <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2">
+          <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] font-medium text-[#19201C]">Training hours</div>
 
           <div className="px-1 text-xs leading-5 text-gray-500">
             Report the average annual training hours per employee (FTE) by gender. Gender categories follow the workforce breakdown reported in Section B8. If employees in this category received no training, enter 0. If you have no employees in this category, mark it as Not applicable.
@@ -13031,9 +13137,9 @@ export default function VsmeSectionClient() {
           </div>
         </div>
 
-        <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
-          <div className="flex items-center justify-between gap-3 border-b border-gray-100 px-1 pb-2">
-            <div className="text-base font-semibold text-gray-900">Collective bargaining coverage</div>
+        <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2">
+          <div className="flex items-center justify-between gap-3 border-b border-[#DFE5E1] px-1 pb-2">
+            <div className="text-[16px] leading-[24px] font-medium text-[#19201C]">Collective bargaining coverage</div>
             {renderPayGapHeaderActions(collectiveBargainingQuestion, collectiveBargainingQuestionId, collectiveBargainingIsNa, collectiveBargainingIsSensitive)}
           </div>
 
@@ -13075,7 +13181,7 @@ export default function VsmeSectionClient() {
                           if (!collectiveBargainingQuestionId) return;
                           await persistB10CollectiveCoverageDerivedAnswer(collectiveBargainingQuestion, collectiveBargainingQuestionId);
                         }}
-                        className="h-8 w-[140px] min-w-[140px] rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                        className="h-8 w-[140px] min-w-[140px] rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                         placeholder="0"
                       />
                     </td>
@@ -13182,6 +13288,15 @@ export default function VsmeSectionClient() {
       naInInputRow?: boolean;
       numericUnitClassName?: string;
       alignInputRow?: boolean;
+      /**
+       * Phase 5E.2: for a card rendered inside one of the B1 active-container
+       * blocks (Company Information / NACE / Sites / Subsidiaries), where the
+       * OUTER container already gets the active border/halo. Suppresses this
+       * card's own active border so two active borders never nest. Does not
+       * affect onClick/setActiveQuestionId -- the card still becomes the
+       * context question, it just doesn't draw its own active ring.
+       */
+      suppressActiveBorder?: boolean;
     },
   ) => {
     const isCompact = mode === 'compact';
@@ -13192,6 +13307,7 @@ export default function VsmeSectionClient() {
     const customHeader = options?.customHeader ?? null;
     const compactShellClassName = options?.compactShellClassName ?? null;
     const noLeftAccent = options?.noLeftAccent === true;
+    const suppressActiveBorder = options?.suppressActiveBorder === true;
     const hideProgressCounter = options?.hideProgressCounter === true;
     const showProgressPlaceholder = options?.showProgressPlaceholder === true;
     const hideQuestionOptionsMenu = options?.hideQuestionOptionsMenu === true;
@@ -13203,14 +13319,21 @@ export default function VsmeSectionClient() {
     const numericUnitClassName = options?.numericUnitClassName ?? 'ml-2 text-sm font-normal text-gray-600 shrink-0';
     const isB1CompanySizeCard = (normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2' || normalizedSectionCode === 'B6') && noLeftAccent && !isCompact;
     const inputBlockSpacingClass = 'mt-1.5';
-    const questionTextClass = isCompact ? 'text-sm font-semibold' : 'text-sm font-medium';
-    const numberTextClass = isB1CompanySizeCard ? 'mr-2 min-w-[3rem] shrink-0 text-[11px] font-medium leading-none text-gray-500' : 'mr-2 min-w-[3rem] shrink-0 text-xs font-medium leading-none text-gray-500';
+    const questionTextClass = isCompact ? 'text-sm font-semibold' : 'text-[16px] leading-[24px] font-medium';
+    const numberTextClass = 'mr-2 min-w-[3rem] shrink-0 text-[13px] leading-[18px] font-normal';
     const guidanceTextClass = 'block w-full text-xs leading-5 text-gray-500';
-    const textInputClass = 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400';
-    const textareaInputClass = 'w-full min-h-[88px] px-2.5 py-2 text-sm text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400 resize-y';
-    const selectInputClass = 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded bg-white';
-    const numberInputClass = 'h-8 flex-1 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400';
-    const dateInputClass = 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded';
+    // Phase 5B: single shared control treatment (40px height, #86908A
+    // border, 6px radius, #1D6340 focus border + #E3F0E8 focus halo,
+    // #EEF2EF/#566059/#DFE5E1 disabled state) -- centralized here so every
+    // single-line control in this renderer (and the inline subsidiary-row
+    // variants below that used to hand-roll their own duplicate strings)
+    // shares one definition instead of dozens of divergent ones.
+    const baseControlClass = 'h-10 w-full px-3 text-[15px] text-[#19201C] border border-[#86908A] rounded-[6px] bg-white placeholder:text-xs placeholder:italic placeholder:text-gray-400 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-[#EEF2EF] disabled:text-[#566059] disabled:border-[#DFE5E1]';
+    const textInputClass = baseControlClass;
+    const textareaInputClass = 'w-full min-h-[96px] px-3 py-2.5 text-[15px] leading-[22px] text-[#19201C] border border-[#86908A] rounded-[6px] bg-white placeholder:text-xs placeholder:italic placeholder:text-gray-400 resize-y focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-[#EEF2EF] disabled:text-[#566059] disabled:border-[#DFE5E1]';
+    const selectInputClass = baseControlClass;
+    const numberInputClass = [baseControlClass, 'flex-1'].join(' ');
+    const dateInputClass = baseControlClass;
     const questionId = String(q.question_id ?? '');
     const questionCode = String(q.code ?? '').trim().toUpperCase();
     const normalizedQuestionDatapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id);
@@ -13262,6 +13385,11 @@ export default function VsmeSectionClient() {
     const isNa = a.na === true;
     const isSensitive = a.omitted_sensitive === true;
     const isReadOnly = isSensitive || isAutoGeneratedSensitiveSummary;
+    // Phase 6B.1: B1-only pilot -- explicitly gated so this never lights up
+    // for any other section's generic cards in this phase. Reuses the same
+    // `a` (LocalAnswer) already resolved above; no new data source.
+    const showStatusIcon = normalizedSectionCode === 'B1';
+    const questionStatusForIcon = showStatusIcon ? getQuestionStatus(a) : null;
     const answerStatePolicy = getAnswerStatePolicy(q);
     const showNaRemovedInfo = naRemovedInfoById[questionId] === true;
     const isSaving = savingById[questionId] === true;
@@ -13280,7 +13408,7 @@ export default function VsmeSectionClient() {
         ? 'tCO2e'
         : rawDisplayUnit;
     const autoGeneratedReadonlyFieldClass = isContinuityReadonlyField
-      ? 'bg-gray-100 border-gray-200 text-gray-800 shadow-none ring-0 appearance-none cursor-default pointer-events-none focus:outline-none focus:ring-0 disabled:bg-gray-100 disabled:text-gray-800 disabled:border-gray-200 disabled:opacity-100 disabled:shadow-none'
+      ? 'bg-[#EEF2EF] border-[#DFE5E1] text-[#566059] shadow-none ring-0 appearance-none cursor-default pointer-events-none focus:outline-none focus:ring-0 focus:shadow-none disabled:bg-[#EEF2EF] disabled:text-[#566059] disabled:border-[#DFE5E1] disabled:opacity-100 disabled:shadow-none'
       : '';
     const continuityDisplayValue = isLockedPreviousReportReuseQuestion
       ? (effectiveBooleanValue === true ? 'Yes' : effectiveBooleanValue === false ? 'No' : '—')
@@ -13327,11 +13455,11 @@ export default function VsmeSectionClient() {
     const showSensitiveConfirm = isInlineUiOnly ? false : pendingSensitiveConfirmById[questionId] === true;
     const canOpenQuestionOptions = !isAutoGeneratedSensitiveSummary;
     const answerStateToggle = (
-      <NaToggle
-        allowed={answerStatePolicy.allowNa}
-        checked={isNa}
-        disabled={isReadOnly}
-        onChange={(nextChecked) => {
+      <AnswerStateActions
+        allowNa={answerStatePolicy.allowNa}
+        isNa={isNa}
+        naDisabled={isReadOnly}
+        onToggleNa={(nextChecked) => {
           if (isInlineUiOnly) {
             setSubsidiaryUiAnswersByKey((prev) => ({
               ...prev,
@@ -13345,6 +13473,8 @@ export default function VsmeSectionClient() {
           }
           void toggleNA(questionId, nextChecked);
         }}
+        showNa
+        showMenu={false}
       />
     );
     const sensitiveConfirmOverlay = showSensitiveConfirm && !hideSensitiveConfirmOverlay ? (
@@ -13369,62 +13499,98 @@ export default function VsmeSectionClient() {
       </div>
     ) : null;
     const questionOptionsMenu = canOpenQuestionOptions && !hideQuestionOptionsMenu ? (
-      <div className="relative shrink-0" data-question-options-root>
-        <button
-          type="button"
-          onClick={() => {
-            if (isInlineUiOnly) {
-              setOpenSubsidiaryFieldOptionsKey((current) => (current === inlineStateKey ? null : inlineStateKey));
-              return;
+      <AnswerStateActions
+        allowOmit={answerStatePolicy.allowOmit}
+        isOmitted={isSensitive}
+        onToggleOmit={() => {
+          if (isInlineUiOnly) {
+            const nextSensitive = !isSensitive;
+            setSubsidiaryUiAnswersByKey((prev) => ({
+              ...prev,
+              [inlineStateKey]: {
+                ...(prev[inlineStateKey] ?? {}),
+                omitted_sensitive: nextSensitive,
+                ...(nextSensitive ? { na: false } : {}),
+              },
+            }));
+            setOpenSubsidiaryFieldOptionsKey(null);
+            return;
+          }
+          if (!isSensitive && isNa) {
+            setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
+            return;
+          }
+          void toggleSensitive(questionId, !isSensitive);
+        }}
+        isMenuOpen={optionsMenuIsOpen && !showSensitiveConfirm}
+        onToggleMenuOpen={() => {
+          if (isInlineUiOnly) {
+            setOpenSubsidiaryFieldOptionsKey((current) => (current === inlineStateKey ? null : inlineStateKey));
+            return;
+          }
+          setOpenQuestionOptionsId((current) => {
+            const nextOpen = current === questionId ? null : questionId;
+            if (nextOpen !== questionId) {
+              setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
             }
-            setOpenQuestionOptionsId((current) => {
-              const nextOpen = current === questionId ? null : questionId;
-              if (nextOpen !== questionId) {
-                setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
-              }
-              return nextOpen;
-            });
-          }}
-          className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
-          aria-label="Question options"
-          title="Question options"
-        >
-          <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
-            <span className="h-1 w-1 rounded-full bg-current" />
-            <span className="h-1 w-1 rounded-full bg-current" />
-            <span className="h-1 w-1 rounded-full bg-current" />
-          </span>
-        </button>
-        {optionsMenuIsOpen && !showSensitiveConfirm ? (
-          <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-            <OmitMenuAction
-              allowed={answerStatePolicy.allowOmit}
-              isOmitted={isSensitive}
-              onToggle={() => {
-                if (isInlineUiOnly) {
-                  const nextSensitive = !isSensitive;
-                  setSubsidiaryUiAnswersByKey((prev) => ({
-                    ...prev,
-                    [inlineStateKey]: {
-                      ...(prev[inlineStateKey] ?? {}),
-                      omitted_sensitive: nextSensitive,
-                      ...(nextSensitive ? { na: false } : {}),
-                    },
-                  }));
-                  setOpenSubsidiaryFieldOptionsKey(null);
-                  return;
-                }
-                if (!isSensitive && isNa) {
-                  setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
-                  return;
-                }
-                void toggleSensitive(questionId, !isSensitive);
-              }}
-            />
-          </div>
-        ) : null}
-      </div>
+            return nextOpen;
+          });
+        }}
+        showNa={false}
+        showMenu
+        menuLabel="Question options"
+      />
     ) : null;
+
+    // Phase 3: combined NA+Omit stack for the default (non-compact) card
+    // layout, placed beside the answer/input area instead of split between
+    // the title row (Omit) and the card footer (N/A). Reuses the exact same
+    // callback bodies as answerStateToggle/questionOptionsMenu above --
+    // no new persistence logic.
+    const answerStateActionsStack = (
+      <AnswerStateActions
+        allowNa={answerStatePolicy.allowNa}
+        allowOmit={answerStatePolicy.allowOmit}
+        isNa={isNa}
+        isOmitted={isSensitive}
+        naDisabled={isReadOnly}
+        onToggleNa={(nextChecked) => {
+          if (isInlineUiOnly) {
+            setSubsidiaryUiAnswersByKey((prev) => ({
+              ...prev,
+              [inlineStateKey]: {
+                ...(prev[inlineStateKey] ?? {}),
+                na: nextChecked,
+                ...(nextChecked ? { omitted_sensitive: false } : {}),
+              },
+            }));
+            return;
+          }
+          void toggleNA(questionId, nextChecked);
+        }}
+        onToggleOmit={() => {
+          if (isInlineUiOnly) {
+            const nextSensitive = !isSensitive;
+            setSubsidiaryUiAnswersByKey((prev) => ({
+              ...prev,
+              [inlineStateKey]: {
+                ...(prev[inlineStateKey] ?? {}),
+                omitted_sensitive: nextSensitive,
+                ...(nextSensitive ? { na: false } : {}),
+              },
+            }));
+            setOpenSubsidiaryFieldOptionsKey(null);
+            return;
+          }
+          if (!isSensitive && isNa) {
+            setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
+            return;
+          }
+          void toggleSensitive(questionId, !isSensitive);
+        }}
+        showMenu={canOpenQuestionOptions && !hideQuestionOptionsMenu}
+      />
+    );
 
     const b8TurnoverDraftFromPersisted = (() => {
       const inputs = (q as any)?.value_jsonb?.inputs as Record<string, unknown> | undefined;
@@ -13578,7 +13744,16 @@ export default function VsmeSectionClient() {
       };
 
       return (
-        <li key={questionId} className="relative isolate">
+        <li
+          key={questionId}
+          data-question-id={questionId}
+          className={[
+            'relative isolate rounded-[6px] border transition-colors duration-150',
+            !suppressActiveBorder && activeQuestionId === questionId ? 'border-[#1D6340] shadow-[0_0_0_3px_#E3F0E8]' : 'border-transparent',
+          ].join(' ').trim()}
+          onClick={() => setActiveQuestionId(questionId)}
+          onFocusCapture={() => setActiveQuestionId(questionId)}
+        >
           {sensitiveConfirmOverlay}
           <div className="relative grid grid-cols-[minmax(120px,180px)_minmax(0,1fr)_auto_28px] items-center gap-x-3 py-1.5">
             <div className="text-xs font-medium text-gray-700 pl-1 leading-snug">{inlineLabel}</div>
@@ -13692,7 +13867,7 @@ export default function VsmeSectionClient() {
                           }
                           persistInline(v);
                         }}
-                        className={isB1CompanySizeCard ? 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded' : 'w-full px-3 py-2 border border-gray-300 rounded'}
+                        className={textInputClass}
                         autoComplete="off"
                         placeholder="Type…"
                         disabled={isReadOnly}
@@ -13708,7 +13883,7 @@ export default function VsmeSectionClient() {
                           }
                           persistInline(v);
                         }}
-                        className={isB1CompanySizeCard ? 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded bg-white' : 'w-full px-3 py-2 border border-gray-300 rounded bg-white'}
+                        className={selectInputClass}
                         disabled={isReadOnly}
                       >
                         <option value="">— Select —</option>
@@ -13733,17 +13908,35 @@ export default function VsmeSectionClient() {
       );
     }
 
+    // Phase 5B: normal card = flat 1px neutral border on all four sides,
+    // no left accent of any colour. Active uses the existing
+    // activeQuestionId identity/wiring unchanged -- only its visual
+    // treatment moved from a ring overlay to a border-colour + halo
+    // shadow per the approved spec. Exactly one background class is ever
+    // produced below, to avoid two bg-* utilities competing for the same
+    // property.
+    const isActiveCard = !suppressActiveBorder && activeQuestionId === questionId;
+    const cardPaddingClass = (normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2' || normalizedSectionCode === 'B6')
+      ? 'px-3 pt-3 pb-2'
+      : 'p-6';
+    const cardBorderShadowClass = isActiveCard
+      ? 'border-[#1D6340] shadow-[0_0_0_3px_#E3F0E8]'
+      : 'border-[#DFE5E1] shadow-[0_1px_2px_rgba(22,32,30,0.03)] hover:border-[#86908A]';
+    const cardBgTextClass = isNa ? 'bg-slate-50 text-slate-500' : 'bg-white text-gray-900';
+
     return (
       <li
         key={questionId}
+        data-question-id={questionId}
         className={[
-          'relative isolate',
-          isCompact ? (compactShellClassName ?? 'h-full flex flex-col p-2 transition-colors') : (noLeftAccent ? ((normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2' || normalizedSectionCode === 'B6') ? 'rounded-lg border border-gray-200 bg-white px-3 pt-3 pb-2' : 'rounded-lg border border-gray-200 p-4 transition-colors') : 'rounded-lg border border-gray-200 border-l-[3px] p-4 transition-colors'),
-          'shadow-[0_1px_2px_rgba(0,0,0,0.04)]',
+          'relative isolate transition-colors duration-150',
           isCompact
-            ? (isNa ? 'text-slate-500' : 'text-gray-900')
-            : (noLeftAccent ? (isNa ? 'bg-slate-50 text-slate-500' : 'bg-white text-gray-900') : (isNa ? 'border-l-slate-300 bg-slate-50 text-slate-500' : 'border-l-blue-400 bg-white text-gray-900')),
+            ? (compactShellClassName ?? 'h-full flex flex-col p-2 transition-colors')
+            : ['rounded-[10px]', 'border', cardPaddingClass, cardBorderShadowClass, cardBgTextClass].join(' '),
+          isCompact ? (isNa ? 'text-slate-500' : 'text-gray-900') : '',
         ].join(' ')}
+        onClick={() => setActiveQuestionId(questionId)}
+        onFocusCapture={() => setActiveQuestionId(questionId)}
       >
         {sensitiveConfirmOverlay}
         {customHeader}
@@ -13753,9 +13946,16 @@ export default function VsmeSectionClient() {
             isCompact ? (
               <div className="flex items-center justify-between gap-4">
                 <div className="flex items-baseline flex-1 min-w-0">
-                  {!hideProgressCounter ? <span className={numberTextClass}>{idx + 1}/{total}</span> : null}
+                  {showStatusIcon && questionStatusForIcon ? (
+                    <span className="mr-1.5 flex w-[18px] shrink-0 items-center self-center">
+                      <QuestionStatusIcon status={questionStatusForIcon} />
+                    </span>
+                  ) : null}
+                  {!hideProgressCounter ? (
+                    <span className={[numberTextClass, isActiveCard ? 'text-[#1D6340]' : 'text-[#566059]'].join(' ')}>{idx + 1}/{total}</span>
+                  ) : null}
                   {!hideQuestionTitle && (
-                    <span className={[questionTextClass, isNa ? 'text-slate-600' : 'text-gray-800'].join(' ')}>
+                    <span className={[questionTextClass, isNa ? 'text-slate-600' : 'text-[#19201C]'].join(' ')}>
                       {renderedQuestionText}
                     </span>
                   )}
@@ -13766,30 +13966,37 @@ export default function VsmeSectionClient() {
                 </div>
               </div>
             ) : (
-              <div className={isB1CompanySizeCard ? 'grid grid-cols-[50px_minmax(0,1fr)_36px] gap-x-2 items-start' : 'grid grid-cols-[56px_minmax(0,1fr)_36px] gap-x-3 items-start'}>
-                <div className="col-start-1 row-start-1 pt-0.5">
-                  {!hideProgressCounter ? <span className={numberTextClass}>{idx + 1}/{total}</span> : (showProgressPlaceholder ? <div className="ml-3 mt-1.5 h-1.5 w-1.5 rounded-full bg-gray-300" aria-hidden="true" /> : null)}
-                </div>
-                <div className="col-start-2 row-start-1 min-w-0">
+              <div className="flex items-start gap-1.5 min-w-0">
+                {showStatusIcon && questionStatusForIcon ? (
+                  <span className="mt-0.5 flex w-[18px] shrink-0 items-center">
+                    <QuestionStatusIcon status={questionStatusForIcon} />
+                  </span>
+                ) : null}
+                <div className="flex flex-col min-w-0">
+                  {!hideProgressCounter ? (
+                    <span className={[numberTextClass, 'mb-0.5 min-w-0', isActiveCard ? 'text-[#1D6340]' : 'text-[#566059]'].join(' ')}>Question {idx + 1} of {total}</span>
+                  ) : (showProgressPlaceholder ? <div className="mb-1 h-1.5 w-1.5 rounded-full bg-gray-300" aria-hidden="true" /> : null)}
                   {!hideQuestionTitle && (
-                    <span className={[questionTextClass, isNa ? 'text-slate-600' : 'text-gray-800'].join(' ')}>
+                    <span className={[questionTextClass, isNa ? 'text-slate-600' : 'text-[#19201C]'].join(' ')}>
                       {renderedQuestionText}
                     </span>
                   )}
-                </div>
-                <div className={isB1CompanySizeCard ? 'col-start-3 row-start-1 flex items-center justify-end -translate-y-px' : 'col-start-3 row-start-1 flex items-center justify-end'}>
-                  {questionOptionsMenu}
                 </div>
               </div>
             )
           ) : null}
           <div className={[
             'w-full',
-            !isCompact && !hideTopRow ? 'border-t border-gray-100 pt-2' : '',
-            !isCompact ? (isB1CompanySizeCard ? 'pl-[52px]' : 'pl-[59px]') : '',
+            !isCompact && !hideTopRow ? 'border-t border-[#DFE5E1] pt-3' : '',
             alignInputRow ? 'flex flex-1 flex-col min-h-0' : '',
           ].join(' ').trim()}>
             {guidanceText && !hideGuidanceText ? (
+              // Phase 5E.2: inline guidance_text (Layer 1) stays visible at
+              // every breakpoint and regardless of active state -- the
+              // RightContextPanel now shows detailed_guidance_text (Layer 2,
+              // Phase 5E.1), a different field, so there is no longer any
+              // duplication to hide. Card height no longer changes on
+              // activation as a result.
               <div className={[
                 `${isCompact ? 'mt-2 leading-relaxed' : `${isB1CompanySizeCard ? 'mt-1' : 'mt-2 leading-relaxed'}`} ${guidanceTextClass}`,
                 isB1CompanySizeCard ? (isNa ? 'text-slate-500' : '') : (isNa ? 'text-slate-500' : 'text-gray-600'),
@@ -13998,10 +14205,7 @@ export default function VsmeSectionClient() {
                       }
                       void saveAnswer(questionId, q.answer_type, v);
                     }}
-                    className={[
-                      isB1CompanySizeCard ? 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded' : 'w-full px-3 py-2 border border-gray-300 rounded',
-                      autoGeneratedReadonlyFieldClass,
-                    ].join(' ').trim()}
+                    className={[textInputClass, autoGeneratedReadonlyFieldClass].join(' ').trim()}
                     autoComplete="off"
                     placeholder="Type…"
                     disabled={isReadOnly}
@@ -14020,10 +14224,7 @@ export default function VsmeSectionClient() {
                       }
                       void saveAnswer(questionId, q.answer_type, v);
                     }}
-                    className={[
-                      isB1CompanySizeCard ? 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded bg-white' : 'w-full px-3 py-2 border border-gray-300 rounded bg-white',
-                      autoGeneratedReadonlyFieldClass,
-                    ].join(' ').trim()}
+                    className={[selectInputClass, autoGeneratedReadonlyFieldClass].join(' ').trim()}
                     disabled={isReadOnly}
                   >
                     <option value="">— Select —</option>
@@ -14237,7 +14438,7 @@ export default function VsmeSectionClient() {
                       }
                       void saveAnswer(questionId, q.answer_type, v);
                     }}
-                    className={isB1CompanySizeCard ? 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded' : 'w-full px-3 py-2 border border-gray-300 rounded'}
+                    className={textInputClass}
                     autoComplete="off"
                     placeholder="Type…"
                     disabled={isReadOnly}
@@ -14256,7 +14457,7 @@ export default function VsmeSectionClient() {
                       }
                       void saveAnswer(questionId, q.answer_type, v);
                     }}
-                    className={isB1CompanySizeCard ? 'h-8 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded bg-white' : 'w-full px-3 py-2 border border-gray-300 rounded bg-white'}
+                    className={selectInputClass}
                     disabled={isReadOnly}
                   >
                     <option value="">— Select —</option>
@@ -14287,11 +14488,9 @@ export default function VsmeSectionClient() {
               </div>
             ) : null}
                 </div>
-                {!isSensitive ? (
-                  <div className="ml-4 shrink-0 self-center">
-                    {answerStateToggle}
-                  </div>
-                ) : null}
+                <div className="ml-4 shrink-0 self-center">
+                  {answerStateActionsStack}
+                </div>
               </div>
             )}
           </div>
@@ -14300,65 +14499,111 @@ export default function VsmeSectionClient() {
     );
   };
 
+  // Phase 4A: Right Context panel content -- derived read-only from the
+  // same allQuestions data every other renderer already uses. No new
+  // fields, no fabricated reference/example text.
+  // Phase 5A: 30x30 completion ring for a Sections group row. Pure
+  // presentation -- `pct` is always the real, already-computed group
+  // completion percentage (groupCompleted/groupTotal), never invented here.
+  const renderGroupProgressRing = (pct: number) => {
+    const size = 30;
+    const stroke = 4;
+    const r = (size - stroke) / 2;
+    const circumference = 2 * Math.PI * r;
+    const clamped = Math.max(0, Math.min(100, pct));
+
+    if (clamped >= 100) {
+      return (
+        <span className="inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-[#1D6340]">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+            <path d="M2.5 7.5L5.5 10.5L11.5 3.5" stroke="white" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </span>
+      );
+    }
+
+    const dash = (clamped / 100) * circumference;
+    return (
+      <span className="relative inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-[#ECF2EE]">
+        <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="absolute inset-0" aria-hidden="true">
+          <circle cx={size / 2} cy={size / 2} r={r} stroke="#DFE8E2" strokeWidth={stroke} fill="none" />
+          {clamped > 0 ? (
+            <circle
+              cx={size / 2}
+              cy={size / 2}
+              r={r}
+              stroke="#1D6340"
+              strokeWidth={stroke}
+              fill="none"
+              strokeDasharray={`${dash} ${circumference}`}
+              strokeLinecap="round"
+              transform={`rotate(-90 ${size / 2} ${size / 2})`}
+            />
+          ) : null}
+        </svg>
+      </span>
+    );
+  };
+
+  // Phase 5E.1: the panel now shows Layer 2 (detailed_guidance_text), never
+  // the Layer 1 inline guidance_text -- and never a user-facing technical
+  // code/datapoint label. vsme_datapoint_id/code remain on the underlying
+  // question for internal use; they are simply not read into this object.
+  const activeQuestionForPanel = useMemo(() => {
+    if (!activeQuestionId) return null;
+    const q = (allQuestions as VsmeQuestion[]).find((entry) => String(entry?.question_id ?? '') === activeQuestionId);
+    if (!q) return null;
+    const title = String(q?.question_text ?? 'Untitled question');
+    const detailedGuidanceText = String(q?.detailed_guidance_text ?? '').trim();
+    return {
+      questionId: activeQuestionId,
+      title,
+      detailedGuidanceText: detailedGuidanceText || null,
+    };
+  }, [activeQuestionId, allQuestions]);
+
   return (
-    <div className="min-h-screen bg-gray-100 p-8 pb-24 lg:pt-0">
-      <div className="max-w-3xl mx-auto lg:max-w-none lg:flex lg:items-stretch lg:justify-start lg:gap-x-8">
-        <aside className="lg:min-h-[calc(100vh-4rem)] lg:w-[352px] lg:shrink-0 lg:border-r lg:border-gray-200 lg:bg-gray-200 lg:px-4">
-        <div className="lg:sticky lg:top-16">
-        {/* REPORT BOX (must be on top) */}
-        <div className="mx-auto max-w-[640px] bg-white rounded-xl border border-gray-200 shadow p-3 mb-6">
-          <div className="flex items-center justify-between gap-3">
-            <div className="text-base font-semibold text-gray-900">Report status</div>
+    <div className="min-h-screen bg-gray-100 p-8 pb-24 xl:pt-0 xl:px-0 2xl:pr-4">
+      <div className="max-w-3xl mx-auto xl:max-w-none xl:flex xl:items-stretch xl:justify-start xl:gap-x-6" onClick={handleWorkspaceBackgroundClick}>
+        <aside ref={navRailRef} className="xl:min-h-[calc(100vh-4rem)] xl:w-[340px] xl:shrink-0 xl:border-r xl:border-[#DFE5E1] xl:bg-[#ECF2EE]">
+        <div className="xl:sticky xl:top-16">
+        {/* REPORT STATUS */}
+        <div className="mx-auto max-w-[640px] rounded-xl border border-gray-200 bg-white p-4 shadow-sm mb-4 xl:mx-0 xl:max-w-none xl:rounded-none xl:border-0 xl:border-b xl:border-[#DFE5E1] xl:bg-transparent xl:shadow-none xl:pt-6 xl:pr-6 xl:pb-4 xl:pl-6">
+          <div className="text-xs font-normal leading-4 text-[#566059]">Report status</div>
+          <div className="mt-2 flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[15px] font-semibold leading-[22px] text-[#19201C] truncate">{reportInfo.companyName || '—'}</div>
+              <div className="mt-0.5 text-[13px] font-normal leading-[18px] text-[#566059]">{reportInfo.reportingYear || '—'} · {reportInfo.vsmeMode || 'Core'}</div>
+            </div>
             <Link
               href={`/${locale}/reports/${reportId}/questions`}
-              className="shrink-0 inline-flex items-center rounded-md border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#566059] transition-colors hover:bg-[#DFE8E2]"
+              aria-label="Report settings"
+              title="Report settings"
             >
-              Report settings
+              <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path
+                  d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"
+                  stroke="currentColor"
+                  strokeWidth="1.4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <circle cx="10" cy="10" r="2.5" stroke="currentColor" strokeWidth="1.4" />
+              </svg>
             </Link>
           </div>
 
-          <div className="mt-3 flex flex-wrap items-start gap-x-14 gap-y-4 max-w-[520px]">
-            <div className="min-w-0">
-              <div className="text-xs text-gray-500">Company</div>
-              <div className="text-sm font-medium text-gray-900">{reportInfo.companyName || '—'}</div>
-            </div>
-
-            <div className="min-w-0">
-              <div className="text-xs text-gray-500">Year</div>
-              <div className="text-sm font-medium text-gray-900">{reportInfo.reportingYear || '—'}</div>
-            </div>
-
-            <div className="min-w-0">
-              <div className="text-xs text-gray-500">Question set</div>
-              <div className="text-sm font-medium text-gray-900">{reportInfo.vsmeMode || 'Core'}</div>
-            </div>
-          </div>
-
-          <div className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
-            <div>
-              <span className="text-gray-500">Questions:</span>{' '}
-              <span className="font-medium text-gray-900">{reportStats.total}</span>
-            </div>
-            <div>
-              <span className="text-gray-500">Completed:</span>{' '}
-              <span className="font-medium text-gray-900">{reportStats.completedCount}</span>
-            </div>
-            <div>
-              <span className="text-gray-500">Progress:</span>{' '}
-              <span className="font-medium text-emerald-600">{reportStats.progressPct}%</span>
-            </div>
-          </div>
-
-          <div className="mt-3">
-            <div className="h-2 rounded bg-gray-100 overflow-hidden">
+          <div className="mt-4">
+            <div className="h-1 rounded-full bg-[#DFE8E2] overflow-hidden">
               <div
-                className="h-2 rounded bg-emerald-500 transition-all"
+                className="h-1 rounded-full bg-[#1D6340] transition-all"
                 style={{ width: `${reportStats.progressPct}%` }}
               />
             </div>
-
-            <div className="mt-2 text-xs text-gray-500">
-              Completed includes Answered, Not Applicable, and Omitted (sensitive information).
+            <div className="mt-1.5 flex items-center justify-between gap-3">
+              <span className="text-sm font-semibold leading-5 text-[#19201C]">{reportStats.progressPct}%</span>
+              <span className="text-xs font-normal leading-4 text-[#566059]">{reportStats.completedCount} of {reportStats.total} completed</span>
             </div>
 
             {errorHeader ? <div className="mt-2 text-xs text-red-600">{errorHeader}</div> : null}
@@ -14366,86 +14611,94 @@ export default function VsmeSectionClient() {
           </div>
         </div>
 
-        {/* SECTIONS PANEL */}
-        <div className="mx-auto max-w-[640px] mb-6 bg-white rounded-xl border border-gray-200 shadow p-3">
-          <div className="flex items-center justify-between gap-3 mb-2.5">
-            <div className="text-base font-semibold text-gray-900">Sections</div>
-            <div className="grid grid-cols-[64px_40px] gap-x-2 shrink-0 text-right">
-              <div className="col-span-2 text-xs text-gray-500 text-center">Completion</div>
-            </div>
+        {/* SECTIONS NAVIGATION */}
+        <div className="mx-auto max-w-[640px] rounded-xl border border-gray-200 bg-white p-4 shadow-sm mb-6 xl:mx-0 xl:max-w-none xl:rounded-none xl:border-0 xl:bg-transparent xl:shadow-none xl:mb-0 xl:pt-4 xl:pr-3 xl:pb-6 xl:pl-3">
+          <div className="flex items-center justify-between gap-2 px-2 pb-2">
+            <span className="text-xs font-normal leading-4 text-[#566059]">Sections</span>
+            <button
+              type="button"
+              className="min-h-6 text-xs font-medium text-[#566059] underline-offset-[3px] transition-colors hover:text-[#19201C] hover:underline"
+              onClick={() => {
+                setOpenGroups((prev) => (
+                  prev.size >= GROUP_ORDER.length ? new Set() : new Set(GROUP_ORDER as unknown as SectionGroup[])
+                ));
+              }}
+            >
+              {openGroups.size >= GROUP_ORDER.length ? 'Collapse all' : 'Expand all'}
+            </button>
           </div>
 
-          <div className="space-y-2">
+          <div>
           {GROUP_ORDER.map((group) => {
             const sections = groupedSections[group] ?? [];
             const groupCompleted = groupAggregates.completedByGroup[group] || 0;
             const groupTotal = groupAggregates.totalByGroup[group] || 0;
             const groupPct = groupTotal > 0 ? Math.round((groupCompleted / groupTotal) * 100) : 0;
+            const isGroupOpen = openGroups.has(group as SectionGroup);
+            const isGroupComplete = groupTotal > 0 && groupCompleted >= groupTotal;
             return (
-            <div key={group} className="mt-2 first:mt-0">
+            <div key={group}>
               <button
                 type="button"
-                data-open={openGroup === group}
-                className={[
-                  'w-full flex items-center justify-between px-4 py-2 rounded-lg cursor-pointer transition-colors hover:bg-gray-50 border',
-                  'focus:outline-none',
-                  group === openGroup ? 'bg-blue-50/40 border-blue-100' : 'bg-gray-50 border-gray-300',
-                ].join(' ')}
-                onClick={() => setOpenGroup(group as SectionGroup)}
+                data-open={isGroupOpen}
+                className="w-full grid grid-cols-[30px_1fr_16px] items-center gap-x-3 rounded-[10px] px-3 py-2.5 min-h-14 text-left transition-colors hover:bg-[#DFE8E2]"
+                onClick={() => {
+                  setOpenGroups((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(group as SectionGroup)) next.delete(group as SectionGroup);
+                    else next.add(group as SectionGroup);
+                    return next;
+                  });
+                }}
               >
-                <div className="min-w-0 flex-1 flex items-center gap-2">
-                  <span className={[
-                    'leading-tight',
-                     'text-sm font-semibold',
-                    'text-gray-900',
-                  ].join(' ')}>{group}</span>
-                  <span className="text-gray-400 text-xs">{group === openGroup ? '▾' : '▸'}</span>
-                </div>
-                <div className="grid grid-cols-[64px_40px] gap-x-2 shrink-0 text-right tabular-nums">
-                  <div className="text-xs font-medium text-gray-500">
-                    {groupCompleted}/{groupTotal}
-                  </div>
-                  <div className="text-xs font-medium text-gray-500">
-                    {groupPct}%
-                  </div>
-                </div>
+                {renderGroupProgressRing(groupPct)}
+                <span className="min-w-0">
+                  <span className={['block truncate text-sm font-medium leading-5', isGroupComplete ? 'text-[#566059]' : 'text-[#19201C]'].join(' ')}>{group}</span>
+                  <span className="block text-xs font-normal leading-4 text-[#566059]">{groupCompleted} of {groupTotal} · {groupPct}%</span>
+                </span>
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  className={['shrink-0 transition-transform duration-150', isGroupOpen ? 'rotate-90' : ''].join(' ')}
+                  aria-hidden="true"
+                >
+                  <path d="M6 3L11 8L6 13" stroke="#566059" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
               </button>
 
-              {openGroup === group && (
-                <ul className="mt-1 divide-y divide-gray-100">
-                  {sections.length === 0 ? (
-                    <li className="text-xs text-gray-500 px-3 py-1.5">No sections in this theme</li>
-                  ) : (
-                    sections.map((section) => {
-                      const isCurrent = section.code === normalizedSectionCode;
-                      return (
-                        <li
-                          key={section.code}
-                          className={[
-                            'flex items-center justify-between pl-6 pr-3 py-1.5 transition-colors',
-                            isCurrent
-                              ? 'bg-blue-50 border border-blue-200 rounded-lg'
-                              : 'bg-white border border-transparent rounded-lg hover:bg-gray-50',
-                          ].join(' ')}
-                        >
-                          <Link
-                            href={`/${locale}/reports/${reportId}/sections/${section.code}`}
-                            className="min-w-0 flex-1 truncate"
-                          >
-                            <span className={[
-                              'leading-tight',
-                               'text-sm font-normal text-gray-900',
-                            ].join(' ')}>{SECTION_DISPLAY_NAME_OVERRIDES[section.code] ?? `${section.code} — ${section.title}`}</span>
-                          </Link>
-                          <div className="grid grid-cols-[64px_40px] gap-x-2 shrink-0 text-right tabular-nums">
-                            <div className="text-xs font-normal text-gray-500">{section.completed}/{section.total}</div>
-                            <div></div>
-                          </div>
-                        </li>
-                      );
-                    })
-                  )}
-                </ul>
+              {isGroupOpen && (
+                <div className="ml-[29px] mr-2 border-l-2 border-[#DFE5E1] pl-3">
+                  <ul>
+                    {sections.length === 0 ? (
+                      <li className="text-xs text-[#566059] px-2 py-1.5">No sections in this theme</li>
+                    ) : (
+                      sections.map((section) => {
+                        const isCurrent = section.code === normalizedSectionCode;
+                        return (
+                          <li key={section.code}>
+                            <Link
+                              href={`/${locale}/reports/${reportId}/sections/${section.code}`}
+                              className={[
+                                'flex items-start justify-between gap-3 rounded-[6px] px-2 py-1.5 min-h-8 transition-colors',
+                                isCurrent ? 'bg-[#E3F0E8]' : 'hover:bg-[#DFE8E2]',
+                              ].join(' ')}
+                            >
+                              <span className={[
+                                'min-w-0 flex-1 text-sm leading-5',
+                                isCurrent ? 'font-medium text-[#1D6340]' : 'font-normal text-[#566059]',
+                              ].join(' ')}>
+                                {SECTION_DISPLAY_NAME_OVERRIDES[section.code] ?? `${section.code} — ${section.title}`}
+                              </span>
+                              <span className={['shrink-0 pt-0.5 text-xs font-normal', isCurrent ? 'text-[#1D6340]' : 'text-[#566059]'].join(' ')}>{section.completed}/{section.total}</span>
+                            </Link>
+                          </li>
+                        );
+                      })
+                    )}
+                  </ul>
+                </div>
               )}
             </div>
             );
@@ -14455,22 +14708,29 @@ export default function VsmeSectionClient() {
         </div>
         </aside>
 
-        <div className="lg:w-[768px] lg:max-w-[768px] lg:shrink-0">
-        <div className="sticky top-16 z-50 mb-4 mx-auto max-w-[640px] bg-white backdrop-blur-sm border-b border-gray-300">
-          <div className="flex items-center justify-between px-3 py-2">
-            <div className="min-w-0 text-base font-semibold text-gray-900 truncate">
+        <div className="xl:w-[660px] xl:max-w-[660px] xl:shrink-0" ref={centerColumnRef}>
+        <div ref={sectionHeaderBarRef} className="sticky top-16 z-50 mb-4 mx-auto max-w-[640px] bg-white backdrop-blur-sm border-b border-gray-300">
+          <div className="px-3 pt-2.5 pb-3">
+            <div className="min-w-0 truncate text-[11px] font-medium uppercase tracking-wide text-gray-400">
+              {reportInfo.vsmeMode || 'Core'} · {currentGroup}
+            </div>
+
+            <div className="mt-0.5 min-w-0 truncate text-base font-semibold text-gray-900">
               {sectionDisplayTitle}
             </div>
-            <button
-              type="button"
-              onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-              className="ml-4 shrink-0 text-xs font-normal text-gray-500 hover:text-gray-700 hover:underline underline-offset-2"
-            >
-              Back to top
-            </button>
-          </div>
-          <div className={`px-3 pb-2 ${normalizedSectionCode === 'B1' ? 'text-sm' : 'text-xs'} ${normalizedSectionCode === 'B1' ? 'text-gray-500' : 'text-gray-600'}`}>
-            Answered: {sectionCompleteness.answered} · N/A: {sectionCompleteness.na} · Omitted: {sectionCompleteness.omitted} · Missing: {sectionCompleteness.missing} · {sectionCompleteness.pct}%
+
+            <div className="mt-2.5 flex items-center justify-between gap-3 text-xs text-gray-600">
+              <span className="min-w-0">
+                Answered {sectionCompleteness.answered} · N/A {sectionCompleteness.na} · Omitted {sectionCompleteness.omitted} · Missing {sectionCompleteness.missing}
+              </span>
+              <span className="shrink-0 text-gray-400">{sectionCompleteness.pct}%</span>
+            </div>
+            <div className="mt-1.5 h-1.5 rounded-full bg-gray-100 overflow-hidden">
+              <div
+                className="h-1.5 rounded-full bg-emerald-500 transition-all"
+                style={{ width: `${sectionCompleteness.pct}%` }}
+              />
+            </div>
           </div>
         </div>
 
@@ -14569,9 +14829,18 @@ export default function VsmeSectionClient() {
                       });
 
                       return (
-                        <div key={group.key} className="space-y-2 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
-                          <div className="flex items-center justify-between gap-2 border-b border-gray-100 px-1 pb-2">
-                            <div className="text-base font-semibold text-gray-900">{group.title}</div>
+                        <div
+                          key={group.key}
+                          data-active-context-root="subsidiaries"
+                          onClick={(e) => activateGroupedContainer(e, String(subsidiaryQuestions[0]?.question_id ?? '').trim() || null)}
+                          onFocusCapture={(e) => activateGroupedContainer(e, String(subsidiaryQuestions[0]?.question_id ?? '').trim() || null)}
+                          className={[
+                            'space-y-2 rounded-[10px] border bg-white px-3 py-2 transition-colors duration-150',
+                            activeContextRoot === 'subsidiaries' ? 'border-[#1D6340] shadow-[0_0_0_3px_#E3F0E8]' : 'border-[#DFE5E1]',
+                          ].join(' ')}
+                        >
+                          <div className="flex items-center justify-between gap-2 border-b border-[#DFE5E1] px-1 pb-2">
+                            <div className="text-[16px] leading-[24px] font-medium text-[#19201C]">{group.title}</div>
                             {subsidiaryNaQuestionId ? (
                               <NaToggle
                                 allowed={subsidiaryNaAllowed}
@@ -14611,7 +14880,7 @@ export default function VsmeSectionClient() {
                                       const qid = String(q?.question_id ?? '').trim();
                                       return qid ? instanceAnswers[qid]?.omitted_sensitive === true : false;
                                     });
-                                    const inputCls = 'h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400 outline-none focus:border-blue-400';
+                                    const inputCls = 'h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400 outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]';
 
                                     return (
                                       <div key={instance.id} className="space-y-2 rounded border border-gray-200 bg-gray-50 px-2 py-2">
@@ -14669,7 +14938,11 @@ export default function VsmeSectionClient() {
                                               const fieldLabel = String(q?.question_text ?? q?.title ?? '').trim();
 
                                               return (
-                                                <div key={`${instance.id}-${questionId}`} className="relative grid grid-cols-[minmax(120px,180px)_minmax(0,1fr)] items-center gap-x-3 py-1.5">
+                                                <div
+                                                  key={`${instance.id}-${questionId}`}
+                                                  data-question-id={questionId}
+                                                  className="relative grid grid-cols-[minmax(120px,180px)_minmax(0,1fr)] items-center gap-x-3 py-1.5"
+                                                >
                                                   <div className="pl-1 text-xs font-medium leading-snug text-gray-700">{fieldLabel}</div>
                                                   <div className="min-w-0">
                                                     <input
@@ -14722,9 +14995,18 @@ export default function VsmeSectionClient() {
 
                     if (isRepeatableSitesGroupForRender) {
                       return (
-                        <div key={group.key} className="space-y-2 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
-                          <div className="flex items-center justify-between gap-2 border-b border-gray-100 px-1 pb-2">
-                            <div className="text-base font-semibold text-gray-900">{group.title}</div>
+                        <div
+                          key={group.key}
+                          data-active-context-root="sites"
+                          onClick={(e) => activateGroupedContainer(e, String(siteQuestions[0]?.question_id ?? '').trim() || null)}
+                          onFocusCapture={(e) => activateGroupedContainer(e, String(siteQuestions[0]?.question_id ?? '').trim() || null)}
+                          className={[
+                            'space-y-2 rounded-[10px] border bg-white px-3 py-2 transition-colors duration-150',
+                            activeContextRoot === 'sites' ? 'border-[#1D6340] shadow-[0_0_0_3px_#E3F0E8]' : 'border-[#DFE5E1]',
+                          ].join(' ')}
+                        >
+                          <div className="flex items-center justify-between gap-2 border-b border-[#DFE5E1] px-1 pb-2">
+                            <div className="text-[16px] leading-[24px] font-medium text-[#19201C]">{group.title}</div>
                           </div>
 
                           <div className="px-1 text-xs leading-relaxed text-gray-500">
@@ -14823,11 +15105,15 @@ export default function VsmeSectionClient() {
                                           || normalizeDatapointId(q?.code) === 'COUNTRYOFSITE'
                                         );
                                         const fieldLabel = String(q.question_text ?? q.title ?? '').trim();
-                                        const inputCls = 'h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400 outline-none focus:border-blue-400';
-                                        const selectCls = 'h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded bg-white outline-none focus:border-blue-400';
+                                        const inputCls = 'h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400 outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]';
+                                        const selectCls = 'h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded bg-white outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]';
 
                                         return (
-                                          <div key={`${instance.id}-${questionId}`} className="relative grid grid-cols-[minmax(120px,180px)_minmax(0,1fr)] items-center gap-x-3 py-1.5">
+                                          <div
+                                            key={`${instance.id}-${questionId}`}
+                                            data-question-id={questionId}
+                                            className="relative grid grid-cols-[minmax(120px,180px)_minmax(0,1fr)] items-center gap-x-3 py-1.5"
+                                          >
                                             <div className="text-xs font-medium text-gray-700 pl-1 leading-snug">{fieldLabel}</div>
 
                                             <div className="min-w-0">
@@ -15013,12 +15299,15 @@ export default function VsmeSectionClient() {
                     }
 
                     return (
+                      // Phase 5C: the group wrapper is subordinate to the question
+                      // cards it holds -- no border/background/shadow of its own
+                      // (that would compete with the white bordered cards below),
+                      // just a muted label and the cards' own spacing.
                       <div key={group.key} className={[
-                        normalizedSectionCode === 'B1' ? 'space-y-1.5 rounded-lg border bg-white px-3 py-2' : 'space-y-3 rounded-xl border bg-white p-4 shadow-sm',
-                        normalizedSectionCode === 'B1' ? 'border-gray-300 border-l-[3px] border-l-blue-400' : 'border-gray-300',
+                        normalizedSectionCode === 'B1' ? 'space-y-1.5' : 'space-y-3',
                         isCompanySizeGroup ? 'mx-auto max-w-[640px]' : '',
                       ].join(' ')}>
-                        <div className="px-1 pb-2 text-base font-semibold text-gray-900 border-b border-gray-100">{group.title}</div>
+                        <div className="px-1 text-[13px] font-semibold uppercase tracking-wide text-[#566059]">{group.title}</div>
                         {shouldRenderPairLayout ? (
                           <ul className="grid grid-cols-1 md:grid-cols-2 gap-2 items-stretch">
                             {group.visibleQuestions.map((q: any, idx: number) => {
@@ -15356,9 +15645,9 @@ export default function VsmeSectionClient() {
                         }
 
                         return (
-                          <div key={block.key} className="mx-auto max-w-[640px] space-y-4 rounded-lg shadow border border-gray-200 border-l-[3px] border-l-blue-400 bg-white p-4">
-                            <div className="px-1 pb-2 border-b border-gray-100">
-                              <span className="text-sm font-semibold text-gray-900">Energy consumption</span>
+                          <div key={block.key} className="mx-auto max-w-[640px] space-y-4 rounded-[10px] shadow-[0_1px_2px_rgba(22,32,30,0.03)] border border-[#DFE5E1] bg-white p-4">
+                            <div className="px-1 pb-2 border-b border-[#DFE5E1]">
+                              <span className="text-[16px] leading-[24px] font-medium text-[#19201C]">Energy consumption</span>
                             </div>
                             <div className="text-sm font-medium text-gray-800">What was your total energy consumption during the reporting year?</div>
                             <div className="text-xs leading-5 text-gray-500">Include all energy used by your company during the reporting year (electricity, gas, district heating, fuels used on-site, etc.). If you have multiple sites, include all of them. If exact data are not available, a reasonable estimate based on utility bills or invoices is acceptable.</div>
@@ -15408,7 +15697,7 @@ export default function VsmeSectionClient() {
                                                   schedulePersistDetailRow(row.key);
                                                 }}
                                                 disabled={isBreakdownDisabled || row.isRowTotalMode}
-                                                className="w-full px-2 py-1 rounded border border-gray-300 bg-white text-gray-900 disabled:bg-slate-50 disabled:text-slate-500"
+                                                className="w-full px-2 py-1 rounded border border-gray-300 bg-white text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-slate-50 disabled:text-slate-500"
                                                 placeholder=""
                                               />
                                             </td>
@@ -15432,7 +15721,7 @@ export default function VsmeSectionClient() {
                                                   schedulePersistDetailRow(row.key);
                                                 }}
                                                 disabled={isBreakdownDisabled || row.isRowTotalMode}
-                                                className="w-full px-2 py-1 rounded border border-gray-300 bg-white text-gray-900 disabled:bg-slate-50 disabled:text-slate-500"
+                                                className="w-full px-2 py-1 rounded border border-gray-300 bg-white text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-slate-50 disabled:text-slate-500"
                                                 placeholder=""
                                               />
                                             </td>
@@ -15513,9 +15802,18 @@ export default function VsmeSectionClient() {
                                       <div className="relative rounded-md border border-slate-200 bg-slate-50 p-3 text-gray-900">
                                         {totalEnergyQuestionId ? (
                                           <div className="absolute top-3 right-3 z-20" data-question-options-root>
-                                            <button
-                                              type="button"
-                                              onClick={() => {
+                                            <AnswerStateActions
+                                              allowOmit={getAnswerStatePolicy(totalEnergyQuestion).allowOmit}
+                                              isOmitted={totalEnergySensitive}
+                                              onToggleOmit={() => {
+                                                if (!totalEnergySensitive) {
+                                                  setPendingSensitiveConfirmById((prev) => ({ ...prev, [totalEnergyQuestionId]: true }));
+                                                  return;
+                                                }
+                                                void toggleSensitive(totalEnergyQuestionId, !totalEnergySensitive);
+                                              }}
+                                              isMenuOpen={totalEnergyOptionsOpen && !showTotalEnergySensitiveConfirm}
+                                              onToggleMenuOpen={() => {
                                                 setOpenQuestionOptionsId((current) => {
                                                   const nextOpen = current === totalEnergyQuestionId ? null : totalEnergyQuestionId;
                                                   if (nextOpen !== totalEnergyQuestionId) {
@@ -15524,31 +15822,9 @@ export default function VsmeSectionClient() {
                                                   return nextOpen;
                                                 });
                                               }}
-                                              className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
-                                              aria-label="Question options"
-                                              title="Question options"
-                                            >
-                                              <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
-                                                <span className="h-1 w-1 rounded-full bg-current" />
-                                                <span className="h-1 w-1 rounded-full bg-current" />
-                                                <span className="h-1 w-1 rounded-full bg-current" />
-                                              </span>
-                                            </button>
-                                            {totalEnergyOptionsOpen && !showTotalEnergySensitiveConfirm ? (
-                                              <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                                                <OmitMenuAction
-                                                  allowed={getAnswerStatePolicy(totalEnergyQuestion).allowOmit}
-                                                  isOmitted={totalEnergySensitive}
-                                                  onToggle={() => {
-                                                    if (!totalEnergySensitive) {
-                                                      setPendingSensitiveConfirmById((prev) => ({ ...prev, [totalEnergyQuestionId]: true }));
-                                                      return;
-                                                    }
-                                                    void toggleSensitive(totalEnergyQuestionId, !totalEnergySensitive);
-                                                  }}
-                                                />
-                                              </div>
-                                            ) : null}
+                                              showNa={false}
+                                              menuLabel="Question options"
+                                            />
                                           </div>
                                         ) : null}
                                         {showTotalEnergySensitiveConfirm ? (
@@ -15609,7 +15885,7 @@ export default function VsmeSectionClient() {
                                                       }));
                                                     }}
                                                     onBlur={(e) => saveAnswer(totalEnergyQuestionId, totalEnergyQuestion?.answer_type ?? 'number', e.target.value)}
-                                                    className="h-8 flex-1 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400"
+                                                    className="h-8 flex-1 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                                                     placeholder=""
                                                   />,
                                                   { shellClassName: 'bg-transparent text-slate-800 border-0 p-0', unitLabel },
@@ -15724,8 +16000,8 @@ export default function VsmeSectionClient() {
                         const fmtIntensity = (v: number) => formatNumericDisplay(v);
 
                         return (
-                          <div key={block.key} className="mx-auto max-w-[640px] space-y-4 rounded-lg shadow border border-gray-200 border-l-[3px] border-l-blue-400 bg-white p-4">
-                            <div className="px-1 pb-2 border-b border-gray-100"><span className="text-sm font-semibold text-gray-900">Scope 1 and Scope 2 GHG emissions</span></div>
+                          <div key={block.key} className="mx-auto max-w-[640px] space-y-4 rounded-[10px] shadow-[0_1px_2px_rgba(22,32,30,0.03)] border border-[#DFE5E1] bg-white p-4">
+                            <div className="px-1 pb-2 border-b border-[#DFE5E1]"><span className="text-[16px] leading-[24px] font-medium text-[#19201C]">Scope 1 and Scope 2 GHG emissions</span></div>
 
                             {scope1Question ? (
                               <div className="pt-1">
@@ -15794,38 +16070,24 @@ export default function VsmeSectionClient() {
                                           <div className="text-sm font-medium text-gray-800">{formatB3ComputedLabel(item.title)}</div>
                                           {item.questionId ? (
                                             <div className="flex items-center gap-2 shrink-0">
-                                              <div className="relative shrink-0" data-question-options-root>
-                                                <button
-                                                  type="button"
-                                                  onClick={() => {
-                                                    setOpenQuestionOptionsId((current) => {
-                                                      const nextOpen = current === item.questionId ? null : item.questionId;
-                                                      if (nextOpen !== item.questionId) { setPendingSensitiveConfirmById((prev) => ({ ...prev, [item.questionId]: false })); }
-                                                      return nextOpen;
-                                                    });
-                                                  }}
-                                                  className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
-                                                  aria-label="Question options" title="Question options"
-                                                >
-                                                  <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
-                                                    <span className="h-1 w-1 rounded-full bg-current" />
-                                                    <span className="h-1 w-1 rounded-full bg-current" />
-                                                    <span className="h-1 w-1 rounded-full bg-current" />
-                                                  </span>
-                                                </button>
-                                                {totalOptionsOpen && !showTotalConfirm ? (
-                                                  <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                                                    <OmitMenuAction
-                                                      allowed={itemAnswerStatePolicy.allowOmit}
-                                                      isOmitted={isSensitive}
-                                                      onToggle={() => {
-                                                        if (!isSensitive && isNa) { setPendingSensitiveConfirmById((prev) => ({ ...prev, [item.questionId]: true })); return; }
-                                                        void toggleSensitive(item.questionId, !isSensitive);
-                                                      }}
-                                                    />
-                                                  </div>
-                                                ) : null}
-                                              </div>
+                                              <AnswerStateActions
+                                                allowOmit={itemAnswerStatePolicy.allowOmit}
+                                                isOmitted={isSensitive}
+                                                onToggleOmit={() => {
+                                                  if (!isSensitive && isNa) { setPendingSensitiveConfirmById((prev) => ({ ...prev, [item.questionId]: true })); return; }
+                                                  void toggleSensitive(item.questionId, !isSensitive);
+                                                }}
+                                                isMenuOpen={totalOptionsOpen && !showTotalConfirm}
+                                                onToggleMenuOpen={() => {
+                                                  setOpenQuestionOptionsId((current) => {
+                                                    const nextOpen = current === item.questionId ? null : item.questionId;
+                                                    if (nextOpen !== item.questionId) { setPendingSensitiveConfirmById((prev) => ({ ...prev, [item.questionId]: false })); }
+                                                    return nextOpen;
+                                                  });
+                                                }}
+                                                showNa={false}
+                                                menuLabel="Question options"
+                                              />
                                             </div>
                                           ) : null}
                                         </div>
@@ -15836,10 +16098,11 @@ export default function VsmeSectionClient() {
                                           <div className="mt-2 flex items-center gap-3">
                                             <div className="text-xs text-gray-700 font-medium leading-relaxed flex-1">Marked as Not applicable (answer preserved)</div>
                                             {item.questionId ? (
-                                              <NaToggle
-                                                allowed={itemAnswerStatePolicy.allowNa}
-                                                checked={isNa}
-                                                onChange={(nextChecked) => void toggleNA(item.questionId, nextChecked)}
+                                              <AnswerStateActions
+                                                allowNa={itemAnswerStatePolicy.allowNa}
+                                                isNa={isNa}
+                                                onToggleNa={(nextChecked) => void toggleNA(item.questionId, nextChecked)}
+                                                showMenu={false}
                                               />
                                             ) : null}
                                           </div>
@@ -15856,10 +16119,11 @@ export default function VsmeSectionClient() {
                                               </div>
                                               {item.questionId ? (
                                                 <div className="ml-auto">
-                                                  <NaToggle
-                                                    allowed={itemAnswerStatePolicy.allowNa}
-                                                    checked={isNa}
-                                                    onChange={(nextChecked) => void toggleNA(item.questionId, nextChecked)}
+                                                  <AnswerStateActions
+                                                    allowNa={itemAnswerStatePolicy.allowNa}
+                                                    isNa={isNa}
+                                                    onToggleNa={(nextChecked) => void toggleNA(item.questionId, nextChecked)}
+                                                    showMenu={false}
                                                   />
                                                 </div>
                                               ) : null}
@@ -15909,38 +16173,24 @@ export default function VsmeSectionClient() {
                                           <div className="text-sm font-medium text-gray-800">{item.title}</div>
                                           {item.questionId ? (
                                             <div className="flex items-center gap-2 shrink-0">
-                                              <div className="relative shrink-0" data-question-options-root>
-                                                <button
-                                                  type="button"
-                                                  onClick={() => {
-                                                    setOpenQuestionOptionsId((current) => {
-                                                      const nextOpen = current === item.questionId ? null : item.questionId;
-                                                      if (nextOpen !== item.questionId) { setPendingSensitiveConfirmById((prev) => ({ ...prev, [item.questionId]: false })); }
-                                                      return nextOpen;
-                                                    });
-                                                  }}
-                                                  className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
-                                                  aria-label="Question options" title="Question options"
-                                                >
-                                                  <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
-                                                    <span className="h-1 w-1 rounded-full bg-current" />
-                                                    <span className="h-1 w-1 rounded-full bg-current" />
-                                                    <span className="h-1 w-1 rounded-full bg-current" />
-                                                  </span>
-                                                </button>
-                                                {intensityOptionsOpen && !showIntensityConfirm ? (
-                                                  <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                                                    <OmitMenuAction
-                                                      allowed={itemAnswerStatePolicy.allowOmit}
-                                                      isOmitted={isSensitive}
-                                                      onToggle={() => {
-                                                        if (!isSensitive && isNa) { setPendingSensitiveConfirmById((prev) => ({ ...prev, [item.questionId]: true })); return; }
-                                                        void toggleSensitive(item.questionId, !isSensitive);
-                                                      }}
-                                                    />
-                                                  </div>
-                                                ) : null}
-                                              </div>
+                                              <AnswerStateActions
+                                                allowOmit={itemAnswerStatePolicy.allowOmit}
+                                                isOmitted={isSensitive}
+                                                onToggleOmit={() => {
+                                                  if (!isSensitive && isNa) { setPendingSensitiveConfirmById((prev) => ({ ...prev, [item.questionId]: true })); return; }
+                                                  void toggleSensitive(item.questionId, !isSensitive);
+                                                }}
+                                                isMenuOpen={intensityOptionsOpen && !showIntensityConfirm}
+                                                onToggleMenuOpen={() => {
+                                                  setOpenQuestionOptionsId((current) => {
+                                                    const nextOpen = current === item.questionId ? null : item.questionId;
+                                                    if (nextOpen !== item.questionId) { setPendingSensitiveConfirmById((prev) => ({ ...prev, [item.questionId]: false })); }
+                                                    return nextOpen;
+                                                  });
+                                                }}
+                                                showNa={false}
+                                                menuLabel="Question options"
+                                              />
                                             </div>
                                           ) : null}
                                         </div>
@@ -15950,10 +16200,11 @@ export default function VsmeSectionClient() {
                                           <div className="mt-2 flex items-center gap-3">
                                             <div className="text-xs text-gray-700 font-medium leading-relaxed flex-1">Marked as Not applicable (answer preserved)</div>
                                             {item.questionId ? (
-                                              <NaToggle
-                                                allowed={itemAnswerStatePolicy.allowNa}
-                                                checked={isNa}
-                                                onChange={(nextChecked) => void toggleNA(item.questionId, nextChecked)}
+                                              <AnswerStateActions
+                                                allowNa={itemAnswerStatePolicy.allowNa}
+                                                isNa={isNa}
+                                                onToggleNa={(nextChecked) => void toggleNA(item.questionId, nextChecked)}
+                                                showMenu={false}
                                               />
                                             ) : null}
                                           </div>
@@ -15968,10 +16219,11 @@ export default function VsmeSectionClient() {
                                               </div>
                                               {item.questionId ? (
                                                 <div className="ml-auto">
-                                                  <NaToggle
-                                                    allowed={itemAnswerStatePolicy.allowNa}
-                                                    checked={isNa}
-                                                    onChange={(nextChecked) => void toggleNA(item.questionId, nextChecked)}
+                                                  <AnswerStateActions
+                                                    allowNa={itemAnswerStatePolicy.allowNa}
+                                                    isNa={isNa}
+                                                    onToggleNa={(nextChecked) => void toggleNA(item.questionId, nextChecked)}
+                                                    showMenu={false}
                                                   />
                                                 </div>
                                               ) : null}
@@ -16035,8 +16287,8 @@ export default function VsmeSectionClient() {
 
                         runningIndex += 2;
                         return (
-                          <div key={block.key} className="space-y-3 rounded-xl border border-gray-300 bg-white p-4 shadow-sm">
-                            <div className="px-1 pb-2 text-base font-semibold text-gray-900 border-b border-gray-100">{block.title}</div>
+                          <div key={block.key} className="space-y-3 rounded-xl border border-[#DFE5E1] bg-white p-4 shadow-sm">
+                            <div className="px-1 pb-2 text-[16px] leading-[24px] font-medium text-[#19201C] border-b border-[#DFE5E1]">{block.title}</div>
                             <ul className="grid grid-cols-1 md:grid-cols-2 gap-2 items-stretch">
                               {totalItems.map((item, idx) => (
                                 <li key={`${block.key}-${idx}`} className="h-full rounded-md border border-emerald-200 bg-emerald-50/40 p-3 text-gray-900">
@@ -16171,6 +16423,12 @@ export default function VsmeSectionClient() {
                       companyInfoQuestions.push(q);
                     }
 
+                    // Phase 5E.2B: real default question for a background/header
+                    // click on the Company Information card -- the first question
+                    // in this exact array, i.e. the same order the rows below
+                    // render in. Never a synthetic id.
+                    const companyInfoDefaultQuestionId = String(companyInfoQuestions[0]?.question_id ?? '').trim() || null;
+
                     const visibleGroupsWithoutCompanyInfo = visibleGroups
                       .map((group) => ({
                         ...group,
@@ -16186,9 +16444,19 @@ export default function VsmeSectionClient() {
                     let runningIndex = 0;
 
                     const companyInfoBlock = companyInfoQuestions.length > 0 ? (
-                      <div className="space-y-1.5 rounded-lg border border-gray-200 border-l-[3px] border-l-blue-400 bg-white px-3 py-2 shadow">
-                        <div className="mb-2.5 border-b border-gray-100 pb-2">
-                          <div className="text-base font-semibold text-gray-900">Company information</div>
+                      <div
+                        data-active-context-root="company-info"
+                        onClick={(e) => activateGroupedContainer(e, companyInfoDefaultQuestionId)}
+                        onFocusCapture={(e) => activateGroupedContainer(e, companyInfoDefaultQuestionId)}
+                        className={[
+                          'space-y-1.5 rounded-[10px] border bg-white px-3 py-2 transition-colors duration-150',
+                          activeContextRoot === 'company-info'
+                            ? 'border-[#1D6340] shadow-[0_0_0_3px_#E3F0E8]'
+                            : 'border-[#DFE5E1] shadow-[0_1px_2px_rgba(22,32,30,0.03)]',
+                        ].join(' ')}
+                      >
+                        <div className="mb-2.5 border-b border-[#DFE5E1] pb-2">
+                          <div className="text-[16px] leading-[24px] font-medium text-[#19201C]">Company information</div>
                           <div className="mt-1 text-xs text-gray-500">Please provide basic information about your company below.</div>
                         </div>
                         <ul>
@@ -16234,9 +16502,21 @@ export default function VsmeSectionClient() {
                                 : (String(a.value_text ?? '').trim() || '—');
 
                             return (
-                              <div key={`b1-company-info-${questionId || idx}`} className="relative grid grid-cols-[minmax(270px,390px)_minmax(0,1fr)] items-center gap-x-4 py-1.5 border-b border-gray-200">
-                                  <div className={["row-span-2 pl-2 flex items-baseline text-sm font-medium", isNa ? 'text-slate-500' : 'text-gray-900'].join(' ')}>
-                                    <span className="mr-2 min-w-[3rem] shrink-0 text-[11px] font-medium leading-none text-gray-500">{runningIndex + idx + 1}/{total}</span>
+                              <div
+                                key={`b1-company-info-${questionId || idx}`}
+                                data-question-id={questionId}
+                                className="relative grid grid-cols-[minmax(270px,390px)_minmax(0,1fr)] items-center gap-x-4 py-1.5 border-b border-gray-200">
+                                  {/* Phase 6B.1A: items-start (not items-baseline) so the icon, number
+                                      and title all anchor to the top of the first text line -- stable
+                                      for both single-line and wrapped titles, with no per-row pixel
+                                      offset needed. The number's min-width was 3rem (48px), far wider
+                                      than "1/24" ever needs, which read as an oversized gap before the
+                                      title -- tightened to fit realistic content with a small margin. */}
+                                  <div className={["row-span-2 pl-2 flex items-start text-sm font-medium", isNa ? 'text-slate-500' : 'text-gray-900'].join(' ')}>
+                                    <span className="mr-1.5 flex w-[18px] shrink-0 items-center">
+                                      <QuestionStatusIcon status={getQuestionStatus(a)} />
+                                    </span>
+                                    <span className="mr-1.5 min-w-[2.25rem] shrink-0 text-[11px] font-medium leading-none text-gray-500">{runningIndex + idx + 1}/{total}</span>
                                     <span>{String((q as any)?.question_text ?? (q as any)?.title ?? 'Untitled question')}</span>
                                   </div>
 
@@ -16273,7 +16553,7 @@ export default function VsmeSectionClient() {
                                                     }
                                                   }}
                                                   onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
-                                                  className="w-full min-h-[88px] px-2.5 py-2 text-xs text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400 resize-y"
+                                                  className="w-full min-h-[88px] px-2.5 py-2 text-xs text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400 resize-y focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                                                   placeholder={getPlaceholder(q, a)}
                                                   disabled={isReadOnly}
                                                 />
@@ -16292,7 +16572,7 @@ export default function VsmeSectionClient() {
                                                     }
                                                   }}
                                                   onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
-                                                  className="h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400"
+                                                  className="h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                                                   autoComplete="off"
                                                   placeholder={getPlaceholder(q, a)}
                                                   disabled={isReadOnly}
@@ -16307,7 +16587,7 @@ export default function VsmeSectionClient() {
                                                   value="No"
                                                   readOnly
                                                   disabled
-                                                  className="h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded bg-white"
+                                                  className="h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded bg-white focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                                                 />
                                               ) : (
                                                 <select
@@ -16323,7 +16603,7 @@ export default function VsmeSectionClient() {
                                                     }));
                                                     void saveAnswer(questionId, q.answer_type, v);
                                                   }}
-                                                  className="h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded bg-white"
+                                                  className="h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded bg-white focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                                                   disabled={isReadOnly}
                                                 >
                                                   <option value="">— Select —</option>
@@ -16345,7 +16625,7 @@ export default function VsmeSectionClient() {
                                                     }));
                                                   }}
                                                   onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
-                                                  className="h-8 flex-1 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400"
+                                                  className="h-8 flex-1 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                                                   placeholder={getPlaceholder(q, a)}
                                                   disabled={isReadOnly}
                                                 />
@@ -16365,7 +16645,7 @@ export default function VsmeSectionClient() {
                                                   }));
                                                 }}
                                                 onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
-                                                className="h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded"
+                                                className="h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                                                 disabled={isReadOnly}
                                               />
                                             )}
@@ -16387,7 +16667,7 @@ export default function VsmeSectionClient() {
                                                       }
                                                       void saveAnswer(questionId, q.answer_type, v);
                                                     }}
-                                                    className="h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded"
+                                                    className="h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                                                     autoComplete="off"
                                                     placeholder="Type…"
                                                     disabled={isReadOnly}
@@ -16406,7 +16686,7 @@ export default function VsmeSectionClient() {
                                                       }
                                                       void saveAnswer(questionId, q.answer_type, v);
                                                     }}
-                                                    className="h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded bg-white"
+                                                    className="h-8 w-full px-2.5 py-1 text-xs text-gray-900 border border-gray-300 rounded bg-white focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                                                     disabled={isReadOnly}
                                                   >
                                                     <option value="">— Select —</option>
@@ -16426,9 +16706,18 @@ export default function VsmeSectionClient() {
                                       </div>
 
                                       <div className="relative shrink-0 self-center" data-question-options-root>
-                                        <button
-                                          type="button"
-                                          onClick={() => {
+                                        <AnswerStateActions
+                                          allowOmit={answerStatePolicy.allowOmit}
+                                          isOmitted={isSensitive}
+                                          onToggleOmit={() => {
+                                            if (!isSensitive && isNa) {
+                                              setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
+                                              return;
+                                            }
+                                            void toggleSensitive(questionId, !isSensitive);
+                                          }}
+                                          isMenuOpen={optionsMenuIsOpen && !showSensitiveConfirm}
+                                          onToggleMenuOpen={() => {
                                             setOpenQuestionOptionsId((current) => {
                                               const nextOpen = current === questionId ? null : questionId;
                                               if (nextOpen !== questionId) {
@@ -16437,31 +16726,9 @@ export default function VsmeSectionClient() {
                                               return nextOpen;
                                             });
                                           }}
-                                          className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
-                                          aria-label="Question options"
-                                          title="Question options"
-                                        >
-                                          <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
-                                            <span className="h-1 w-1 rounded-full bg-current" />
-                                            <span className="h-1 w-1 rounded-full bg-current" />
-                                            <span className="h-1 w-1 rounded-full bg-current" />
-                                          </span>
-                                        </button>
-                                        {optionsMenuIsOpen && !showSensitiveConfirm ? (
-                                          <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                                            <OmitMenuAction
-                                              allowed={answerStatePolicy.allowOmit}
-                                              isOmitted={isSensitive}
-                                              onToggle={() => {
-                                                if (!isSensitive && isNa) {
-                                                  setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
-                                                  return;
-                                                }
-                                                void toggleSensitive(questionId, !isSensitive);
-                                              }}
-                                            />
-                                          </div>
-                                        ) : null}
+                                          showNa={false}
+                                          menuLabel="Question options"
+                                        />
                                       </div>
 
                                     {showSensitiveConfirm ? (
@@ -16557,11 +16824,17 @@ export default function VsmeSectionClient() {
                     });
 
                     const renderedSubsidiariesBlock = subsidiariesStandalone.length > 0 && !subsidiaryGroup ? (
-                      <div className={[
-                        normalizedSectionCode === 'B1' ? 'space-y-1.5 rounded-lg border bg-white px-3 py-2' : 'space-y-3 rounded-xl border bg-white p-4 shadow-sm',
-                        normalizedSectionCode === 'B1' ? 'border-gray-300 border-l-[3px] border-l-blue-400' : 'border-gray-300',
-                      ].join(' ')}>
-                        <div className="flex items-center justify-between gap-2 px-1 pb-2 text-base font-semibold text-gray-900 border-b border-gray-100">
+                      <div
+                        data-active-context-root="subsidiaries"
+                        onClick={(e) => activateGroupedContainer(e, String(subsidiaryNameQuestion?.question_id ?? subsidiaryAddressQuestion?.question_id ?? '').trim() || null)}
+                        onFocusCapture={(e) => activateGroupedContainer(e, String(subsidiaryNameQuestion?.question_id ?? subsidiaryAddressQuestion?.question_id ?? '').trim() || null)}
+                        className={[
+                          normalizedSectionCode === 'B1' ? 'space-y-1.5 rounded-lg border bg-white px-3 py-2' : 'space-y-3 rounded-xl border bg-white p-4 shadow-sm',
+                          'transition-colors duration-150',
+                          activeContextRoot === 'subsidiaries' ? 'border-[#1D6340] shadow-[0_0_0_3px_#E3F0E8]' : 'border-[#DFE5E1]',
+                        ].join(' ')}
+                      >
+                        <div className="flex items-center justify-between gap-2 px-1 pb-2 text-[16px] leading-[24px] font-medium text-[#19201C] border-b border-[#DFE5E1]">
                           <div>Subsidiaries</div>
                           <button
                             type="button"
@@ -16605,6 +16878,7 @@ export default function VsmeSectionClient() {
                                         inlineRow: true,
                                         inlineLabel: 'Subsidiary name',
                                         inlineStateKey: nameInlineStateKey,
+                                        suppressActiveBorder: true,
                                       })
                                     : null}
 
@@ -16615,6 +16889,7 @@ export default function VsmeSectionClient() {
                                         inlineRow: true,
                                         inlineLabel: 'Registered address',
                                         inlineStateKey: addressInlineStateKey,
+                                        suppressActiveBorder: true,
                                       })
                                     : null}
                                 </ul>
@@ -16651,32 +16926,17 @@ export default function VsmeSectionClient() {
                     };
 
                     const naceQuestionOptionsMenu = naceQuestionId ? (
-                      <div className="relative shrink-0" data-question-options-root>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setOpenQuestionOptionsId((current) => (current === naceQuestionId ? null : naceQuestionId));
-                          }}
-                          className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
-                          aria-label="Question options"
-                          title="Question options"
-                        >
-                          <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
-                            <span className="h-1 w-1 rounded-full bg-current" />
-                            <span className="h-1 w-1 rounded-full bg-current" />
-                            <span className="h-1 w-1 rounded-full bg-current" />
-                          </span>
-                        </button>
-                        {naceOptionsMenuIsOpen ? (
-                          <div className="absolute right-0 z-50 mt-1 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                            <OmitMenuAction
-                              allowed={getAnswerStatePolicy(naceQuestion).allowOmit}
-                              isOmitted={isNaceSensitive}
-                              onToggle={() => void toggleSensitive(naceQuestionId, !isNaceSensitive)}
-                            />
-                          </div>
-                        ) : null}
-                      </div>
+                      <AnswerStateActions
+                        allowOmit={getAnswerStatePolicy(naceQuestion).allowOmit}
+                        isOmitted={isNaceSensitive}
+                        onToggleOmit={() => void toggleSensitive(naceQuestionId, !isNaceSensitive)}
+                        isMenuOpen={naceOptionsMenuIsOpen}
+                        onToggleMenuOpen={() => {
+                          setOpenQuestionOptionsId((current) => (current === naceQuestionId ? null : naceQuestionId));
+                        }}
+                        showNa={false}
+                        menuLabel="Question options"
+                      />
                     ) : null;
 
                     const naceHasAdditionalRows = b1NaceRows.length >= 1;
@@ -16694,15 +16954,37 @@ export default function VsmeSectionClient() {
                     };
 
                     const renderedNaceBlock = naceQuestion ? (
-                      <div className="relative isolate space-y-1.5 rounded-lg border border-gray-200 border-l-[3px] border-l-blue-400 bg-white px-3 py-2 shadow">
-                        <div className="grid grid-cols-[50px_minmax(0,1fr)_36px] gap-x-2 items-start">
-                          <div className="col-start-1 row-start-1 pt-0.5">
-                            <span className="mr-2 min-w-[3rem] shrink-0 text-[11px] font-medium leading-none text-gray-500">{naceQuestionIndex + 1}/{total}</span>
+                      <div
+                        data-active-context-root="nace"
+                        onClick={() => { if (naceQuestionId) setActiveQuestionId(naceQuestionId); }}
+                        onFocusCapture={() => { if (naceQuestionId) setActiveQuestionId(naceQuestionId); }}
+                        className={[
+                          'relative isolate space-y-1.5 rounded-[10px] border bg-white px-3 py-2 transition-colors duration-150',
+                          activeContextRoot === 'nace'
+                            ? 'border-[#1D6340] shadow-[0_0_0_3px_#E3F0E8]'
+                            : 'border-[#DFE5E1] shadow-[0_1px_2px_rgba(22,32,30,0.03)]',
+                        ].join(' ')}
+                      >
+                        {/* Phase 6B.1A: the number column was a fixed 50px track plus an 8px
+                            gap to the title -- "1/24" never needs close to 50px, so most of
+                            that track was dead space read as an oversized gap. Auto-sizing the
+                            column and tightening the gap matches the same tight icon/number/
+                            title rhythm now used in Company Information, without converting
+                            this grid into that row's flex structure (menu column still needs
+                            its own fixed track). items-start (unchanged) already anchors every
+                            column to the top of the first text line; the per-column pt-0.5
+                            nudges are dropped in favor of that, for the same reason. */}
+                        <div className="grid grid-cols-[18px_auto_minmax(0,1fr)_36px] gap-x-1.5 items-start">
+                          <div className="col-start-1 row-start-1 flex w-[18px] shrink-0 items-center">
+                            <QuestionStatusIcon status={getQuestionStatus(naceAnswer)} />
                           </div>
-                          <div className="col-start-2 row-start-1 min-w-0">
+                          <div className="col-start-2 row-start-1">
+                            <span className="text-[11px] font-medium leading-none text-gray-500 whitespace-nowrap">{naceQuestionIndex + 1}/{total}</span>
+                          </div>
+                          <div className="col-start-3 row-start-1 min-w-0">
                             <span className="text-sm font-medium text-gray-800">{naceQuestionText}</span>
                           </div>
-                          <div className="col-start-3 row-start-1 flex items-center justify-end">
+                          <div className="col-start-4 row-start-1 flex items-center justify-end">
                             {naceQuestionOptionsMenu}
                           </div>
                         </div>
@@ -17219,7 +17501,7 @@ export default function VsmeSectionClient() {
                     const b5TableBlock = b5Loading ? (
                       <div className="mx-auto max-w-[640px] p-4 text-center text-sm text-gray-500">Loading B5 data...</div>
                     ) : (
-                      <div className="mx-auto max-w-[640px] mt-4 mb-6 rounded-lg shadow border border-gray-200 border-l-[3px] border-l-blue-400 bg-white p-4">
+                      <div className="mx-auto max-w-[640px] mt-4 mb-6 rounded-[10px] shadow-[0_1px_2px_rgba(22,32,30,0.03)] border border-[#DFE5E1] bg-white p-4">
                         <div className="mb-3">
                           <h3 className="text-sm font-semibold text-gray-900">Biodiversity-Sensitive Sites</h3>
                         </div>
@@ -17294,7 +17576,7 @@ export default function VsmeSectionClient() {
                                               void saveB5Row(row, { linkedSiteInstanceId: nextId, linkedSiteLabel: nextLabel ?? null });
                                             }}
                                             disabled={row.isOmitted || b5LinkedSiteOptions.length === 0 || rowHasNoAvailableSites}
-                                            className="w-full px-2 py-1 border border-gray-300 rounded text-xs disabled:bg-gray-50 disabled:text-gray-500"
+                                            className="w-full px-2 py-1 border border-gray-300 rounded text-xs focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-gray-50 disabled:text-gray-500"
                                           >
                                             <option value="">{rowHasNoAvailableSites ? 'No available sites' : 'Select site'}</option>
                                             {rowSiteOptions.map((opt) => (
@@ -17314,7 +17596,7 @@ export default function VsmeSectionClient() {
                                               void saveB5Row(row, { area: newArea });
                                             }}
                                             disabled={row.isOmitted}
-                                            className="w-full px-2 py-1 border border-gray-300 rounded text-xs disabled:bg-gray-50 disabled:text-gray-500"
+                                            className="w-full px-2 py-1 border border-gray-300 rounded text-xs focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-gray-50 disabled:text-gray-500"
                                           />
                                           </td>
                                           <td className="px-2 py-2 border-b border-gray-200">
@@ -17326,7 +17608,7 @@ export default function VsmeSectionClient() {
                                               void saveB5Row(row, { relationChoice: newChoice || null });
                                             }}
                                             disabled={row.isOmitted}
-                                            className="w-full px-2 py-1 border border-gray-300 rounded text-xs disabled:bg-gray-50 disabled:text-gray-500"
+                                            className="w-full px-2 py-1 border border-gray-300 rounded text-xs focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-gray-50 disabled:text-gray-500"
                                           >
                                             <option value="">Select...</option>
                                             <option value="in">In biodiversity-sensitive area</option>
@@ -17432,8 +17714,8 @@ export default function VsmeSectionClient() {
 
                     const remainingB5Block = remainingB5Questions.length > 0 ? (
                       <div className="mx-auto mt-6 max-w-[640px]">
-                        <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
-                          <div className="border-b border-gray-100 px-1 pb-2 text-base font-semibold text-gray-900">Land use</div>
+                        <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2">
+                          <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] font-medium text-[#19201C]">Land use</div>
                           <p className="px-1 text-xs leading-5 text-gray-500">Land use disclosures are optional. For any information you choose not to report, mark the relevant disclosure as Not applicable.</p>
                           <ul className="m-0 list-none space-y-2 p-0">
                             {remainingB5Questions.map((q: any, idx: number) => renderQuestionCard(
@@ -17513,8 +17795,8 @@ export default function VsmeSectionClient() {
                     const renderB6Block = (title: string, questions: any[]) => {
                       if (questions.length === 0) return null;
                       return (
-                        <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
-                          <div className="border-b border-gray-100 px-1 pb-2 text-base font-semibold text-gray-900">{title}</div>
+                        <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2">
+                          <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] font-medium text-[#19201C]">{title}</div>
                           <ul className="space-y-2">
                             {questions.map((q: any) => {
                               const questionId = String((q as any)?.question_id ?? '').trim();
@@ -17710,7 +17992,7 @@ export default function VsmeSectionClient() {
                               }));
                               void saveAnswer(questionId, question.answer_type, v);
                             }}
-                            className="h-8 w-[128px] rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                            className="h-8 w-[128px] rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                           >
                             <option value="">— Select —</option>
                             <option value="true">Yes</option>
@@ -17729,7 +18011,6 @@ export default function VsmeSectionClient() {
                       const parentAnswer = answersById[questionId] ?? {};
                       const isNa = parentAnswer.na === true;
                       const isSensitive = parentAnswer.omitted_sensitive === true;
-                      const optionsMenuIsOpen = openQuestionOptionsId === questionId;
                       const showSensitiveConfirm = pendingSensitiveConfirmById[questionId] === true;
                       const answerStatePolicy = getAnswerStatePolicy(parentQuestion);
 
@@ -17743,43 +18024,18 @@ export default function VsmeSectionClient() {
                             />
                           ) : <span className="text-xs text-gray-400">—</span>}
 
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setOpenQuestionOptionsId((current) => {
-                                const nextOpen = current === questionId ? null : questionId;
-                                if (nextOpen !== questionId) {
-                                  setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
-                                }
-                                return nextOpen;
-                              });
+                          <AnswerStateActions
+                            allowOmit={answerStatePolicy.allowOmit}
+                            isOmitted={isSensitive}
+                            onToggleOmit={() => {
+                              if (!isSensitive && isNa) {
+                                setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
+                                return;
+                              }
+                              void toggleSensitive(questionId, !isSensitive);
                             }}
-                            className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
-                            aria-label="Question options"
-                            title="Question options"
-                          >
-                            <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
-                              <span className="h-1 w-1 rounded-full bg-current" />
-                              <span className="h-1 w-1 rounded-full bg-current" />
-                              <span className="h-1 w-1 rounded-full bg-current" />
-                            </span>
-                          </button>
-
-                          {optionsMenuIsOpen && !showSensitiveConfirm ? (
-                            <div className="absolute right-0 top-8 z-50 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg text-left">
-                              <OmitMenuAction
-                                allowed={answerStatePolicy.allowOmit}
-                                isOmitted={isSensitive}
-                                onToggle={() => {
-                                  if (!isSensitive && isNa) {
-                                    setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
-                                    return;
-                                  }
-                                  void toggleSensitive(questionId, !isSensitive);
-                                }}
-                              />
-                            </div>
-                          ) : null}
+                            showNa={false}
+                          />
 
                           {answerStatePolicy.allowOmit && showSensitiveConfirm ? (
                             <div className="absolute right-0 top-8 z-50 w-[260px] rounded-md border border-gray-200 bg-white p-3 shadow-lg text-left" data-question-options-root>
@@ -17807,9 +18063,9 @@ export default function VsmeSectionClient() {
                     };
 
                     const policyPilotBlock = topicRows.length > 0 ? (
-                      <div className="relative left-1/2 w-[min(940px,calc(100vw-2rem))] max-w-4xl -translate-x-1/2 space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2 lg:left-0 lg:translate-x-0 lg:w-[min(896px,calc(50vw+160px))]">
-                        <div className="px-1 pb-2 border-b border-gray-100">
-                          <div className="text-base font-semibold text-gray-900">Sustainability policies and practices</div>
+                      <div className="relative left-1/2 w-[min(940px,calc(100vw-2rem))] max-w-4xl -translate-x-1/2 space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2 xl:left-0 xl:translate-x-0 xl:w-[min(896px,calc(100vw-380px))] 2xl:w-[660px]">
+                        <div className="px-1 pb-2 border-b border-[#DFE5E1]">
+                          <div className="text-[16px] leading-[24px] font-medium text-[#19201C]">Sustainability policies and practices</div>
                           <div className="mt-1 text-xs text-gray-500">
                             Indicate whether your company has policies, practices, or initiatives related to each sustainability topic. If yes, provide additional details.
                           </div>
@@ -18125,9 +18381,9 @@ export default function VsmeSectionClient() {
                     };
 
                     const b4MainCard = (
-                      <div className="mx-auto w-full max-w-[720px] space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2 lg:ml-0 lg:mr-0">
-                        <div className="px-1 pb-2 border-b border-gray-100">
-                          <div className="text-base font-semibold text-gray-900">Pollutants emitted to air, water and soil</div>
+                      <div className="mx-auto w-full max-w-[720px] space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2 xl:ml-0 xl:mr-0">
+                        <div className="px-1 pb-2 border-b border-[#DFE5E1]">
+                          <div className="text-[16px] leading-[24px] font-medium text-[#19201C]">Pollutants emitted to air, water and soil</div>
                         </div>
 
                         <div className="px-1 flex items-stretch justify-between gap-4">
@@ -18191,7 +18447,7 @@ export default function VsmeSectionClient() {
                                               value={row.amount}
                                               onChange={(e) => updateB4Row(row.id, { amount: e.target.value })}
                                               onBlur={() => { void saveB4Amount(row.id); }}
-                                              className="h-8 w-full rounded border border-gray-300 px-2.5 py-1 text-xs text-gray-900"
+                                              className="h-8 w-full rounded border border-gray-300 px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                                               placeholder="0"
                                             />
                                             <span className="text-xs text-gray-500 whitespace-nowrap">t</span>
@@ -18207,7 +18463,7 @@ export default function VsmeSectionClient() {
                                               setB4Rows(nextRows);
                                               void changeB4Medium(row.id, e.target.value as B4Medium);
                                             }}
-                                            className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                                            className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                                           >
                                             <option value="">Select medium</option>
                                             <option value="Air">Air</option>
@@ -18267,7 +18523,7 @@ export default function VsmeSectionClient() {
                                     }));
                                   }}
                                   onBlur={(e) => { void saveAnswer(publicReferenceQuestionId, publicReferenceQuestion.answer_type ?? 'text', e.target.value); }}
-                                  className="mt-2 h-8 w-full rounded border border-gray-300 px-2.5 py-1 text-xs text-gray-900"
+                                  className="mt-2 h-8 w-full rounded border border-gray-300 px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                                   placeholder="https://... or report section"
                                 />
                               </div>
@@ -18809,9 +19065,9 @@ export default function VsmeSectionClient() {
 
                       const b4MainCard = (
                         <div className="mx-auto max-w-[640px]">
-                          <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
-                          <div className="px-1 pb-2 border-b border-gray-100">
-                            <div className="text-base font-semibold text-gray-900">Pollutants emitted to air, water and soil</div>
+                          <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2">
+                          <div className="px-1 pb-2 border-b border-[#DFE5E1]">
+                            <div className="text-[16px] leading-[24px] font-medium text-[#19201C]">Pollutants emitted to air, water and soil</div>
                           </div>
 
                           <div className="px-1 flex items-start justify-between gap-4">
@@ -18885,7 +19141,7 @@ export default function VsmeSectionClient() {
                                                   value={row.amount}
                                                   onChange={(e) => updateB4Row(row.id, { amount: e.target.value })}
                                                   onBlur={() => { void saveB4Amount(row.id); }}
-                                                  className="h-8 w-[88px] rounded border border-gray-300 px-2 py-1 text-xs text-gray-900"
+                                                  className="h-8 w-[88px] rounded border border-gray-300 px-2 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                                                   placeholder="0"
                                                 />
                                                 <span className="text-xs text-gray-500 whitespace-nowrap">t</span>
@@ -18905,7 +19161,7 @@ export default function VsmeSectionClient() {
                                                   setB4Rows(nextRows);
                                                   void changeB4Medium(row.id, e.target.value as B4Medium);
                                                 }}
-                                                className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900"
+                                                className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                                               >
                                                 <option value="">Select medium</option>
                                                 <option value="Air">Air</option>
@@ -18984,28 +19240,13 @@ export default function VsmeSectionClient() {
                         <div className="mx-auto mt-3 max-w-[640px]">
                           <ul className="list-none p-0 m-0">
                             <li key={publicDisclosureQuestionId} className="relative isolate">
-                              <div className="rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2" data-question-options-root>
+                              <div className="rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2" data-question-options-root>
                                 <div className="px-1">
                                   <div className="flex items-start justify-between gap-3">
                                     <div className="flex-1">
                                       <div className="text-sm font-medium text-gray-900">Is this disclosure already publicly available?</div>
                                     </div>
                                     <div className="pt-0 relative flex flex-col gap-1 shrink-0">
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setOpenQuestionOptionsId((current) => (current === publicDisclosureQuestionId ? null : publicDisclosureQuestionId));
-                                        }}
-                                        className="group inline-flex h-7 w-7 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
-                                        aria-label="Question options"
-                                        title="Question options"
-                                      >
-                                        <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
-                                          <span className="h-1 w-1 rounded-full bg-current" />
-                                          <span className="h-1 w-1 rounded-full bg-current" />
-                                          <span className="h-1 w-1 rounded-full bg-current" />
-                                        </span>
-                                      </button>
                                       {pendingSensitiveConfirmById[publicDisclosureQuestionId] ? (
                                         <div className="absolute right-0 top-full z-50 mt-2 w-80 rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
                                           <div className="whitespace-normal text-xs text-gray-700">Marking this question as sensitive/confidential will remove 'Not applicable'. Continue?</div>
@@ -19030,31 +19271,26 @@ export default function VsmeSectionClient() {
                                           </div>
                                         </div>
                                       ) : null}
-                                      {openQuestionOptionsId === publicDisclosureQuestionId ? (
-                                        <div className="absolute right-0 top-full z-50 mt-0.5 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                                          <OmitMenuAction
-                                            allowed={getAnswerStatePolicy(publicDisclosureQuestion).allowOmit}
-                                            isOmitted={publicDisclosureIsOmitted}
-                                            onToggle={() => {
-                                              const questionId = publicDisclosureQuestionId;
-                                              const isNa = answersById[questionId]?.na === true;
-                                              const isSensitive = answersById[questionId]?.omitted_sensitive === true;
-                                              if (!isSensitive && isNa) {
-                                                setPendingSensitiveConfirmById((prev) => ({
-                                                  ...prev,
-                                                  [questionId]: true,
-                                                }));
-                                                setOpenQuestionOptionsId(null);
-                                                return;
-                                              }
-                                              void toggleSensitive(questionId, !isSensitive, {
-                                                clearNaOnMark: true,
-                                              });
-                                              setOpenQuestionOptionsId(null);
-                                            }}
-                                          />
-                                        </div>
-                                      ) : null}
+                                      <AnswerStateActions
+                                        allowOmit={getAnswerStatePolicy(publicDisclosureQuestion).allowOmit}
+                                        isOmitted={publicDisclosureIsOmitted}
+                                        onToggleOmit={() => {
+                                          const questionId = publicDisclosureQuestionId;
+                                          const isNa = answersById[questionId]?.na === true;
+                                          const isSensitive = answersById[questionId]?.omitted_sensitive === true;
+                                          if (!isSensitive && isNa) {
+                                            setPendingSensitiveConfirmById((prev) => ({
+                                              ...prev,
+                                              [questionId]: true,
+                                            }));
+                                            return;
+                                          }
+                                          void toggleSensitive(questionId, !isSensitive, {
+                                            clearNaOnMark: true,
+                                          });
+                                        }}
+                                        showNa={false}
+                                      />
                                     </div>
                                   </div>
                                   <div className="mt-1 text-xs leading-5 text-gray-500">Select &quot;Yes&quot; if this information is published externally, for example on your website, in an annual report, or in a sustainability/environmental report. If you did not report any pollutant emissions in the table above, mark this question as Not applicable.</div>
@@ -19094,7 +19330,7 @@ export default function VsmeSectionClient() {
                                                   void saveAnswer(publicDisclosureQuestionId, 'boolean', boolVal);
                                                 }
                                               }}
-                                              className="h-8 flex-1 rounded border border-gray-300 px-2.5 py-1 text-sm text-gray-900 bg-white"
+                                              className="h-8 flex-1 rounded border border-gray-300 px-2.5 py-1 text-sm text-gray-900 bg-white focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                                             >
                                               <option value="">— Select —</option>
                                               <option value="true">Yes</option>
@@ -19122,46 +19358,26 @@ export default function VsmeSectionClient() {
                                           <div className="text-xs font-medium text-gray-700">{publicReferenceQuestion?.question_text || 'Please provide the relevant URL link or hyperlink of where this information is reported.'}</div>
                                         </div>
                                         <div className="pt-0.5 relative shrink-0">
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              setOpenQuestionOptionsId((current) => (current === publicReferenceQuestionId ? null : publicReferenceQuestionId));
+                                          <AnswerStateActions
+                                            allowOmit={getAnswerStatePolicy(publicReferenceQuestion).allowOmit}
+                                            isOmitted={publicReferenceIsOmitted}
+                                            onToggleOmit={() => {
+                                              const questionId = publicReferenceQuestionId;
+                                              const isNa = answersById[questionId]?.na === true;
+                                              const isSensitive = answersById[questionId]?.omitted_sensitive === true;
+                                              if (!isSensitive && isNa) {
+                                                setPendingSensitiveConfirmById((prev) => ({
+                                                  ...prev,
+                                                  [questionId]: true,
+                                                }));
+                                                return;
+                                              }
+                                              void toggleSensitive(questionId, !isSensitive, {
+                                                clearNaOnMark: true,
+                                              });
                                             }}
-                                            className="group inline-flex h-6 w-6 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
-                                            aria-label="Question options"
-                                            title="Question options"
-                                          >
-                                            <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
-                                              <span className="h-1 w-1 rounded-full bg-current" />
-                                              <span className="h-1 w-1 rounded-full bg-current" />
-                                              <span className="h-1 w-1 rounded-full bg-current" />
-                                            </span>
-                                          </button>
-                                          {openQuestionOptionsId === publicReferenceQuestionId ? (
-                                            <div className="absolute right-0 top-full z-50 mt-0.5 min-w-[230px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg">
-                                              <OmitMenuAction
-                                                allowed={getAnswerStatePolicy(publicReferenceQuestion).allowOmit}
-                                                isOmitted={publicReferenceIsOmitted}
-                                                onToggle={() => {
-                                                  const questionId = publicReferenceQuestionId;
-                                                  const isNa = answersById[questionId]?.na === true;
-                                                  const isSensitive = answersById[questionId]?.omitted_sensitive === true;
-                                                  if (!isSensitive && isNa) {
-                                                    setPendingSensitiveConfirmById((prev) => ({
-                                                      ...prev,
-                                                      [questionId]: true,
-                                                    }));
-                                                    setOpenQuestionOptionsId(null);
-                                                    return;
-                                                  }
-                                                  void toggleSensitive(questionId, !isSensitive, {
-                                                    clearNaOnMark: true,
-                                                  });
-                                                  setOpenQuestionOptionsId(null);
-                                                }}
-                                              />
-                                            </div>
-                                          ) : null}
+                                            showNa={false}
+                                          />
                                           {pendingSensitiveConfirmById[publicReferenceQuestionId] ? (
                                             <div className="absolute right-0 top-full z-50 mt-2 w-80 rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
                                               <div className="whitespace-normal text-xs text-gray-700">Marking this question as sensitive/confidential will remove 'Not applicable'. Continue?</div>
@@ -19216,7 +19432,7 @@ export default function VsmeSectionClient() {
                                                 onBlur={(e) => {
                                                   void saveAnswer(publicReferenceQuestionId, 'text', e.target.value);
                                                 }}
-                                                className="w-full min-h-[88px] px-2.5 py-2 text-sm text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400 resize-y"
+                                                className="w-full min-h-[88px] px-2.5 py-2 text-sm text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400 resize-y focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                                                 placeholder="https://example.com&#10;https://another-link.com"
                                               />
                                             )}
@@ -19530,7 +19746,7 @@ export default function VsmeSectionClient() {
                       const b5TableBlock = b5Loading ? (
                         <div className="mx-auto max-w-[640px] p-4 text-center text-sm text-gray-500">Loading B5 data...</div>
                       ) : (
-                        <div className="mx-auto max-w-[640px] mt-4 mb-6 rounded-lg shadow border border-gray-200 border-l-[3px] border-l-blue-400 bg-white p-4">
+                        <div className="mx-auto max-w-[640px] mt-4 mb-6 rounded-[10px] shadow-[0_1px_2px_rgba(22,32,30,0.03)] border border-[#DFE5E1] bg-white p-4">
                           <div className="mb-4">
                             <h3 className="text-sm font-semibold text-gray-900">Biodiversity-Sensitive Sites</h3>
                           </div>
@@ -19573,7 +19789,7 @@ export default function VsmeSectionClient() {
                                             void saveB5Row(row, { area: newArea });
                                           }}
                                           disabled={row.isOmitted}
-                                          className="w-full px-2 py-1 border border-gray-300 rounded text-xs disabled:bg-gray-50 disabled:text-gray-500"
+                                          className="w-full px-2 py-1 border border-gray-300 rounded text-xs focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-gray-50 disabled:text-gray-500"
                                         />
                                       )}
                                     </td>
@@ -19589,7 +19805,7 @@ export default function VsmeSectionClient() {
                                             void saveB5Row(row, { relationChoice: newChoice || null });
                                           }}
                                           disabled={row.isOmitted}
-                                          className="w-full px-2 py-1 border border-gray-300 rounded text-xs disabled:bg-gray-50 disabled:text-gray-500"
+                                          className="w-full px-2 py-1 border border-gray-300 rounded text-xs focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-gray-50 disabled:text-gray-500"
                                         >
                                           <option value="">— Select —</option>
                                           <option value="in">In biodiversity area</option>
@@ -19698,8 +19914,8 @@ export default function VsmeSectionClient() {
 
                       const remainingB5Block = remainingB5Questions.length > 0 ? (
                         <div className="mx-auto mt-6 max-w-[640px]">
-                          <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
-                            <div className="border-b border-gray-100 px-1 pb-2 text-base font-semibold text-gray-900">Land use</div>
+                          <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2">
+                            <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] font-medium text-[#19201C]">Land use</div>
                             <p className="px-1 text-xs leading-5 text-gray-500">Land use disclosures are optional. For any information you choose not to report, mark the relevant disclosure as Not applicable.</p>
                             <ul className="m-0 list-none space-y-2 p-0">
                               {remainingB5Questions.map((q: any, idx: number) => renderQuestionCard(
@@ -19771,8 +19987,8 @@ export default function VsmeSectionClient() {
                       const renderB6Block = (title: string, questions: any[]) => {
                         if (questions.length === 0) return null;
                         return (
-                          <div className="space-y-1.5 rounded-lg border border-gray-300 border-l-[3px] border-l-blue-400 bg-white px-3 py-2">
-                            <div className="border-b border-gray-100 px-1 pb-2 text-base font-semibold text-gray-900">{title}</div>
+                          <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2">
+                            <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] font-medium text-[#19201C]">{title}</div>
                             <ul className="space-y-2">
                               {questions.map((q: any) => {
                                 const questionId = String((q as any)?.question_id ?? '').trim();
@@ -19816,77 +20032,58 @@ export default function VsmeSectionClient() {
             )}
 
             {(prevChapterCode || nextChapterCode) ? (
-              <div ref={footerNavRef} className="mx-auto max-w-[640px] mt-10">
-                <div className="grid grid-cols-2 gap-4">
-                  {prevChapterCode ? (
-                    <Link
-                      href={`/${locale}/reports/${reportId}/sections/${prevChapterCode}`}
-                      className="w-full h-full flex flex-col justify-center px-4 py-3 rounded-lg border border-gray-300 bg-white hover:bg-gray-50 text-gray-800 text-sm font-medium leading-tight transition shadow-sm"
-                    >
-                      <span className="text-gray-500 text-xs">← Previous</span>
-                      <span className="truncate">
-                        {prevChapterCode} — {prevChapterTitle}
-                      </span>
-                    </Link>
-                  ) : (
-                    <div />
-                  )}
+              <div ref={footerNavRef} className="mx-auto max-w-[640px] mt-10 flex items-stretch justify-between gap-4">
+                {prevChapterCode ? (
+                  <Link
+                    href={`/${locale}/reports/${reportId}/sections/${prevChapterCode}`}
+                    className="flex flex-1 flex-col justify-center rounded-lg border border-gray-200 bg-white px-4 py-3 text-gray-700 text-sm font-medium leading-tight transition hover:bg-gray-50"
+                  >
+                    <span className="text-gray-400 text-xs">← Previous</span>
+                    <span className="truncate">
+                      {prevChapterCode} — {prevChapterTitle}
+                    </span>
+                  </Link>
+                ) : (
+                  <div className="flex-1" />
+                )}
 
-                  {nextChapterCode ? (
-                    <Link
-                      href={`/${locale}/reports/${reportId}/sections/${nextChapterCode}`}
-                      className="w-full h-full flex flex-col justify-center px-4 py-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium leading-tight transition shadow-sm"
-                    >
-                      <span className="text-blue-100 text-xs">Next →</span>
-                      <span className="truncate">
-                        {nextChapterCode} — {nextChapterTitle}
-                      </span>
-                    </Link>
-                  ) : (
-                    <div />
-                  )}
-                </div>
+                {nextChapterCode ? (
+                  <Link
+                    href={`/${locale}/reports/${reportId}/sections/${nextChapterCode}`}
+                    className="flex flex-1 flex-col justify-center rounded-lg bg-[#1D6340] px-4 py-3 text-white text-sm font-medium leading-tight transition hover:bg-[#1D6340]/90"
+                  >
+                    <span className="text-white/70 text-xs">Next →</span>
+                    <span className="truncate">
+                      {nextChapterCode} — {nextChapterTitle}
+                    </span>
+                  </Link>
+                ) : (
+                  <div className="flex-1" />
+                )}
               </div>
             ) : null}
           </>
         )}
         </div>
 
-        {showStickyNav && displayedQuestionCount > 0 && !loading && !error && (prevChapterCode || nextChapterCode) ? (
-          <div className="fixed bottom-6 left-0 right-0 z-40 pointer-events-none lg:left-1/2 lg:right-auto lg:w-[640px] lg:-translate-x-1/2 lg:ml-[192px]">
-            <div className="mx-auto max-w-[640px] pointer-events-auto">
-              <div className="grid grid-cols-2 gap-4">
-              {prevChapterCode ? (
-                <Link
-                  href={`/${locale}/reports/${reportId}/sections/${prevChapterCode}`}
-                  className="w-full h-full flex flex-col justify-center px-4 py-3 rounded-lg border border-gray-300 bg-white hover:bg-gray-50 text-gray-800 text-sm font-medium leading-tight transition shadow-sm"
-                >
-                  <span className="text-gray-500 text-xs">← Previous</span>
-                  <span className="truncate">
-                    {prevChapterCode} — {prevChapterTitle}
-                  </span>
-                </Link>
-              ) : (
-                <div />
-              )}
-
-              {nextChapterCode ? (
-                <Link
-                  href={`/${locale}/reports/${reportId}/sections/${nextChapterCode}`}
-                  className="w-full h-full flex flex-col justify-center px-4 py-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium leading-tight transition shadow-sm"
-                >
-                  <span className="text-blue-100 text-xs">Next →</span>
-                  <span className="truncate">
-                    {nextChapterCode} — {nextChapterTitle}
-                  </span>
-                </Link>
-              ) : (
-                <div />
-              )}
-              </div>
-            </div>
+        {/* RIGHT CONTEXT PANEL -- persistent at 2xl+, where 340 (nav) + 24 (gap) + 660 (content) + 24 (gap) + 360 (guide) = 1408px fits comfortably under the 1536px breakpoint */}
+        <div className="hidden 2xl:block 2xl:w-[360px] 2xl:shrink-0 2xl:border-l 2xl:border-gray-200 2xl:pl-4">
+          {/* Phase 5E.2: the spacer is normal document flow -- it pushes the
+              sticky panel's starting position down to roughly line up with
+              the active card/container, then scrolls away with the page like
+              any other content. The panel's own `top` is the constant safe
+              boundary (global header + section header bar height), never a
+              moving value -- see the alignment effect above for why. */}
+          <div style={{ height: contextPanelSpacerPx }} aria-hidden="true" />
+          <div
+            ref={rightPanelCardRef}
+            className="2xl:sticky 2xl:rounded-lg 2xl:border 2xl:border-gray-200 2xl:bg-white 2xl:px-4 2xl:py-4"
+            style={{ top: contextPanelStickyTopPx }}
+          >
+            <RightContextPanel question={activeQuestionForPanel} />
           </div>
-        ) : null}
+        </div>
+
       </div>
     </div>
   );
