@@ -379,10 +379,10 @@ const DISCLOSURE_OTHER_DATAPOINT_IDS = new Set([
 ]);
 const ADDITIONAL_INFO_SECTION_CODES = new Set(['BGEA', 'BENA', 'BSOA', 'BGOA']);
 const SECTION_DISPLAY_NAME_OVERRIDES: Record<string, string> = {
-  BGEA: 'Additional information — General',
-  BENA: 'Additional information — Environment',
-  BSOA: 'Additional information — Social',
-  BGOA: 'Additional information — Governance',
+  BGEA: 'Additional info – General',
+  BENA: 'Additional info – Environment',
+  BSOA: 'Additional info – Social',
+  BGOA: 'Additional info – Governance',
 };
 const B10_MINIMUM_WAGE_DATAPOINT_ID = 'EMPLOYEESRECEIVEPAYEQUALORABOVEMINIMUMWAGEDETERMINEDBYNATIONALLAWORCOLLECTIVEAGREEMENT';
 const B10_PAY_GAP_DATAPOINT_ID = 'PERCENTAGEGAPINPAYBETWEENFEMALEANDMALEEMPLOYEES';
@@ -628,6 +628,43 @@ type VsmeCtaV2 = {
 
 type SectionGroup = 'General Information' | 'Environment' | 'Social' | 'Governance';
 const GROUP_ORDER = ['General Information', 'Environment', 'Social', 'Governance'] as const;
+
+// Left-nav final visual refinement (approved 9 Dec 2026): decorative,
+// desktop-only group icons. Path data copied verbatim from the handoff's
+// lucide icon assets (clipboard-list, leaf, users, shield-check) -- no new
+// dependency added since the app does not already use lucide-react.
+const GROUP_ICON_PATHS = {
+  'General Information': (
+    <>
+      <rect x="8" y="2" width="8" height="4" rx="1" />
+      <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+      <path d="M12 11h4" />
+      <path d="M12 16h4" />
+      <path d="M8 11h.01" />
+      <path d="M8 16h.01" />
+    </>
+  ),
+  Environment: (
+    <>
+      <path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z" />
+      <path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12" />
+    </>
+  ),
+  Social: (
+    <>
+      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+      <circle cx="9" cy="7" r="4" />
+      <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+      <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+    </>
+  ),
+  Governance: (
+    <>
+      <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+      <path d="m9 12 2 2 4-4" />
+    </>
+  ),
+};
 const CURRENCY_UNITS = ['EUR', 'USD', 'GBP', 'CZK', 'PLN', 'HUF', 'CHF'] as const;
 const B7_DROPDOWN_SAFE_HEADER_OFFSET_PX = 72;
 const B7_DROPDOWN_HEADER_MARGIN_PX = 8;
@@ -9316,7 +9353,7 @@ export default function VsmeSectionClient() {
         </div>
 
         <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2">
-          <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] font-medium text-[#19201C]">Employment by contract type</div>
+          <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Employment by contract type</div>
 
           <div className="px-1 text-xs text-gray-500">
             Break down your total workforce by permanent and temporary employment contracts.
@@ -9486,7 +9523,7 @@ export default function VsmeSectionClient() {
         </div>
 
         <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2">
-          <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] font-medium text-[#19201C]">Workforce by gender</div>
+          <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Workforce by gender</div>
 
           <div className="px-1 text-xs text-gray-500">
             Break down your total workforce by gender.
@@ -9578,7 +9615,7 @@ export default function VsmeSectionClient() {
             if (effectiveCountryTableCarrierQuestionId) setActiveQuestionId(effectiveCountryTableCarrierQuestionId);
           }}
         >
-          <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] font-medium text-[#19201C]">Workforce by country of employment</div>
+          <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Workforce by country of employment</div>
 
           <div className="px-1 flex items-start justify-between gap-4">
             <p className="max-w-xl text-xs text-gray-500">
@@ -9924,7 +9961,7 @@ export default function VsmeSectionClient() {
             onFocusCapture={() => setActiveQuestionId(turnoverQuestionId)}
           >
             <div className="border-b border-[#DFE5E1] px-1 pb-2 flex items-center justify-between gap-4">
-              <div className="text-[16px] leading-[24px] font-medium text-[#19201C]">Employee turnover rate</div>
+              <div className="text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Employee turnover rate</div>
 
               <div className="relative flex shrink-0 items-center gap-2" data-question-options-root>
                 {showTurnoverSensitiveConfirm ? (
@@ -11200,7 +11237,7 @@ export default function VsmeSectionClient() {
         {circularParentQuestion ? (
           <div className="mx-auto max-w-[640px]">
             <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2 overflow-visible">
-              <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] font-medium text-[#19201C]">Circular economy principles</div>
+              <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Circular economy principles</div>
               <div className="px-1">
                 <ul className="m-0 list-none space-y-2 p-0">
                   {renderQuestionCard(circularParentQuestion, 1, Math.max(sectionCompleteness.total, 1), 'full', {
@@ -11222,7 +11259,7 @@ export default function VsmeSectionClient() {
         <div className="relative left-1/2 w-screen max-w-[1100px] -translate-x-1/2 px-3 sm:px-4 xl:left-0 xl:translate-x-0 xl:w-[min(1100px,calc(100vw-380px))] 2xl:w-[660px]">
           <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2 overflow-visible">
             <div className="px-1 pb-2 border-b border-[#DFE5E1]">
-              <div className="text-[16px] leading-[24px] font-medium text-[#19201C]">Waste generated</div>
+              <div className="text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Waste generated</div>
             </div>
             <div className="px-1 flex items-start justify-between gap-4">
               <p className="flex-1 min-w-0 text-[11px] leading-5 text-gray-500">Enter the waste generated by your business during the year. For each type of waste, provide the quantity that was recycled or reused and the quantity that was sent for disposal. Totals are calculated automatically. If your business generates only household-type waste, you may mark this section as Not applicable.</p>
@@ -11585,7 +11622,7 @@ export default function VsmeSectionClient() {
         <div className="mx-auto w-full max-w-[1100px] px-3 sm:px-4">
           <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2 overflow-visible">
             <div className="px-1 pb-2 border-b border-[#DFE5E1]">
-              <div className="text-[16px] leading-[24px] font-medium text-[#19201C]">Annual mass-flow of relevant materials</div>
+              <div className="text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Annual mass-flow of relevant materials</div>
             </div>
             <div className="px-1 flex items-start justify-between gap-4">
               <p className="flex-1 min-w-0 text-[11px] leading-5 text-gray-500">Complete this table if your business operates in a sector with significant material use (for example manufacturing, construction, packaging or similar activities). List the key materials used during the year and provide either a mass (kg/t) or volume (m3) value for each material. If this is not relevant to your business, mark the table as Not applicable. Totals are calculated automatically.</p>
@@ -12576,7 +12613,7 @@ export default function VsmeSectionClient() {
     return (
       <div className="mx-auto max-w-[640px] space-y-4">
         <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2">
-          <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] font-medium text-[#19201C]">Workforce health & safety</div>
+          <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Workforce health & safety</div>
 
           <div className="overflow-x-auto px-1">
             <table className="w-full table-fixed border-separate border-spacing-0 text-left text-xs text-gray-900">
@@ -12995,7 +13032,7 @@ export default function VsmeSectionClient() {
       <div className="mx-auto max-w-[640px] space-y-4">
         <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2">
           <div className="flex items-center justify-between gap-3 border-b border-[#DFE5E1] px-1 pb-2">
-            <div className="text-[16px] leading-[24px] font-medium text-[#19201C]">Pay gap</div>
+            <div className="text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Pay gap</div>
             {renderPayGapHeaderActions(payGapQuestion, payGapQuestionId, payGapIsNa, payGapIsSensitive)}
           </div>
 
@@ -13107,7 +13144,7 @@ export default function VsmeSectionClient() {
         </div>
 
         <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2">
-          <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] font-medium text-[#19201C]">Training hours</div>
+          <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Training hours</div>
 
           <div className="px-1 text-xs leading-5 text-gray-500">
             Report the average annual training hours per employee (FTE) by gender. Gender categories follow the workforce breakdown reported in Section B8. If employees in this category received no training, enter 0. If you have no employees in this category, mark it as Not applicable.
@@ -13139,7 +13176,7 @@ export default function VsmeSectionClient() {
 
         <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2">
           <div className="flex items-center justify-between gap-3 border-b border-[#DFE5E1] px-1 pb-2">
-            <div className="text-[16px] leading-[24px] font-medium text-[#19201C]">Collective bargaining coverage</div>
+            <div className="text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Collective bargaining coverage</div>
             {renderPayGapHeaderActions(collectiveBargainingQuestion, collectiveBargainingQuestionId, collectiveBargainingIsNa, collectiveBargainingIsSensitive)}
           </div>
 
@@ -13318,8 +13355,8 @@ export default function VsmeSectionClient() {
     const naInInputRow = options?.naInInputRow === true;
     const numericUnitClassName = options?.numericUnitClassName ?? 'ml-2 text-sm font-normal text-gray-600 shrink-0';
     const isB1CompanySizeCard = (normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2' || normalizedSectionCode === 'B6') && noLeftAccent && !isCompact;
-    const inputBlockSpacingClass = 'mt-1.5';
-    const questionTextClass = isCompact ? 'text-sm font-semibold' : 'text-[16px] leading-[24px] font-medium';
+    const inputBlockSpacingClass = isB1CompanySizeCard ? 'mt-1.5 xl:mt-1' : 'mt-1.5';
+    const questionTextClass = isCompact ? 'text-sm font-semibold' : 'text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium';
     const numberTextClass = 'mr-2 min-w-[3rem] shrink-0 text-[13px] leading-[18px] font-normal';
     const guidanceTextClass = 'block w-full text-xs leading-5 text-gray-500';
     // Phase 5B: single shared control treatment (40px height, #86908A
@@ -13328,9 +13365,9 @@ export default function VsmeSectionClient() {
     // single-line control in this renderer (and the inline subsidiary-row
     // variants below that used to hand-roll their own duplicate strings)
     // shares one definition instead of dozens of divergent ones.
-    const baseControlClass = 'h-10 w-full px-3 text-[15px] text-[#19201C] border border-[#86908A] rounded-[6px] bg-white placeholder:text-xs placeholder:italic placeholder:text-gray-400 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-[#EEF2EF] disabled:text-[#566059] disabled:border-[#DFE5E1]';
+    const baseControlClass = 'h-10 xl:h-9 w-full px-3 text-[15px] xl:text-[14px] text-[#19201C] border border-[#86908A] rounded-[6px] bg-white placeholder:text-xs placeholder:italic placeholder:text-gray-400 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-[#EEF2EF] disabled:text-[#566059] disabled:border-[#DFE5E1]';
     const textInputClass = baseControlClass;
-    const textareaInputClass = 'w-full min-h-[96px] px-3 py-2.5 text-[15px] leading-[22px] text-[#19201C] border border-[#86908A] rounded-[6px] bg-white placeholder:text-xs placeholder:italic placeholder:text-gray-400 resize-y focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-[#EEF2EF] disabled:text-[#566059] disabled:border-[#DFE5E1]';
+    const textareaInputClass = 'w-full min-h-[96px] px-3 xl:px-2.5 py-2.5 xl:py-2 text-[15px] xl:text-[14px] leading-[22px] xl:leading-[20px] text-[#19201C] border border-[#86908A] rounded-[6px] bg-white placeholder:text-xs placeholder:italic placeholder:text-gray-400 resize-y focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-[#EEF2EF] disabled:text-[#566059] disabled:border-[#DFE5E1]';
     const selectInputClass = baseControlClass;
     const numberInputClass = [baseControlClass, 'flex-1'].join(' ');
     const dateInputClass = baseControlClass;
@@ -13918,7 +13955,7 @@ export default function VsmeSectionClient() {
     const isActiveCard = !suppressActiveBorder && activeQuestionId === questionId;
     const cardPaddingClass = (normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2' || normalizedSectionCode === 'B6')
       ? 'px-3 pt-3 pb-2'
-      : 'p-6';
+      : 'p-6 xl:px-5 xl:py-4';
     const cardBorderShadowClass = isActiveCard
       ? 'border-[#1D6340] shadow-[0_0_0_3px_#E3F0E8]'
       : 'border-[#DFE5E1] shadow-[0_1px_2px_rgba(22,32,30,0.03)] hover:border-[#86908A]';
@@ -13987,7 +14024,7 @@ export default function VsmeSectionClient() {
           ) : null}
           <div className={[
             'w-full',
-            !isCompact && !hideTopRow ? 'border-t border-[#DFE5E1] pt-3' : '',
+            !isCompact && !hideTopRow ? (isB1CompanySizeCard ? 'border-t border-[#DFE5E1] pt-3 xl:pt-2' : 'border-t border-[#DFE5E1] pt-3') : '',
             alignInputRow ? 'flex flex-1 flex-col min-h-0' : '',
           ].join(' ').trim()}>
             {guidanceText && !hideGuidanceText ? (
@@ -14502,32 +14539,40 @@ export default function VsmeSectionClient() {
   // Phase 4A: Right Context panel content -- derived read-only from the
   // same allQuestions data every other renderer already uses. No new
   // fields, no fabricated reference/example text.
-  // Phase 5A: 30x30 completion ring for a Sections group row. Pure
-  // presentation -- `pct` is always the real, already-computed group
-  // completion percentage (groupCompleted/groupTotal), never invented here.
-  const renderGroupProgressRing = (pct: number) => {
-    const size = 30;
-    const stroke = 4;
-    const r = (size - stroke) / 2;
+  // Left-nav redesign: single 18px report-level completion ring for the
+  // ReportHeading row. Pure presentation -- `done`/`total` are always the
+  // existing authoritative reportStats values, never recomputed here.
+  // Renders at every breakpoint (no dual-size variant): "complete" requires
+  // total > 0, so a 0/0 or not-yet-loaded report can never show as complete.
+  const renderReportProgressRing = (done: number, total: number) => {
+    const isComplete = total > 0 && done >= total;
+    const pct = total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : 0;
+    const label = isComplete ? 'Report complete' : `${done} of ${total} completed`;
+    const size = 18;
+    const stroke = 2.5;
+    // Left-nav final visual refinement: r is an approved literal token
+    // (7.25), not derived from size/stroke -- matches
+    // assets/report-ring-partial-18.svg exactly.
+    const r = 7.25;
     const circumference = 2 * Math.PI * r;
-    const clamped = Math.max(0, Math.min(100, pct));
 
-    if (clamped >= 100) {
+    if (isComplete) {
       return (
-        <span className="inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-[#1D6340]">
-          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-            <path d="M2.5 7.5L5.5 10.5L11.5 3.5" stroke="white" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+        <span role="img" aria-label={label} className="relative inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center">
+          <svg width={size} height={size} viewBox="0 0 18 18" aria-hidden="true">
+            <circle cx="9" cy="9" r="9" fill="#1D6340" />
+            <path d="M5.2 9.2l2.5 2.5 5.1-5.2" fill="none" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         </span>
       );
     }
 
-    const dash = (clamped / 100) * circumference;
+    const dash = (pct / 100) * circumference;
     return (
-      <span className="relative inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-[#ECF2EE]">
+      <span role="img" aria-label={label} className="relative inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full">
         <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="absolute inset-0" aria-hidden="true">
-          <circle cx={size / 2} cy={size / 2} r={r} stroke="#DFE8E2" strokeWidth={stroke} fill="none" />
-          {clamped > 0 ? (
+          <circle cx={size / 2} cy={size / 2} r={r} stroke="#CFDDD3" strokeWidth={stroke} fill="none" />
+          {pct > 0 ? (
             <circle
               cx={size / 2}
               cy={size / 2}
@@ -14562,86 +14607,105 @@ export default function VsmeSectionClient() {
     };
   }, [activeQuestionId, allQuestions]);
 
+  // Left-nav redesign: EFRAG-facing module display label. The handoff only
+  // specifies 'core'->'Basic Module' and 'comprehensive'->'Comprehensive
+  // Module'; the app also supports a third, real 'core_plus' mode (see
+  // ReportSettingsClient.tsx) the handoff doesn't address, so that one
+  // reuses the exact label already used for it elsewhere in the app rather
+  // than inventing new EFRAG terminology for it.
+  const vsmeModuleLabel = reportInfo.vsmeMode === 'comprehensive'
+    ? 'Comprehensive Module'
+    : reportInfo.vsmeMode === 'core_plus'
+      ? 'Core + add-ons'
+      : 'Basic Module';
+
   return (
     <div className="min-h-screen bg-gray-100 p-8 pb-24 xl:pt-0 xl:px-0 2xl:pr-4">
       <div className="max-w-3xl mx-auto xl:max-w-none xl:flex xl:items-stretch xl:justify-start xl:gap-x-6" onClick={handleWorkspaceBackgroundClick}>
-        <aside ref={navRailRef} className="xl:min-h-[calc(100vh-4rem)] xl:w-[340px] xl:shrink-0 xl:border-r xl:border-[#DFE5E1] xl:bg-[#ECF2EE]">
-        <div className="xl:sticky xl:top-16">
-        {/* REPORT STATUS */}
-        <div className="mx-auto max-w-[640px] rounded-xl border border-gray-200 bg-white p-4 shadow-sm mb-4 xl:mx-0 xl:max-w-none xl:rounded-none xl:border-0 xl:border-b xl:border-[#DFE5E1] xl:bg-transparent xl:shadow-none xl:pt-6 xl:pr-6 xl:pb-4 xl:pl-6">
-          <div className="text-xs font-normal leading-4 text-[#566059]">Report status</div>
-          <div className="mt-2 flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-[15px] font-semibold leading-[22px] text-[#19201C] truncate">{reportInfo.companyName || '—'}</div>
-              <div className="mt-0.5 text-[13px] font-normal leading-[18px] text-[#566059]">{reportInfo.reportingYear || '—'} · {reportInfo.vsmeMode || 'Core'}</div>
-            </div>
-            <Link
-              href={`/${locale}/reports/${reportId}/questions`}
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#566059] transition-colors hover:bg-[#DFE8E2]"
-              aria-label="Report settings"
-              title="Report settings"
-            >
-              <svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                <path
-                  d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"
-                  stroke="currentColor"
-                  strokeWidth="1.4"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                <circle cx="10" cy="10" r="2.5" stroke="currentColor" strokeWidth="1.4" />
-              </svg>
-            </Link>
+        <aside ref={navRailRef} className="xl:min-h-[calc(100vh-4rem)] xl:w-[340px] xl:shrink-0 xl:border-r xl:border-[#DCE5DF] xl:bg-[#EFF5F1]">
+        <div className="xl:sticky xl:top-16 xl:max-h-[calc(100vh-4rem)] xl:overflow-y-auto xl:overflow-x-hidden xl:overscroll-y-contain xl:[scrollbar-width:none] xl:[-ms-overflow-style:none] xl:[&::-webkit-scrollbar]:hidden">
+        {/* COMPANY HEADER */}
+        <div className="mx-auto max-w-[640px] rounded-xl border border-gray-200 bg-white p-4 shadow-sm mb-4 flex items-start justify-between gap-3 xl:mx-0 xl:max-w-none xl:rounded-none xl:border-0 xl:bg-transparent xl:shadow-none xl:mb-0 xl:items-center xl:gap-2.5 xl:h-[66px] xl:py-[14px] xl:px-4">
+          <div aria-hidden="true" className="hidden xl:flex xl:h-8 xl:w-8 xl:shrink-0 xl:items-center xl:justify-center xl:rounded-lg xl:bg-[#DCECE2]">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z" stroke="#1D6340" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2" stroke="#1D6340" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2" stroke="#1D6340" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M10 6h4" stroke="#1D6340" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M10 10h4" stroke="#1D6340" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M10 14h4" stroke="#1D6340" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M10 18h4" stroke="#1D6340" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
           </div>
-
-          <div className="mt-4">
-            <div className="h-1 rounded-full bg-[#DFE8E2] overflow-hidden">
-              <div
-                className="h-1 rounded-full bg-[#1D6340] transition-all"
-                style={{ width: `${reportStats.progressPct}%` }}
+          <div className="min-w-0 flex-1">
+            <div className="text-[15px] font-semibold leading-5 text-[#19201C] truncate">{reportInfo.companyName || '—'}</div>
+            <div className="mt-0.5 text-xs font-normal leading-4 text-[#566059]">{vsmeModuleLabel}</div>
+          </div>
+          <Link
+            href={`/${locale}/reports/${reportId}/questions`}
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#566059] transition-colors motion-reduce:transition-none hover:bg-[#E6EFE9] hover:text-[#19201C] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1D6F86]"
+            aria-label="Report settings"
+            title="Report settings"
+          >
+            <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true" className="xl:hidden">
+              <path
+                d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                strokeLinecap="round"
+                strokeLinejoin="round"
               />
-            </div>
-            <div className="mt-1.5 flex items-center justify-between gap-3">
-              <span className="text-sm font-semibold leading-5 text-[#19201C]">{reportStats.progressPct}%</span>
-              <span className="text-xs font-normal leading-4 text-[#566059]">{reportStats.completedCount} of {reportStats.total} completed</span>
-            </div>
-
-            {errorHeader ? <div className="mt-2 text-xs text-red-600">{errorHeader}</div> : null}
-            {loadingHeader ? <div className="mt-2 text-xs text-gray-400">Loading report summary…</div> : null}
-          </div>
+              <circle cx="10" cy="10" r="2.5" stroke="currentColor" strokeWidth="1.75" />
+            </svg>
+            {/* Left-nav final visual refinement: standard Lucide "settings"
+                gear, desktop only. Path copied verbatim from lucide-react's
+                Settings icon -- no new dependency added. */}
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true" className="hidden xl:block">
+              <path
+                d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <circle cx="12" cy="12" r="3" stroke="currentColor" strokeWidth="1.75" />
+            </svg>
+          </Link>
         </div>
 
-        {/* SECTIONS NAVIGATION */}
-        <div className="mx-auto max-w-[640px] rounded-xl border border-gray-200 bg-white p-4 shadow-sm mb-6 xl:mx-0 xl:max-w-none xl:rounded-none xl:border-0 xl:bg-transparent xl:shadow-none xl:mb-0 xl:pt-4 xl:pr-3 xl:pb-6 xl:pl-3">
-          <div className="flex items-center justify-between gap-2 px-2 pb-2">
-            <span className="text-xs font-normal leading-4 text-[#566059]">Sections</span>
-            <button
-              type="button"
-              className="min-h-6 text-xs font-medium text-[#566059] underline-offset-[3px] transition-colors hover:text-[#19201C] hover:underline"
-              onClick={() => {
-                setOpenGroups((prev) => (
-                  prev.size >= GROUP_ORDER.length ? new Set() : new Set(GROUP_ORDER as unknown as SectionGroup[])
-                ));
-              }}
-            >
-              {openGroups.size >= GROUP_ORDER.length ? 'Collapse all' : 'Expand all'}
-            </button>
+        {/* DIVIDER (desktop only) */}
+        <div aria-hidden="true" className="hidden xl:block xl:h-px xl:mx-4 xl:bg-[#DCE5DF]" />
+
+        {/* NAV TREE */}
+        <nav aria-label="Report sections" className="mx-auto max-w-[640px] rounded-xl border border-gray-200 bg-white p-4 shadow-sm mb-6 xl:mx-0 xl:max-w-none xl:rounded-none xl:border-0 xl:bg-transparent xl:shadow-none xl:mb-0 xl:pt-3 xl:px-2 xl:pb-6">
+          {/* REPORT HEADING -- not interactive */}
+          <div className="grid grid-cols-[20px_1fr_auto] items-center gap-x-2 h-8 px-2.5 xl:grid-cols-[16px_4px_24px_8px_minmax(0,1fr)_8px_auto] xl:gap-x-0 xl:min-h-[36px] xl:mb-1 xl:px-2">
+            <span className="xl:col-start-[3] xl:justify-self-start">
+              {renderReportProgressRing(reportStats.completedCount, reportStats.total)}
+            </span>
+            <span className="min-w-0 truncate text-sm font-semibold leading-5 text-[#19201C] xl:col-start-[5]">{reportInfo.reportingYear || '—'} Report</span>
+            <span className={['shrink-0 text-xs font-medium leading-[18px] tabular-nums text-right xl:col-start-[7] xl:leading-[20px]', (reportStats.total > 0 && reportStats.completedCount >= reportStats.total) ? 'text-[#1D6340]' : 'text-[#566059]'].join(' ')}>
+              {reportStats.completedCount}/{reportStats.total}
+            </span>
           </div>
 
-          <div>
+          {errorHeader ? <div className="mt-2 px-2.5 text-xs text-red-600">{errorHeader}</div> : null}
+          {loadingHeader ? <div className="mt-2 px-2.5 text-xs text-gray-400">Loading report summary…</div> : null}
+
           {GROUP_ORDER.map((group) => {
             const sections = groupedSections[group] ?? [];
             const groupCompleted = groupAggregates.completedByGroup[group] || 0;
             const groupTotal = groupAggregates.totalByGroup[group] || 0;
-            const groupPct = groupTotal > 0 ? Math.round((groupCompleted / groupTotal) * 100) : 0;
             const isGroupOpen = openGroups.has(group as SectionGroup);
             const isGroupComplete = groupTotal > 0 && groupCompleted >= groupTotal;
+            const groupPanelId = `nav-group-panel-${group.replace(/\s+/g, '-').toLowerCase()}`;
             return (
             <div key={group}>
               <button
                 type="button"
-                data-open={isGroupOpen}
-                className="w-full grid grid-cols-[30px_1fr_16px] items-center gap-x-3 rounded-[10px] px-3 py-2.5 min-h-14 text-left transition-colors hover:bg-[#DFE8E2]"
+                aria-expanded={isGroupOpen}
+                aria-controls={groupPanelId}
+                className="w-full grid grid-cols-[20px_1fr_auto] items-center gap-x-2 rounded-[6px] px-2.5 py-1.5 mt-0.5 min-h-[30px] text-left transition-colors motion-reduce:transition-none hover:bg-[#E6EFE9] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#1D6F86] xl:grid-cols-[16px_4px_24px_8px_minmax(0,1fr)_8px_auto] xl:gap-x-0 xl:px-2 xl:min-h-[32px] xl:cursor-pointer"
                 onClick={() => {
                   setOpenGroups((prev) => {
                     const next = new Set(prev);
@@ -14651,60 +14715,86 @@ export default function VsmeSectionClient() {
                   });
                 }}
               >
-                {renderGroupProgressRing(groupPct)}
-                <span className="min-w-0">
-                  <span className={['block truncate text-sm font-medium leading-5', isGroupComplete ? 'text-[#566059]' : 'text-[#19201C]'].join(' ')}>{group}</span>
-                  <span className="block text-xs font-normal leading-4 text-[#566059]">{groupCompleted} of {groupTotal} · {groupPct}%</span>
-                </span>
                 <svg
                   width="16"
                   height="16"
                   viewBox="0 0 16 16"
                   fill="none"
-                  className={['shrink-0 transition-transform duration-150', isGroupOpen ? 'rotate-90' : ''].join(' ')}
+                  className={['shrink-0 transition-transform duration-150 motion-reduce:transition-none xl:col-start-[1] xl:justify-self-start', !isGroupOpen ? '-rotate-90' : ''].join(' ')}
                   aria-hidden="true"
                 >
-                  <path d="M6 3L11 8L6 13" stroke="#566059" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+                  <path d="M5 6.5l3 3 3-3" stroke="#566059" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
+                <span aria-hidden="true" className="hidden xl:col-start-[3] xl:flex xl:items-center xl:justify-self-start">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#4F7D63" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    {GROUP_ICON_PATHS[group as SectionGroup]}
+                  </svg>
+                </span>
+                <span className="min-w-0 text-[13px] font-semibold leading-[18px] text-[#19201C] xl:col-start-[5] xl:truncate">{group}</span>
+                <span className={['shrink-0 text-xs font-medium leading-[18px] tabular-nums text-right xl:col-start-[7]', isGroupComplete ? 'text-[#1D6340]' : 'text-[#566059]'].join(' ')}>
+                  {groupCompleted}/{groupTotal}
+                </span>
               </button>
 
               {isGroupOpen && (
-                <div className="ml-[29px] mr-2 border-l-2 border-[#DFE5E1] pl-3">
-                  <ul>
-                    {sections.length === 0 ? (
-                      <li className="text-xs text-[#566059] px-2 py-1.5">No sections in this theme</li>
-                    ) : (
-                      sections.map((section) => {
-                        const isCurrent = section.code === normalizedSectionCode;
-                        return (
-                          <li key={section.code}>
-                            <Link
-                              href={`/${locale}/reports/${reportId}/sections/${section.code}`}
-                              className={[
-                                'flex items-start justify-between gap-3 rounded-[6px] px-2 py-1.5 min-h-8 transition-colors',
-                                isCurrent ? 'bg-[#E3F0E8]' : 'hover:bg-[#DFE8E2]',
-                              ].join(' ')}
-                            >
-                              <span className={[
-                                'min-w-0 flex-1 text-sm leading-5',
-                                isCurrent ? 'font-medium text-[#1D6340]' : 'font-normal text-[#566059]',
-                              ].join(' ')}>
-                                {SECTION_DISPLAY_NAME_OVERRIDES[section.code] ?? `${section.code} — ${section.title}`}
+                <ul id={groupPanelId} className="mb-1.5">
+                  {sections.length === 0 ? (
+                    <li className="pl-[38px] pr-2.5 py-[5px] text-xs text-[#566059]">No sections in this theme</li>
+                  ) : (
+                    sections.map((section) => {
+                      const isCurrent = section.code === normalizedSectionCode;
+                      const isAdditionalInfo = ADDITIONAL_INFO_SECTION_CODES.has(section.code);
+                      const displayName = SECTION_DISPLAY_NAME_OVERRIDES[section.code] ?? section.title;
+                      const isSectionComplete = section.total > 0 && section.completed >= section.total;
+                      return (
+                        <li key={section.code}>
+                          <Link
+                            href={`/${locale}/reports/${reportId}/sections/${section.code}`}
+                            aria-current={isCurrent ? 'page' : undefined}
+                            title={displayName}
+                            className={[
+                              'grid grid-cols-[28px_1fr_auto] items-start gap-x-2 rounded-[6px] py-[5px] pr-2.5 pl-[38px] transition-colors motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#1D6F86] xl:grid-cols-[16px_4px_24px_8px_minmax(0,1fr)_8px_auto] xl:gap-x-0 xl:items-center xl:px-2 xl:min-h-[28px]',
+                              isCurrent ? 'bg-[#DCECE2]' : 'hover:bg-[#E6EFE9]',
+                            ].join(' ')}
+                          >
+                            {isAdditionalInfo ? (
+                              <>
+                                <span aria-hidden="true" className="xl:hidden" />
+                                <span aria-hidden="true" className="hidden xl:col-start-[3] xl:flex xl:h-[18px] xl:items-center xl:justify-self-start">
+                                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#566059" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                    <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+                                    <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+                                    <path d="M10 9H8" />
+                                    <path d="M16 13H8" />
+                                    <path d="M16 17H8" />
+                                  </svg>
+                                </span>
+                              </>
+                            ) : (
+                              <span className={['text-xs font-medium leading-[18px] tabular-nums xl:col-start-[3] xl:justify-self-start', isCurrent ? 'text-[#1D6340]' : 'text-[#566059]'].join(' ')}>
+                                {section.code}
                               </span>
-                              <span className={['shrink-0 pt-0.5 text-xs font-normal', isCurrent ? 'text-[#1D6340]' : 'text-[#566059]'].join(' ')}>{section.completed}/{section.total}</span>
-                            </Link>
-                          </li>
-                        );
-                      })
-                    )}
-                  </ul>
-                </div>
+                            )}
+                            <span className={[
+                              'min-w-0 text-[13px] leading-[18px] xl:col-start-[5] xl:truncate',
+                              isCurrent ? 'font-medium text-[#1D6340]' : 'font-normal text-[#19201C]',
+                            ].join(' ')}>
+                              {displayName}
+                            </span>
+                            <span className={['shrink-0 text-xs font-medium leading-[18px] tabular-nums text-right xl:col-start-[7] xl:font-normal', isSectionComplete ? 'text-[#1D6340]' : 'text-[#566059]'].join(' ')}>
+                              {section.completed}/{section.total}
+                            </span>
+                          </Link>
+                        </li>
+                      );
+                    })
+                  )}
+                </ul>
               )}
             </div>
             );
           })}
-          </div>
-        </div>
+        </nav>
         </div>
         </aside>
 
@@ -14840,7 +14930,7 @@ export default function VsmeSectionClient() {
                           ].join(' ')}
                         >
                           <div className="flex items-center justify-between gap-2 border-b border-[#DFE5E1] px-1 pb-2">
-                            <div className="text-[16px] leading-[24px] font-medium text-[#19201C]">{group.title}</div>
+                            <div className="text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">{group.title}</div>
                             {subsidiaryNaQuestionId ? (
                               <NaToggle
                                 allowed={subsidiaryNaAllowed}
@@ -15006,7 +15096,7 @@ export default function VsmeSectionClient() {
                           ].join(' ')}
                         >
                           <div className="flex items-center justify-between gap-2 border-b border-[#DFE5E1] px-1 pb-2">
-                            <div className="text-[16px] leading-[24px] font-medium text-[#19201C]">{group.title}</div>
+                            <div className="text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">{group.title}</div>
                           </div>
 
                           <div className="px-1 text-xs leading-relaxed text-gray-500">
@@ -15647,7 +15737,7 @@ export default function VsmeSectionClient() {
                         return (
                           <div key={block.key} className="mx-auto max-w-[640px] space-y-4 rounded-[10px] shadow-[0_1px_2px_rgba(22,32,30,0.03)] border border-[#DFE5E1] bg-white p-4">
                             <div className="px-1 pb-2 border-b border-[#DFE5E1]">
-                              <span className="text-[16px] leading-[24px] font-medium text-[#19201C]">Energy consumption</span>
+                              <span className="text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Energy consumption</span>
                             </div>
                             <div className="text-sm font-medium text-gray-800">What was your total energy consumption during the reporting year?</div>
                             <div className="text-xs leading-5 text-gray-500">Include all energy used by your company during the reporting year (electricity, gas, district heating, fuels used on-site, etc.). If you have multiple sites, include all of them. If exact data are not available, a reasonable estimate based on utility bills or invoices is acceptable.</div>
@@ -16001,7 +16091,7 @@ export default function VsmeSectionClient() {
 
                         return (
                           <div key={block.key} className="mx-auto max-w-[640px] space-y-4 rounded-[10px] shadow-[0_1px_2px_rgba(22,32,30,0.03)] border border-[#DFE5E1] bg-white p-4">
-                            <div className="px-1 pb-2 border-b border-[#DFE5E1]"><span className="text-[16px] leading-[24px] font-medium text-[#19201C]">Scope 1 and Scope 2 GHG emissions</span></div>
+                            <div className="px-1 pb-2 border-b border-[#DFE5E1]"><span className="text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Scope 1 and Scope 2 GHG emissions</span></div>
 
                             {scope1Question ? (
                               <div className="pt-1">
@@ -16288,7 +16378,7 @@ export default function VsmeSectionClient() {
                         runningIndex += 2;
                         return (
                           <div key={block.key} className="space-y-3 rounded-xl border border-[#DFE5E1] bg-white p-4 shadow-sm">
-                            <div className="px-1 pb-2 text-[16px] leading-[24px] font-medium text-[#19201C] border-b border-[#DFE5E1]">{block.title}</div>
+                            <div className="px-1 pb-2 text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C] border-b border-[#DFE5E1]">{block.title}</div>
                             <ul className="grid grid-cols-1 md:grid-cols-2 gap-2 items-stretch">
                               {totalItems.map((item, idx) => (
                                 <li key={`${block.key}-${idx}`} className="h-full rounded-md border border-emerald-200 bg-emerald-50/40 p-3 text-gray-900">
@@ -16456,7 +16546,7 @@ export default function VsmeSectionClient() {
                         ].join(' ')}
                       >
                         <div className="mb-2.5 border-b border-[#DFE5E1] pb-2">
-                          <div className="text-[16px] leading-[24px] font-medium text-[#19201C]">Company information</div>
+                          <div className="text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Company information</div>
                           <div className="mt-1 text-xs text-gray-500">Please provide basic information about your company below.</div>
                         </div>
                         <ul>
@@ -16505,7 +16595,7 @@ export default function VsmeSectionClient() {
                               <div
                                 key={`b1-company-info-${questionId || idx}`}
                                 data-question-id={questionId}
-                                className="relative grid grid-cols-[minmax(270px,390px)_minmax(0,1fr)] items-center gap-x-4 py-1.5 border-b border-gray-200">
+                                className="relative grid grid-cols-[minmax(270px,390px)_minmax(0,1fr)] items-center gap-x-4 py-1.5 xl:py-1 border-b border-gray-200">
                                   {/* Phase 6B.1A: items-start (not items-baseline) so the icon, number
                                       and title all anchor to the top of the first text line -- stable
                                       for both single-line and wrapped titles, with no per-row pixel
@@ -16834,7 +16924,7 @@ export default function VsmeSectionClient() {
                           activeContextRoot === 'subsidiaries' ? 'border-[#1D6340] shadow-[0_0_0_3px_#E3F0E8]' : 'border-[#DFE5E1]',
                         ].join(' ')}
                       >
-                        <div className="flex items-center justify-between gap-2 px-1 pb-2 text-[16px] leading-[24px] font-medium text-[#19201C] border-b border-[#DFE5E1]">
+                        <div className="flex items-center justify-between gap-2 px-1 pb-2 text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C] border-b border-[#DFE5E1]">
                           <div>Subsidiaries</div>
                           <button
                             type="button"
@@ -17715,7 +17805,7 @@ export default function VsmeSectionClient() {
                     const remainingB5Block = remainingB5Questions.length > 0 ? (
                       <div className="mx-auto mt-6 max-w-[640px]">
                         <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2">
-                          <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] font-medium text-[#19201C]">Land use</div>
+                          <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Land use</div>
                           <p className="px-1 text-xs leading-5 text-gray-500">Land use disclosures are optional. For any information you choose not to report, mark the relevant disclosure as Not applicable.</p>
                           <ul className="m-0 list-none space-y-2 p-0">
                             {remainingB5Questions.map((q: any, idx: number) => renderQuestionCard(
@@ -17796,7 +17886,7 @@ export default function VsmeSectionClient() {
                       if (questions.length === 0) return null;
                       return (
                         <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2">
-                          <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] font-medium text-[#19201C]">{title}</div>
+                          <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">{title}</div>
                           <ul className="space-y-2">
                             {questions.map((q: any) => {
                               const questionId = String((q as any)?.question_id ?? '').trim();
@@ -18065,7 +18155,7 @@ export default function VsmeSectionClient() {
                     const policyPilotBlock = topicRows.length > 0 ? (
                       <div className="relative left-1/2 w-[min(940px,calc(100vw-2rem))] max-w-4xl -translate-x-1/2 space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2 xl:left-0 xl:translate-x-0 xl:w-[min(896px,calc(100vw-380px))] 2xl:w-[660px]">
                         <div className="px-1 pb-2 border-b border-[#DFE5E1]">
-                          <div className="text-[16px] leading-[24px] font-medium text-[#19201C]">Sustainability policies and practices</div>
+                          <div className="text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Sustainability policies and practices</div>
                           <div className="mt-1 text-xs text-gray-500">
                             Indicate whether your company has policies, practices, or initiatives related to each sustainability topic. If yes, provide additional details.
                           </div>
@@ -18383,7 +18473,7 @@ export default function VsmeSectionClient() {
                     const b4MainCard = (
                       <div className="mx-auto w-full max-w-[720px] space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2 xl:ml-0 xl:mr-0">
                         <div className="px-1 pb-2 border-b border-[#DFE5E1]">
-                          <div className="text-[16px] leading-[24px] font-medium text-[#19201C]">Pollutants emitted to air, water and soil</div>
+                          <div className="text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Pollutants emitted to air, water and soil</div>
                         </div>
 
                         <div className="px-1 flex items-stretch justify-between gap-4">
@@ -19067,7 +19157,7 @@ export default function VsmeSectionClient() {
                         <div className="mx-auto max-w-[640px]">
                           <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2">
                           <div className="px-1 pb-2 border-b border-[#DFE5E1]">
-                            <div className="text-[16px] leading-[24px] font-medium text-[#19201C]">Pollutants emitted to air, water and soil</div>
+                            <div className="text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Pollutants emitted to air, water and soil</div>
                           </div>
 
                           <div className="px-1 flex items-start justify-between gap-4">
@@ -19915,7 +20005,7 @@ export default function VsmeSectionClient() {
                       const remainingB5Block = remainingB5Questions.length > 0 ? (
                         <div className="mx-auto mt-6 max-w-[640px]">
                           <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2">
-                            <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] font-medium text-[#19201C]">Land use</div>
+                            <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Land use</div>
                             <p className="px-1 text-xs leading-5 text-gray-500">Land use disclosures are optional. For any information you choose not to report, mark the relevant disclosure as Not applicable.</p>
                             <ul className="m-0 list-none space-y-2 p-0">
                               {remainingB5Questions.map((q: any, idx: number) => renderQuestionCard(
@@ -19988,7 +20078,7 @@ export default function VsmeSectionClient() {
                         if (questions.length === 0) return null;
                         return (
                           <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2">
-                            <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] font-medium text-[#19201C]">{title}</div>
+                            <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">{title}</div>
                             <ul className="space-y-2">
                               {questions.map((q: any) => {
                                 const questionId = String((q as any)?.question_id ?? '').trim();

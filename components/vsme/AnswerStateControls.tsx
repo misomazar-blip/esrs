@@ -89,7 +89,7 @@ export function NaToggle({ allowed, checked, onChange, disabled, disabledTitle, 
       />
       <div
         className={[
-          "h-6 w-10 rounded-full border transition-colors duration-150",
+          "h-6 w-10 xl:h-5 xl:w-9 rounded-full border transition-colors duration-150",
           checked ? "border-[#1D6340] bg-[#1D6340]" : "border-[#86908A] bg-white",
           isVisuallyDisabled ? "opacity-50" : "",
           "peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[#1D6F86]",
@@ -97,8 +97,8 @@ export function NaToggle({ allowed, checked, onChange, disabled, disabledTitle, 
       />
       <div
         className={[
-          "absolute left-[3px] top-[3px] h-4 w-4 rounded-full shadow transition-transform duration-150",
-          checked ? "translate-x-[18px] bg-white" : "bg-[#566059]",
+          "absolute left-[3px] top-[3px] h-4 w-4 xl:h-3.5 xl:w-3.5 rounded-full shadow transition-transform duration-150",
+          checked ? "translate-x-[18px] xl:translate-x-[16px] bg-white" : "bg-[#566059]",
           isVisuallyDisabled ? "opacity-50" : "",
         ].join(" ")}
       />
@@ -117,7 +117,7 @@ export function NaToggle({ allowed, checked, onChange, disabled, disabledTitle, 
         >
           Not applicable
         </span>
-        <div ref={switchRef} className={["relative z-0 justify-self-end", isVisuallyDisabled ? "cursor-not-allowed" : "cursor-pointer"].join(" ")}>
+        <div ref={switchRef} className={["relative z-0 justify-self-end xl:min-h-[24px]", isVisuallyDisabled ? "cursor-not-allowed" : "cursor-pointer"].join(" ")}>
           {switchNode}
         </div>
         {tooltip}
@@ -129,7 +129,7 @@ export function NaToggle({ allowed, checked, onChange, disabled, disabledTitle, 
     <label
       ref={labelRef}
       className={[
-        "relative z-0 inline-flex items-center gap-2.5 shrink-0 whitespace-nowrap select-none",
+        "relative z-0 inline-flex items-center gap-2.5 shrink-0 whitespace-nowrap select-none xl:min-h-[24px]",
         isVisuallyDisabled ? "cursor-not-allowed opacity-60" : "cursor-pointer",
       ].join(" ")}
       onMouseEnter={policyDisabled ? openTip : undefined}
@@ -178,7 +178,7 @@ export function OmitToggle({ checked, onChange, disabled, disabledTitle, gridLay
       />
       <div
         className={[
-          "h-6 w-10 rounded-full border transition-colors duration-150",
+          "h-6 w-10 xl:h-5 xl:w-9 rounded-full border transition-colors duration-150",
           checked ? "border-[#1D6340] bg-[#1D6340]" : "border-[#86908A] bg-white",
           disabled ? "opacity-50" : "",
           "peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[#1D6F86]",
@@ -186,8 +186,8 @@ export function OmitToggle({ checked, onChange, disabled, disabledTitle, gridLay
       />
       <div
         className={[
-          "absolute left-[3px] top-[3px] h-4 w-4 rounded-full shadow transition-transform duration-150",
-          checked ? "translate-x-[18px] bg-white" : "bg-[#566059]",
+          "absolute left-[3px] top-[3px] h-4 w-4 xl:h-3.5 xl:w-3.5 rounded-full shadow transition-transform duration-150",
+          checked ? "translate-x-[18px] xl:translate-x-[16px] bg-white" : "bg-[#566059]",
           disabled ? "opacity-50" : "",
         ].join(" ")}
       />
@@ -206,7 +206,7 @@ export function OmitToggle({ checked, onChange, disabled, disabledTitle, gridLay
         >
           Omit
         </span>
-        <div className={["relative justify-self-end", disabled ? "cursor-not-allowed" : "cursor-pointer"].join(" ")}>
+        <div className={["relative justify-self-end xl:min-h-[24px]", disabled ? "cursor-not-allowed" : "cursor-pointer"].join(" ")}>
           {switchNode}
         </div>
       </label>
@@ -216,7 +216,7 @@ export function OmitToggle({ checked, onChange, disabled, disabledTitle, gridLay
   return (
     <label
       className={[
-        "relative inline-flex items-center gap-2.5 shrink-0 whitespace-nowrap select-none",
+        "relative inline-flex items-center gap-2.5 shrink-0 whitespace-nowrap select-none xl:min-h-[24px]",
         disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer",
       ].join(" ")}
     >
