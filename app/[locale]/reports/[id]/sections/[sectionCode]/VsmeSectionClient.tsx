@@ -733,6 +733,12 @@ export default function VsmeSectionClient() {
   const sectionMeta = VSME_SECTION_META[sectionCode];
   const sectionTitle = sectionMeta?.title || sectionCode;
   const sectionDisplayTitle = SECTION_DISPLAY_NAME_OVERRIDES[normalizedSectionCode] ?? `${sectionCode} — ${sectionTitle}`;
+  // D1 Slim desktop sticky header: primary heading without the section
+  // code (reuses the same override map as sectionDisplayTitle, just
+  // without the "CODE — " prefix); Additional information sections never
+  // show an internal code in the secondary heading either.
+  const isAdditionalInfoSection = ADDITIONAL_INFO_SECTION_CODES.has(normalizedSectionCode);
+  const sectionPrimaryHeading = SECTION_DISPLAY_NAME_OVERRIDES[normalizedSectionCode] ?? sectionTitle;
 
   // State
   const [allQuestions, setAllQuestions] = useState<VsmeQuestion[]>([]);
@@ -14590,6 +14596,49 @@ export default function VsmeSectionClient() {
     );
   };
 
+  // D1 Slim desktop sticky section header: classic continuous completion
+  // ring per the approved handoff (§3/§6) -- distinct geometry/colors from
+  // renderReportProgressRing above (40px vs 18px, different track color),
+  // but the same strokeDasharray/rotate(-90) technique. pct is the existing
+  // authoritative sectionCompleteness.pct; this performs no completion
+  // calculation of its own.
+  const renderSectionHeaderCompletionRing = (pct: number) => {
+    const size = 40;
+    const stroke = 3.5;
+    const r = 18.25;
+    const circumference = 2 * Math.PI * r;
+    const clampedPct = Math.max(0, Math.min(100, pct));
+    const isComplete = clampedPct >= 100;
+    const dash = (clampedPct / 100) * circumference;
+
+    return (
+      <span role="img" aria-label={`Section ${clampedPct}% complete`} className="relative inline-flex h-10 w-10 shrink-0 items-center justify-center">
+        <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
+          <circle cx={size / 2} cy={size / 2} r={r} stroke="#E6EDE8" strokeWidth={stroke} fill="none" />
+          {isComplete ? (
+            <circle cx={size / 2} cy={size / 2} r={r} stroke="#1D6340" strokeWidth={stroke} fill="none" />
+          ) : clampedPct > 0 ? (
+            <circle
+              cx={size / 2}
+              cy={size / 2}
+              r={r}
+              stroke="#1D6340"
+              strokeWidth={stroke}
+              fill="none"
+              strokeLinecap="round"
+              strokeDasharray={`${dash} ${circumference}`}
+              transform={`rotate(-90 ${size / 2} ${size / 2})`}
+            />
+          ) : null}
+        </svg>
+        <span className={['absolute inset-0 flex items-center justify-center font-semibold tabular-nums text-[#19201C]', isComplete ? 'text-[11px] tracking-[-0.03em]' : 'text-[12px]'].join(' ')}>
+          {clampedPct}
+          <span className="ml-[0.5px] text-[8px] font-semibold text-[#566059]">%</span>
+        </span>
+      </span>
+    );
+  };
+
   // Phase 5E.1: the panel now shows Layer 2 (detailed_guidance_text), never
   // the Layer 1 inline guidance_text -- and never a user-facing technical
   // code/datapoint label. vsme_datapoint_id/code remain on the underlying
@@ -14799,8 +14848,12 @@ export default function VsmeSectionClient() {
         </aside>
 
         <div className="xl:w-[660px] xl:max-w-[660px] xl:shrink-0" ref={centerColumnRef}>
-        <div ref={sectionHeaderBarRef} className="sticky top-16 z-50 mb-4 mx-auto max-w-[640px] bg-white backdrop-blur-sm border-b border-gray-300">
-          <div className="px-3 pt-2.5 pb-3">
+        <div
+          ref={sectionHeaderBarRef}
+          className="sticky top-16 z-50 mb-4 mx-auto max-w-[640px] bg-white backdrop-blur-sm border-b border-gray-300 xl:border xl:border-[#DFE5E1] xl:rounded-[10px] xl:shadow-[0_1px_2px_rgba(16,24,20,0.05),0_4px_12px_-4px_rgba(16,24,20,0.10)]"
+        >
+          {/* Mobile / tablet header -- unchanged */}
+          <div className="px-3 pt-2.5 pb-3 xl:hidden">
             <div className="min-w-0 truncate text-[11px] font-medium uppercase tracking-wide text-gray-400">
               {reportInfo.vsmeMode || 'Core'} · {currentGroup}
             </div>
@@ -14821,6 +14874,51 @@ export default function VsmeSectionClient() {
                 style={{ width: `${sectionCompleteness.pct}%` }}
               />
             </div>
+          </div>
+
+          {/* Desktop D1 Slim header -- xl only */}
+          <div className="hidden xl:flex xl:min-h-[61px] xl:items-center xl:px-4 xl:py-[9px]">
+            <div className="min-w-0 flex-1">
+              <div className="text-[17px] leading-[22px] font-semibold tracking-[-0.01em] text-[#19201C]">
+                {sectionPrimaryHeading}
+              </div>
+              <div className="mt-[1px] flex min-w-0 items-center text-[12px] leading-[16px] text-[#566059]">
+                <span className="truncate">{currentGroup}</span>
+                {!isAdditionalInfoSection && (
+                  <>
+                    <span className="mx-[5px] shrink-0 text-[#A3ABA6]">/</span>
+                    <span className="shrink-0 font-medium tabular-nums text-[#566059]">{normalizedSectionCode}</span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="ml-4 shrink-0 grid grid-cols-2 gap-x-3 gap-y-1">
+              <span className="flex h-4 items-center gap-1 whitespace-nowrap">
+                <QuestionStatusIcon status="answered" size={12} />
+                <span className="text-[12px] leading-[16px] text-[#566059]">Answered</span>
+                <span className="min-w-[2ch] text-left text-[12px] leading-[16px] font-medium tabular-nums text-[#19201C]">{sectionCompleteness.answered}</span>
+              </span>
+              <span className="flex h-4 items-center gap-1 whitespace-nowrap">
+                <QuestionStatusIcon status="na" size={12} />
+                <span className="text-[12px] leading-[16px] text-[#566059]">Not applicable</span>
+                <span className="min-w-[2ch] text-left text-[12px] leading-[16px] font-medium tabular-nums text-[#19201C]">{sectionCompleteness.na}</span>
+              </span>
+              <span className="flex h-4 items-center gap-1 whitespace-nowrap">
+                <QuestionStatusIcon status="omitted" size={12} />
+                <span className="text-[12px] leading-[16px] text-[#566059]">Omitted</span>
+                <span className="min-w-[2ch] text-left text-[12px] leading-[16px] font-medium tabular-nums text-[#19201C]">{sectionCompleteness.omitted}</span>
+              </span>
+              <span className="flex h-4 items-center gap-1 whitespace-nowrap">
+                <QuestionStatusIcon status="missing" size={12} />
+                <span className="text-[12px] leading-[16px] text-[#566059]">Missing</span>
+                <span className="min-w-[2ch] text-left text-[12px] leading-[16px] font-medium tabular-nums text-[#19201C]">{sectionCompleteness.missing}</span>
+              </span>
+            </div>
+
+            <div aria-hidden="true" className="mx-3 h-8 w-px shrink-0 bg-[#E5EAE7]" />
+
+            {renderSectionHeaderCompletionRing(sectionCompleteness.pct)}
           </div>
         </div>
 

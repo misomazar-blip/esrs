@@ -54,16 +54,22 @@ export function getQuestionStatus(answer: QuestionStatusAnswer): QuestionStatus 
 export type QuestionStatusIconProps = {
   status: QuestionStatus;
   className?: string;
+  /** Rendered width/height in px. Defaults to the established 18px question-card size. */
+  size?: number;
 };
 
 /**
- * Pure presentation -- ~18px circle, one of four fixed visual variants.
- * Informational only (role="img"), never a tab stop of its own: the
- * question card/row it sits in is already focusable, and `title` gives a
- * native hover/keyboard-accessible tooltip without a new dependency or an
+ * Pure presentation -- ~18px circle by default, one of four fixed visual
+ * variants. Informational only (role="img"), never a tab stop of its own:
+ * the question card/row it sits in is already focusable, and `title` gives
+ * a native hover/keyboard-accessible tooltip without a new dependency or an
  * extra tab stop per icon.
+ *
+ * `size` only changes the rendered width/height; the viewBox stays
+ * "0 0 18 18" so every internal shape (circle radius, stroke widths) scales
+ * uniformly with it -- no separate small-size artwork to keep in sync.
  */
-export function QuestionStatusIcon({ status, className }: QuestionStatusIconProps) {
+export function QuestionStatusIcon({ status, className, size = 18 }: QuestionStatusIconProps) {
   const label = STATUS_LABELS[status];
 
   return (
@@ -71,7 +77,8 @@ export function QuestionStatusIcon({ status, className }: QuestionStatusIconProp
       role="img"
       aria-label={label}
       title={label}
-      className={["inline-flex h-[18px] w-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full leading-none", className ?? ""].join(" ")}
+      style={{ width: size, height: size, minWidth: size }}
+      className={["inline-flex shrink-0 items-center justify-center rounded-full leading-none", className ?? ""].join(" ")}
     >
       {/*
         Phase 6B.1A fix: every variant previously drew its outer circle at
@@ -84,17 +91,17 @@ export function QuestionStatusIcon({ status, className }: QuestionStatusIconProp
         icon did not get bigger, the drawn circle got a hair smaller.
       */}
       {status === "answered" ? (
-        <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+        <svg width={size} height={size} viewBox="0 0 18 18" aria-hidden="true">
           <circle cx="9" cy="9" r="8" fill="#1D6340" />
           <path d="M5.6 9.2l2.1 2.0L12.3 6.7" stroke="#FFFFFF" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" fill="none" />
         </svg>
       ) : status === "na" ? (
-        <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+        <svg width={size} height={size} viewBox="0 0 18 18" aria-hidden="true">
           <circle cx="9" cy="9" r="8" fill="#86908A" />
           <rect x="5.8" y="8.3" width="6.4" height="1.4" rx="0.7" fill="#FFFFFF" />
         </svg>
       ) : status === "omitted" ? (
-        <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+        <svg width={size} height={size} viewBox="0 0 18 18" aria-hidden="true">
           <circle cx="9" cy="9" r="8" fill="#86908A" />
           {/* Shackle drawn with a quadratic curve (bulges toward its own
               control point, which is unambiguous, unlike an arc
@@ -105,7 +112,7 @@ export function QuestionStatusIcon({ status, className }: QuestionStatusIconProp
         </svg>
       ) : (
         // missing
-        <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+        <svg width={size} height={size} viewBox="0 0 18 18" aria-hidden="true">
           <circle cx="9" cy="9" r="7.25" fill="none" stroke="#566059" strokeWidth="1.5" />
         </svg>
       )}
