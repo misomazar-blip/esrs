@@ -980,8 +980,8 @@ Responsible for:
 
 Used by:
 
-- report status card
-- sections card
+- report-level completion indicator
+- report section navigation
 - sticky header / section navigation
 - report settings sections overview
 - progress indicators
@@ -1572,9 +1572,9 @@ not current completion state.
 
 ---
 
-## Report status card
+## Report-level completion indicator
 
-Top report status UI must use completion-aware totals.
+Report-level completion UI must use completion-aware totals.
 
 Expected source:
 
@@ -1616,12 +1616,16 @@ It must not redefine authoritative completion totals.
 The four "Disclosure of any other..." datapoints are implemented as native
 application sections.
 
-Current section ownership:
+Current section ownership and user-facing display titles:
 
-- BGEA → Additional information — General
-- BENA → Additional information — Environment
-- BSOA → Additional information — Social
-- BGOA → Additional information — Governance
+- BGEA → Additional info – General
+- BENA → Additional info – Environment
+- BSOA → Additional info – Social
+- BGOA → Additional info – Governance
+
+These display titles are presentation metadata.
+
+The underlying section identifiers, database ownership, routing, completion scope and persistence contracts remain unchanged.
 
 These sections participate in:
 

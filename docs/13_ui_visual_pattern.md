@@ -278,6 +278,10 @@ text-sm font-normal
 Used for B1, B2, C1…
 Must be visually lighter than group header
 
+Desktop report navigation uses the dedicated typography and alignment specification defined in Section 9.
+
+Its 13px group and section labels and 12px counters are intentional desktop-specific refinements, not independent component-level styling deviations.
+
 Guidance Text
 
 text-xs
@@ -641,12 +645,16 @@ Helper tables should not visually compete with completion-driving question block
 
 9. SUMMARY / NAVIGATION ALIGNMENT
 
+These shared card-border and border-radius rules apply to layouts that still use separate cards (non-desktop).
+
 Report Status card, Sections panel, and Sticky header must:
 
 Use same border radius and border color
 Follow same typography hierarchy
 Stay slightly more compact than form layer
 Avoid heavy accent usage
+
+The desktop report navigation does not use separate Report Status and Sections cards. It uses the continuous navigation rail defined later in this section under Desktop Report Navigation.
 
 Sections panel
 
@@ -664,7 +672,7 @@ Section row = child
 
 Rules:
 
-Child rows should be slightly indented relative to parent group rows
+Child rows should be slightly indented relative to parent group rows (non-desktop). On desktop, parent/child alignment uses the shared title-column alignment defined under Desktop Report Navigation instead of additional title indentation.
 Parent/child hierarchy should be expressed primarily via weight and spacing, not size
 Open parent row may use subtle highlight only
 Active child row may be stronger than parent, but must remain within the same compact list rhythm
@@ -702,6 +710,138 @@ Additional clarification:
 
 Sticky header values are utility-level completion indicators.
 They must not start to resemble primary section-heading content as additional counters are added.
+
+Desktop Report Navigation
+
+The desktop report navigation uses a continuous left navigation rail rather than separate Report Status and Sections cards.
+
+The desktop-specific layout applies at the existing xl breakpoint.
+
+The navigation rail contains:
+
+Company header
+Report heading with completion ring and completion counter
+Expandable section groups
+Section navigation items
+
+The navigation must remain visually compact and must not resemble stacked cards.
+
+No horizontal dividers are used between section groups.
+
+Desktop layout
+
+Sidebar width: 340px
+Background: #EFF5F1
+Right border: 1px, #DCE5DF
+Existing global header height and responsive breakpoints remain unchanged
+The questionnaire and guidance panel retain their independent layout
+
+Company header
+
+Header height: 66px
+Padding: 14px vertical, 16px horizontal
+Building icon: 17px, inside a 32 × 32px rounded tile
+Icon tile background: #DCECE2
+Building icon color: #1D6340
+Gap between icon and company information: 10px
+Company name: 15px / 20px, semibold
+Module subtitle: 12px / 16px, regular
+Report Settings: standard outlined gear icon, 18px, stroke width 1.75, within a 32 × 32px interactive area
+A subtle 1px divider separates the company header from the navigation tree
+
+Shared navigation grid
+
+Report, group and section rows use a shared desktop column structure:
+
+16px | 4px gap | 24px | 8px gap | flexible title | 8px gap | auto counter
+
+The columns represent:
+
+Expand/collapse chevron
+Icon or section code
+Title
+Completion counter
+
+Report ring, group icons, section codes and Additional info icons align in the same column.
+
+Group names and section titles align in the same title column.
+
+Completion counters align to the same right edge.
+
+Parent-child hierarchy is expressed through typography, icons and spacing rather than additional title indentation.
+
+Report heading
+
+Minimum height: 36px
+Completion ring: 18px
+Report title: 14px / 20px, semibold
+Completion counter: 12px, medium weight
+The report heading is informational and is not an interactive navigation item
+
+Group rows
+
+Minimum height: 32px
+Group name: 13px / 18px, semibold
+Completion counter: 12px, medium weight
+Chevron: 16px
+Group icon: 16px, outline style, stroke width 1.75
+Group icon color: #4F7D63
+
+Group icons:
+
+General Information: clipboard-list
+Environment: leaf
+Social: users
+Governance: shield-check
+
+The entire group row is interactive and uses a pointer cursor.
+
+Section rows
+
+Minimum height: 28px
+Section code: 12px / 18px, medium weight
+Section title: 13px / 18px, regular weight
+Section counter: 12px / 18px, regular weight
+Section titles remain on one line
+Ellipsis is a defensive fallback
+The full section title remains available through the link title attribute and accessible link text
+Internal Additional info section codes are replaced visually by a decorative 14px file-text icon
+
+Visual states
+
+Default text: #19201C
+Secondary text and incomplete counters: #566059
+Completed counters: #1D6340
+Active section background: #DCECE2
+Active section title: medium weight, #1D6340
+Hover background: #E6EFE9
+Keyboard focus outline: 2px, #1D6F86
+Navigation row corner radius: 6px
+Completion counters use tabular numerals
+A zero-total group or section must not be presented as completed
+
+Completion indicators are presentation-only projections of existing authoritative completion data.
+
+Independent scrolling
+
+The desktop navigation uses one continuous scroll container containing the company header, report heading and section tree.
+
+The container:
+
+Remains sticky below the existing global header
+Uses the available viewport height below that header
+Supports independent vertical scrolling
+Prevents scroll chaining to the main questionnaire
+Hides the visible scrollbar
+Provides 24px bottom padding after the navigation tree
+
+The company header scrolls with the navigation content.
+
+Do not introduce nested scroll containers or hardcode the total height of the expanded navigation tree.
+
+Existing keyboard navigation, focus visibility and reduced-motion behavior must be preserved.
+
+These desktop rules do not redefine mobile or tablet layout.
 
 10. NAVIGATION CTA (FOOTER / STICKY)
 
@@ -1963,10 +2103,10 @@ narrative sections.
 
 Current visible section titles:
 
-- Additional information — General
-- Additional information — Environment
-- Additional information — Social
-- Additional information — Governance
+- Additional info – General
+- Additional info – Environment
+- Additional info – Social
+- Additional info – Governance
 
 These sections use the canonical standalone-question visual language.
 
@@ -2009,18 +2149,68 @@ The UI intentionally hides internal application section codes.
 
 Visible titles:
 
-- Additional information — General
-- Additional information — Environment
-- Additional information — Social
-- Additional information — Governance
+- Additional info – General
+- Additional info – Environment
+- Additional info – Social
+- Additional info – Governance
 
 Internal identifiers remain implementation details.
 
+In the desktop navigation rail, a decorative file-text icon occupies the section-code column for these sections.
+
+The icon follows the shared navigation alignment defined in Section 9.
+
+Internal application section codes remain hidden.
+
 Display names must not influence:
 
-- routing
-- completion
-- navigation
-- persistence
-- export
+- Routing identifiers.
+- Completion.
+- Navigation eligibility or ordering.
+- Persistence.
+- Export scope or disclosure identifiers.
+
+Shared display titles may be used in user-facing export headings.
+
+This is a presentation decision only and does not change the underlying reporting or export contracts.
+
+The persisted omitted-disclosures summary retains its dedicated stable section-label mapping as defined in `docs/10_Product_logic.md`.
+
+32. Desktop Compact Density
+
+The desktop questionnaire uses a compact visual density profile at the existing xl breakpoint.
+
+The objective is to improve information density without changing questionnaire behavior, readability hierarchy or answer-state semantics.
+
+Current desktop refinements include:
+
+Standard question titles: 15px / 22px
+Standard single-line input controls: 36px height
+Standard input text: 14px
+Standard textarea text: 14px / 20px
+Reduced textarea padding while preserving its existing minimum height
+N/A and Omitted switch tracks: 36 × 20px
+Switch thumbs: 14 × 14px
+Answer-state control containers retain a minimum height of 24px
+
+Existing compact and specialized question layouts may retain their dedicated dimensions.
+
+The compact density profile is implemented through responsive presentation styles.
+
+It must not change:
+
+Question structure or numbering
+Answer-state semantics
+Completion or applicability
+Persistence or provenance
+Prefill indicators
+Save-state behavior
+Repeatable-instance behavior
+Existing responsive breakpoints
+
+Mobile and tablet layouts are not redefined by this desktop density profile.
+
+The desktop navigation follows the separate visual contract defined in Section 9.
+
+Do not add further dimensions, spacing values or specialized card specifications that have not been explicitly approved.
 

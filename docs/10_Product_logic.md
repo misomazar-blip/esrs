@@ -319,8 +319,8 @@ Additional clarification:
 
 For current confirmed completion layers, CTA v2 is authoritative for:
 
-Report status
-Sections panel
+Report-level completion indicator
+Report section navigation
 Sticky header
 
 This should not be read as a blanket statement that every helper view in the codebase is already fully migrated.
@@ -349,7 +349,7 @@ Used for:
 progress calculations
 section totals
 report completion
-report status card
+report-level completion indicator
 sticky header progress
 section navigation progress
 
@@ -529,22 +529,49 @@ Example:
 
 General Information
 → B1 – Basis for preparation
-→ B2 – Practices, policies & future initiatives
+→ B2 – Practices, policies and initiatives
 
 Application-owned sections may use user-friendly display titles instead of
 their internal section identifiers.
 
 Current examples:
 
-- Additional information — General
-- Additional information — Environment
-- Additional information — Social
-- Additional information — Governance
+- Additional info – General
+- Additional info – Environment
+- Additional info – Social
+- Additional info – Governance
 
 This is a presentation decision only.
 
 Navigation, routing and completion continue to use the underlying application
 section identifiers.
+
+Section Display Naming
+
+User-facing section titles are maintained in the shared application metadata:
+
+`config/vsmeSections.ts` — `VSME_SECTION_META`.
+
+These titles are concise, human-friendly presentation labels based on the VSME disclosure structure.
+
+The shared titles are used across questionnaire navigation, section headings, previous/next navigation, report settings and HTML export headings.
+
+A separate navigation-only title mapping must not be introduced.
+
+Application-owned Additional info sections use their approved group-specific display titles without exposing internal section codes.
+
+Section display titles must not determine:
+
+- Reporting scope.
+- Applicability.
+- Completion.
+- Routing identifiers.
+- Answer persistence.
+- Export scope or disclosure identifiers.
+
+Section visibility and completion remain governed by the existing authoritative CTA contract.
+
+The desktop navigation visual specification is defined in `docs/13_ui_visual_pattern.md`.
 
 Sections can be expanded or collapsed.
 
@@ -1908,15 +1935,30 @@ The summary is generated from current disclosure_answer rows where:
 value_jsonb.omitted_sensitive = true
 
 The summary intentionally displays reporting sections rather than technical datapoint identifiers.
-Application-owned Additional Information sections are displayed using their
-user-facing titles.
+
+The omitted-disclosures summary uses a dedicated stable section-label mapping:
+
+`OMITTED_DISCLOSURES_SECTION_LABELS`.
+
+These labels intentionally retain their existing longer-form disclosure wording and are independent of the shortened user-facing section titles.
+
+The mapping participates in persisted summary text and must not be changed as part of presentation-only section renaming.
+
+Existing historical answer values must remain compatible.
+
+Application-owned Additional Information sections retain their established summary labels.
 
 Example:
 
 Additional information — Environment
 
-Internal application section codes (for example BENA) must not be exposed in
-the omitted summary.
+Internal application section codes, such as BENA, must not be exposed in the omitted-disclosures summary.
+
+Important:
+
+The old longer-form title in this example is intentional.
+
+Do not replace it with "Additional info – Environment".
 
 25. Repeatable Entity Product Pattern
 
@@ -3147,10 +3189,10 @@ independent product sections.
 
 Current sections:
 
-- Additional information — General
-- Additional information — Environment
-- Additional information — Social
-- Additional information — Governance
+- Additional info – General
+- Additional info – Environment
+- Additional info – Social
+- Additional info – Governance
 
 These sections use normal section navigation, completion tracking and
 report persistence.
