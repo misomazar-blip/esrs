@@ -711,6 +711,142 @@ Additional clarification:
 Sticky header values are utility-level completion indicators.
 They must not start to resemble primary section-heading content as additional counters are added.
 
+Desktop Sticky Section Header
+
+The desktop sticky section header uses a compact horizontal layout at the existing xl breakpoint.
+
+It remains aligned with the main questionnaire content column and preserves the existing sticky positioning below the global header.
+
+The desktop header consists of three visual areas:
+
+Section title and secondary metadata
+Answer-state completion counters
+Section completion ring
+
+Surface and dimensions
+
+Opaque white background
+Border: 1px, #DFE5E1
+Border radius: 10px
+Minimum inner layout height: 61px
+Vertical padding: 9px
+Horizontal padding: 16px
+Static, subtle two-layer shadow: 0 1px 2px rgba(16,24,20,0.05), 0 4px 12px -4px rgba(16,24,20,0.10)
+
+The header must remain visually light and must not introduce a strong accent, colored background, or heavy elevation.
+
+Title and metadata
+
+Primary section title: 17px / 22px, semibold
+Primary title color: #19201C
+Primary title letter spacing: -0.01em
+The primary title does not include the section code prefix.
+Secondary metadata: 12px / 16px, #566059
+Secondary metadata displays the topic name followed by the section code, separated by a slash.
+The section code uses medium weight and tabular numerals.
+The slash uses the muted color #A3ABA6.
+Basic / Comprehensive module information is not repeated in the desktop sticky header.
+Additional information sections display the topic name without exposing internal section codes.
+
+The primary title may wrap naturally when available width is insufficient.
+
+Do not truncate the primary title, dynamically reduce its font size, or change the workspace column widths to accommodate long titles.
+
+The header may grow vertically when the title wraps. Counters and completion ring remain vertically centered.
+
+Answer-state counters
+
+The desktop header uses a compact 2 × 2 counter grid:
+
+First row: Answered, Not applicable
+Second row: Omitted, Missing
+
+All four states use the same visual hierarchy.
+
+Each counter consists of:
+
+Existing question status icon
+Status label
+Numeric value
+
+The existing QuestionStatusIcon visual variants are reused at 12px.
+
+The standard question-card icon size remains 18px.
+
+The smaller header icons must preserve the same artwork, state colors, and proportions. They must not introduce alternative answer-state semantics.
+
+Counter typography and spacing:
+
+Label: 12px / 16px, #566059
+Value: 12px / 16px, medium weight, #19201C
+Values use tabular numerals.
+Values are left-aligned with a minimum width of 2ch.
+The icon, label, and value use a consistent 4px gap.
+The numeric value remains visually adjacent to its label.
+Counter grid column gap: 12px
+Counter grid row gap: 4px
+
+The desktop header uses the full label "Not applicable" rather than "N/A".
+
+This label change is presentation-only and does not redefine the N/A answer state or its terminology elsewhere in the application.
+
+Section completion ring
+
+A classic continuous completion ring is positioned at the right side of the desktop header.
+
+Outer size: 40 × 40px
+Stroke width: 3.5px
+Track color: #E6EDE8
+Progress color: #1D6340
+Progress starts at the top and advances clockwise.
+Partial progress uses rounded stroke caps.
+Zero percent displays the track without a progress arc.
+One hundred percent displays a complete solid progress circle.
+The percentage is displayed inside the ring.
+Percentage number: 12px, semibold, tabular numerals
+At 100%, the number uses 11px to preserve fit.
+Percent symbol: 8px, semibold, #566059
+
+A subtle vertical separator separates the counter grid from the completion ring.
+
+Separator width: 1px
+Separator height: 32px
+Separator color: #E5EAE7
+Horizontal spacing around separator: 12px on each side
+
+The completion ring is informational and exposes an accessible completion label.
+
+Completion authority
+
+The desktop sticky section header is a presentation-only projection of the existing authoritative section completion data.
+
+The counters and completion percentage must use the existing section completion metrics derived from get_vsme_ctas_for_report_v2.
+
+The ring must represent the existing completion percentage, not the percentage of Answered datapoints alone.
+
+The header must not independently calculate completion, infer applicability, reinterpret answer states, or derive progress from the questionnaire render dataset.
+
+Existing rules for Answered, N/A, Omitted, Missing, and ACTIVE / INACTIVE datapoints remain unchanged.
+
+The section completion ring is distinct from the existing report-level completion ring in the desktop navigation rail. The report-level ring and navigation layout are not redefined by this subsection.
+
+Responsive and interaction behavior
+
+The redesigned header applies only at the existing xl breakpoint.
+
+Below xl, the existing mobile and tablet sticky header remains unchanged.
+
+Preserve:
+
+Existing sticky positioning and stacking behavior
+Existing header references and height-dependent integrations
+Existing Guidance positioning behavior
+Existing questionnaire interaction behavior
+Existing workspace column widths
+Existing completion data sources and update flows
+
+This desktop visual contract does not redefine specialized questionnaire card widths, dropdown positioning, mobile layout, or tablet layout.
+
 Desktop Report Navigation
 
 The desktop report navigation uses a continuous left navigation rail rather than separate Report Status and Sections cards.
@@ -2211,6 +2347,8 @@ Existing responsive breakpoints
 Mobile and tablet layouts are not redefined by this desktop density profile.
 
 The desktop navigation follows the separate visual contract defined in Section 9.
+
+The desktop sticky section header follows the separate Desktop Sticky Section Header visual contract defined in Section 9.
 
 Do not add further dimensions, spacing values or specialized card specifications that have not been explicitly approved.
 
