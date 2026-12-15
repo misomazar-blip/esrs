@@ -888,6 +888,8 @@ For B3 derived targets, also verify that removing N/A triggers:
 
 recompute_b3_derived_values(p_report_id uuid)
 
+For the four B3 derived totals, enabling N/A or Omitted also triggers recompute. Enabling N/A or Omitted on a B3 derived intensity triggers authoritative reconciliation only, without recompute (see 6.22.1.1).
+
 6.13 Sticky header mismatch with Sections
 
 Check:
@@ -923,6 +925,7 @@ Possible reasons:
 
 datapoint_kind = xbrl_technical
 datapoint currently INACTIVE
+datapoint explicitly excluded by the CTA v2 contract (for example B3 Energy breakdown inputs or the two Scope 1 + Scope 2 + Scope 3 intensities; see 03_rpc_contracts.md, get_vsme_ctas_for_report_v2)
 
 Do not “fix” this by forcing UI counters from render rows.
 
@@ -1163,10 +1166,11 @@ When debugging an unexpected derived state, verify:
 Symptoms:
 
 B3 derived total is Missing unexpectedly
+B3 derived intensity is Missing unexpectedly
 Scope 3 total is not updated
 derived total is calculated from only some available inputs
 zero input prevents calculation
-UI preview differs from persisted derived value
+displayed derived value differs from persisted derived value
 derived value is correct only after refresh
 
 Check:
@@ -1175,13 +1179,24 @@ GrossScope1GreenhouseGasEmissions
 GrossLocationBasedScope2GreenhouseGasEmissions
 GrossMarketBasedScope2GreenhouseGasEmissions
 GrossScope3GreenhouseGasEmissions
+Turnover (B1)
 
-Then inspect persisted derived targets:
+Then inspect all eight persisted derived targets:
 
 TotalGrossLocationBasedScope1AndScope2GHGEmissions
 TotalGrossMarketBasedScope1AndScope2GHGEmissions
 TotalGrossLocationBasedGHGEmissions
 TotalGrossMarketBasedGHGEmissions
+Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
+Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
+TotalLocationBasedGreenhouseGasEmissionsIntensityValue
+TotalMarketBasedGreenhouseGasEmissionsIntensityValue
+
+Typed storage check:
+
+the four totals must be stored in value_numeric
+the four intensities must be stored in value_text
+legacy value_number is not a fallback for B3 derived rendering; a value present only in value_number does not count as a persisted B3 derived value
 
 B3 additive totals are strict and non-partial.
 
@@ -1214,13 +1229,114 @@ value_numeric = NULL
 
 represents a missing numeric source value.
 
-If persisted derived state is wrong, run and inspect:
+Expected intensity behavior:
 
-recompute_b3_derived_values(p_report_id uuid)
+each intensity = its corresponding persisted total / Turnover
+(Scope 1 + Scope 2 location / market, Scope 1 + Scope 2 + Scope 3 location / market)
+
+intensity numeric only when:
+
+effective state of the corresponding total is numeric
+Turnover is numeric and > 0
+Turnover is neither N/A nor Omitted
+
+Effective total-state check:
+
+if the corresponding total itself carries value_jsonb.na = true or value_jsonb.omitted_sensitive = true,
+the intensity is expected to be Missing even when Scope 1 / Scope 2 / Scope 3 inputs are numeric,
+unless the intensity target itself has its own valid N/A or Omitted override, which the recompute RPC preserves.
+
+A derived total whose required inputs are not computable is expected to be Missing unless the total itself has its own valid N/A or Omitted override (preserved by the recompute RPC). Blocking source states are not propagated as N/A or Omitted to the derived targets.
+
+Turnover check:
+
+Turnover = 0, Turnover < 0, Turnover NULL, Turnover N/A or Turnover Omitted
+→ intensity Missing (unless the intensity target itself has a user N/A or Omitted override)
+
+If persisted derived state is wrong:
+
+first complete the read-only checks above and the synchronization diagnostics in 6.22.1.1.
+
+recompute_b3_derived_values(p_report_id uuid) is a state-changing write RPC. Invoke it manually only with explicit authorization for the affected report, then re-inspect the persisted rows.
 
 The RPC is persistence authority.
 
-UI helper-computed values are preview-only and must not be used to repair persisted derived state.
+B3 GHG derived values are rendered from authoritative persisted answers.
+Missing or stale persisted values must be investigated through the synchronization contract (6.22.1.1), not repaired or replaced through client-side calculation.
+
+6.22.1.1 B3 derived synchronization and Retry diagnostics
+
+Use this sequence when B3 derived values or B3 progress appear missing, stale or not synchronized.
+
+1. Identify the affected report and the original mutation (which datapoint, which operation, which report_id).
+
+2. Determine whether answer persistence succeeded: inspect the persisted source or override row directly (read-only). Successful persistence and successful synchronization are separate outcomes.
+
+3. Inspect the report-keyed synchronization status and failure reason, as shown in the B3 UI:
+
+idle → no synchronization in progress and no unresolved failure
+pending → synchronization operations for the report are queued or running ("Synchronizing calculated values…")
+failed → the last synchronization did not complete; a Retry action is offered. A failure is cleared only by a successful recompute + reconciliation + CTA refresh (a recompute call point, the load safety synchronization or Retry); a successful reconciliation-only operation (terminal intensity override ON) does not clear an existing failure
+
+failure reasons:
+
+recompute → the answer was saved, but the recompute RPC failed ("calculated values could not be updated")
+reconcile → the answer was saved, but retrieval of the persisted derived answers failed ("calculated values could not be synchronized")
+cta → calculated values were updated, but the CTA refresh failed ("report progress could not be refreshed")
+initial_load → the B3 load safety synchronization or a Retry failed; no answer was saved in this operation
+
+4. Check whether the operation requires recompute or reconciliation only:
+
+relevant source mutation (save / clear / N/A / Omitted on Turnover, Scope 1, Scope 2 location / market, Scope 3) → recompute + reconciliation
+derived total override ON / OFF (N/A or Omitted) → recompute + reconciliation
+terminal intensity override ON (N/A or Omitted) → reconciliation only, no recompute
+terminal intensity override OFF (N/A or Omitted) → recompute + reconciliation
+B3 load safety synchronization → recompute + reconciliation
+
+5. Inspect the persisted derived answer rows and their effective answer states (read-only), using the checks in 6.22.1.
+
+6. Check whether authoritative reconciliation completed: after a successful reconciliation the UI projection of all eight derived targets matches the persisted rows.
+
+7. Check whether CTA refresh completed: compare displayed B3 progress with get_vsme_ctas_for_report_v2 output (read-only).
+
+8. Distinguish:
+
+stale UI projection (persisted rows and CTA are correct; UI not yet reconciled)
+incorrect persisted derived data (persisted rows contradict the recompute contract)
+incorrect CTA result (CTA output contradicts the completion contract)
+
+9. Where appropriate, use the existing Retry action. Retry resumes synchronization for the report (recompute, reconciliation and CTA refresh).
+
+10. Verify that Retry did not replay the original mutation: the source / override row must not be rewritten by Retry, only derived targets (by recompute) and the UI projection.
+
+The FIFO that orders these operations is local to the current client runtime. It does not serialize writes from other sessions or external writers.
+
+Read-only inspection query (example):
+
+select q.vsme_datapoint_id, a.value_numeric, a.value_text, a.value_number, a.value_jsonb, a.updated_at
+from disclosure_answer a
+join disclosure_question q on q.id = a.question_id
+where a.report_id = '<REPORT_ID>'
+  and a.repeatable_instance_id is null
+  and upper(q.vsme_datapoint_id) in (
+    'TURNOVER','GROSSSCOPE1GREENHOUSEGASEMISSIONS',
+    'GROSSLOCATIONBASEDSCOPE2GREENHOUSEGASEMISSIONS','GROSSMARKETBASEDSCOPE2GREENHOUSEGASEMISSIONS',
+    'GROSSSCOPE3GREENHOUSEGASEMISSIONS',
+    'TOTALGROSSLOCATIONBASEDSCOPE1ANDSCOPE2GHGEMISSIONS','TOTALGROSSMARKETBASEDSCOPE1ANDSCOPE2GHGEMISSIONS',
+    'TOTALGROSSLOCATIONBASEDGHGEMISSIONS','TOTALGROSSMARKETBASEDGHGEMISSIONS',
+    'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUELOCATIONBASED',
+    'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUEMARKETBASED',
+    'TOTALLOCATIONBASEDGREENHOUSEGASEMISSIONSINTENSITYVALUE',
+    'TOTALMARKETBASEDGREENHOUSEGASEMISSIONSINTENSITYVALUE')
+order by q.vsme_datapoint_id;
+
+Completion diagnostic note:
+
+check the authoritative get_vsme_ctas_for_report_v2 output for B3
+verify that GrossScope3GreenhouseGasEmissions, TotalGrossLocationBasedGHGEmissions and TotalGrossMarketBasedGHGEmissions are completion-eligible
+verify that TotalLocationBasedGreenhouseGasEmissionsIntensityValue and TotalMarketBasedGreenhouseGasEmissionsIntensityValue remain excluded
+do not interpret the visible card count as the completion denominator
+do not treat the B3 denominator of 11 observed in the verified scenario as a hardcoded constant
 
 6.22.2 B7 derived total / branch mismatch
 
@@ -1487,6 +1603,8 @@ Do NOT treat numeric zero as Missing
 Do NOT compute partial B3 Scope 1 + Scope 2 totals
 Do NOT compute partial B3 Scope 1 + Scope 2 + Scope 3 totals
 Do NOT persist B3 derived totals or intensity directly from UI
+Do NOT calculate replacement B3 GHG totals or intensity values client-side to repair missing persisted values
+Do NOT treat Retry as a repeat save of the original mutation
 
 10. SECTIONS PANEL DEBUGGING
 

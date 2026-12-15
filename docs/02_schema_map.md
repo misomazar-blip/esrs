@@ -878,6 +878,10 @@ Scope 3 participates in server-side B3 derived recomputation when a valid numeri
 
 Scope 3-dependent derived totals remain governed by the B3 derived recompute contract and must not be calculated or persisted independently by UI.
 
+Under the current CTA contract, GrossScope3GreenhouseGasEmissions, TotalGrossLocationBasedGHGEmissions and TotalGrossMarketBasedGHGEmissions are completion-eligible.
+
+The two Scope 1 + Scope 2 + Scope 3 intensity datapoints (TotalLocationBasedGreenhouseGasEmissionsIntensityValue, TotalMarketBasedGreenhouseGasEmissionsIntensityValue) are computed, rendered and persisted, but remain excluded from CTA completion (see `03_rpc_contracts.md`).
+
 ---
 
 # 6. RPC SOURCE OF TRUTH
@@ -994,6 +998,8 @@ Current counted-scope behavior excludes:
 
 - datapoints where `datapoint_kind = 'xbrl_technical'`
 - INACTIVE datapoints
+
+These general exclusions are not exhaustive. Datapoint-specific CTA exclusions and projections (for example B3 Energy breakdown inputs, the two Scope 1 + Scope 2 + Scope 3 intensities, B7 raw inputs, and the B4 / B8 projections) are defined authoritatively in `03_rpc_contracts.md`.
 
 Returned completion fields per section include:
 
@@ -1308,6 +1314,7 @@ Important principles:
 - they are not automatically equivalent to technical rows
 - persisted/exported derived datapoints must be computed and persisted through explicit server-side RPC / DB logic
 - UI may compute helper previews for presentation, but must not be the persistence authority for derived datapoints
+- exception: B3 GHG derived totals and intensity values are rendered only from authoritative persisted answer data; UI must not calculate replacement values for them
 
 This pattern is important for B3 GHG cards including Scope 3.
 
@@ -1315,7 +1322,11 @@ Current B3 derived persistence authority:
 
 - `recompute_b3_derived_values(p_report_id uuid)`
 
-This RPC computes and persists B3 Scope 1 + Scope 2 totals, Scope 1 + Scope 2 + Scope 3 totals, and GHG intensity values.
+This RPC computes and persists four B3 GHG totals (Scope 1 + Scope 2 and Scope 1 + Scope 2 + Scope 3, location- and market-based) and four GHG intensity values (Scope 1 + Scope 2 and Scope 1 + Scope 2 + Scope 3, location- and market-based).
+
+Storage: the four totals use `value_numeric`; the four intensities use `value_text` under the current compatibility contract. Legacy `value_number` is not a fallback for B3 derived rendering.
+
+The full target list, intensity formulas and call points are defined in `03_rpc_contracts.md` and `04_answer_contract.md`; synchronization architecture is described in `01_ARCHITECTURE.md` (3.8.1).
 
 System-generated derived values use:
 
@@ -1471,6 +1482,8 @@ For B3 and similar richer sections, the UI may also construct a local render mod
 - interaction metadata
 - datapoint mappings
 - local composite-card helpers
+
+For B3 GHG derived totals and intensities, this local render model projects authoritative persisted answer data and does not calculate replacement values.
 
 For repeatable entity flows such as Sites and Subsidiaries, the UI may construct repeatable row render models from:
 
@@ -1690,6 +1703,7 @@ Current B3 pattern includes:
 - cross-section dependency on B1 turnover for intensity calculations
 - optional Scope 3 input
 - server-side persistence of derived B3 totals and intensity through `recompute_b3_derived_values`
+- rendering of B3 GHG derived totals and intensity from authoritative persisted answer data (B3 Energy calculation-input helpers are unaffected)
 
 The table-style pattern does not change:
 

@@ -410,7 +410,7 @@ In the current Energy card:
 breakdown values compute TotalEnergyConsumption
 TotalEnergyConsumption is readonly while breakdown values exist
 the user must clear breakdown values to manually enter TotalEnergyConsumption
-TotalEnergyConsumption retains its own N/A and Omitted controls
+TotalEnergyConsumption retains its own answer-state controls according to its Answer State Policy (documented policy: allow_na = false, so its N/A control is rendered disabled; Omitted follows the applicable policy)
 breakdown rows do not expose N/A or Omitted controls
 
 Expected helper copy:
@@ -789,7 +789,7 @@ B3 Energy breakdown rows intentionally do not expose user-facing N/A or Omitted 
 
 This is a product-specific exception for helper calculation inputs.
 
-TotalEnergyConsumption does expose N/A and Omitted controls because it is the completion-driving aggregate disclosure datapoint.
+TotalEnergyConsumption exposes its own answer-state controls because it is the completion-driving aggregate disclosure datapoint. Their availability follows its Answer State Policy: the documented policy is allow_na = false (the N/A control is rendered disabled) and Omitted follows the applicable policy. The live catalog policy value has not been independently verified in this documentation review.
 
 ---
 
@@ -854,13 +854,22 @@ Additional B3 intensity clarification:
 
 B3 intensity is also strict.
 
+Four intensities are covered, each = its corresponding persisted total / Turnover:
+
+- Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased (Scope 1 + Scope 2, location-based)
+- Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased (Scope 1 + Scope 2, market-based)
+- TotalLocationBasedGreenhouseGasEmissionsIntensityValue (Scope 1 + Scope 2 + Scope 3, location-based)
+- TotalMarketBasedGreenhouseGasEmissionsIntensityValue (Scope 1 + Scope 2 + Scope 3, market-based)
+
 Intensity is computed only when:
 
-corresponding total is numeric
+effective state of the corresponding total is numeric
 Turnover is numeric
 Turnover > 0
 Turnover is not N/A
 Turnover is not Omitted
+
+A user N/A or Omitted override on the corresponding total blocks the intensity computation, even when the underlying source inputs remain numeric.
 
 Otherwise intensity becomes Missing unless the intensity target itself is already in a valid N/A or Omitted state.
 
@@ -876,7 +885,11 @@ recompute_b3_derived_values(p_report_id uuid)
 
 is the authoritative server-side persistence mechanism for B3 derived GHG totals and intensity values.
 
-The UI may calculate live helper previews, but must not persist these derived values directly.
+B3 GHG derived totals and intensity values are rendered from authoritative persisted answer data, without independent client-side replacement calculation. The UI must not persist these derived values directly.
+
+Storage, target list and call points follow the B3 contracts in docs/03_rpc_contracts.md and docs/04_answer_contract.md (totals in value_numeric, intensities in value_text).
+
+This B3 GHG strictness and rendering rule is datapoint-specific and does not apply to B3 Energy calculation-input helpers or to other multi-member or derived patterns.
 
 # 15.1 B5 Biodiversity Repeatable Pattern
 

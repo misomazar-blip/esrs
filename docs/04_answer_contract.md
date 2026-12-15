@@ -361,6 +361,27 @@ N/A is an answer-state flag only.
 
 If a datapoint later becomes INACTIVE, the stored N/A flag may remain preserved, but it has no effective completion meaning while inactive.
 
+Current shared flat-answer N/A ON implementation:
+
+The shared questionnaire N/A ON flow for flat answers implements the merge as a fresh read–merge–write:
+
+- read the latest persisted value_jsonb before constructing the persistence payload
+- select the flat answer by report_id, question_id and repeatable_instance_id IS NULL
+- treat a missing row or null value_jsonb as an empty merge base
+- preserve unrelated metadata keys, including source
+- remove omitted_sensitive
+- set na = true
+- write only value_jsonb, so typed answer values are preserved
+- abort the persistence operation if the metadata read fails; a stale UI metadata snapshot is never used as a fallback
+- apply the successfully persisted value_jsonb to the local answer projection
+
+For relevant B3 operations, this read–merge–write sequence runs inside the admitted report-keyed FIFO operation (see docs/01_ARCHITECTURE.md, section 3.8.1).
+No general FIFO is implemented for non-B3 N/A ON operations.
+
+This read–merge–write sequence is not an atomic database metadata merge and does not protect against concurrent writes from independent sessions.
+
+Repeatable-instance-specific N/A helpers keep their own documented contracts.
+
 ---
 
 ## NA OFF
@@ -1506,6 +1527,12 @@ UI helper calculations are not storage authority.
 
 UI preview values are not report snapshot values unless persisted by the authoritative server-side recompute flow.
 
+B3 clarification:
+
+B3 GHG derived totals and intensity values are rendered from authoritative persisted answer data.
+UI must not independently calculate replacement B3 GHG totals or intensity values when authoritative persisted values are unavailable.
+Legacy value_number is not a fallback for authoritative B3 derived rendering.
+
 ---
 
 ## Provenance
@@ -1581,6 +1608,8 @@ Current B3 intensity datapoints:
 
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
+TotalLocationBasedGreenhouseGasEmissionsIntensityValue
+TotalMarketBasedGreenhouseGasEmissionsIntensityValue
 
 are stored in:
 
@@ -1591,6 +1620,10 @@ Current reason:
 The intensity datapoints are currently treated as text answer_type in the existing UI/catalog compatibility path.
 
 This may be revisited only through an explicit schema/catalog migration.
+
+In summary, all four B3 derived totals are stored in value_numeric and all four B3 intensities are stored in value_text.
+
+Legacy value_number is not written for B3 derived targets and is not a fallback for authoritative B3 derived rendering.
 
 ---
 
@@ -1614,6 +1647,8 @@ Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
 TotalGrossLocationBasedGHGEmissions
 TotalGrossMarketBasedGHGEmissions
+TotalLocationBasedGreenhouseGasEmissionsIntensityValue
+TotalMarketBasedGreenhouseGasEmissionsIntensityValue
 
 Recompute should be triggered after successful source changes, including:
 
@@ -1651,6 +1686,11 @@ This is especially important for cross-section dependencies such as:
 B3 intensity ← Turnover (B1)
 
 because the underlying source values may have changed while the derived target was manually overridden.
+
+Override ON behavior:
+
+- enabling N/A or Omitted on one of the four B3 derived totals also triggers recompute, because the total's effective state affects its dependent intensity
+- enabling N/A or Omitted on one of the four terminal B3 intensities does not trigger recompute, but the persisted derived answers are still reconciled authoritatively
 
 ---
 
@@ -1816,11 +1856,21 @@ Operationally, Missing derived totals are stored as:
 
 ## B3 Intensity Rules
 
+Each intensity = its corresponding persisted GHG total / Turnover:
+
+- Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased = TotalGrossLocationBasedScope1AndScope2GHGEmissions / Turnover
+- Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased = TotalGrossMarketBasedScope1AndScope2GHGEmissions / Turnover
+- TotalLocationBasedGreenhouseGasEmissionsIntensityValue = TotalGrossLocationBasedGHGEmissions / Turnover
+- TotalMarketBasedGreenhouseGasEmissionsIntensityValue = TotalGrossMarketBasedGHGEmissions / Turnover
+
 Intensity is strict.
+
+All four intensity calculations use the effective state of the corresponding total.
+A user-controlled N/A or Omitted override on the total blocks the corresponding intensity computation, even when the underlying emission source inputs remain numeric.
 
 Intensity is computed only when:
 
-- corresponding total is numeric
+- effective state of the corresponding total is numeric
 - Turnover is numeric
 - Turnover > 0
 - Turnover is not N/A
@@ -1828,17 +1878,17 @@ Intensity is computed only when:
 
 Otherwise:
 
-intensity = Missing
+intensity = Missing, unless the intensity target itself has a protected user-controlled N/A or Omitted override
 
 Specific cases:
 
 total Missing
 → intensity Missing
 
-total N/A
+total N/A (including a user override on the total)
 → intensity Missing
 
-total Omitted
+total Omitted (including a user override on the total)
 → intensity Missing
 
 Turnover Missing
@@ -1861,10 +1911,12 @@ Important clarification:
 Because B3 totals are strict and non-partial,
 intensity calculation is indirectly strict as well.
 
-If Scope 1 or Scope 2 required inputs are Missing, N/A, or Omitted:
+If Scope 1 or Scope 2 required inputs (and, for the Scope 1 + Scope 2 + Scope 3 intensities, Scope 3) are Missing, N/A, or Omitted:
 
-- total becomes Missing
-- intensity becomes Missing
+- total becomes Missing, unless the total's own valid N/A or Omitted override is active
+- intensity becomes Missing, unless the intensity's own valid N/A or Omitted override is active
+
+When the required calculation dependencies are not computable, a derived target becomes Missing unless its own valid N/A or Omitted override is active; such a target-level override remains N/A or Omitted and is protected by the recompute RPC. Blocking source states are not propagated as N/A or Omitted to downstream targets. A total with its own override blocks the corresponding intensity calculation; if that intensity has its own protected override, it keeps that override state.
 
 Intensity must never be automatically set to N/A.
 

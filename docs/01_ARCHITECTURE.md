@@ -68,6 +68,8 @@ persisted report snapshot value
 For persisted / exported derived datapoints, the authoritative value must be stored in disclosure_answer.
 UI may display helper previews, but UI must not become the persistence authority for those derived values.
 
+B3 GHG derived totals and intensity values are an explicit exception: they are rendered only from authoritative persisted answer data, without client-computed replacement values (see 3.8 and 3.8.1).
+
 2. High-level flow (user journey)
 
 Sign in (Supabase Auth)
@@ -460,6 +462,12 @@ If a derived datapoint is persisted/exported, its authoritative value must live 
 UI may trigger recompute and may display helper previews,
 but UI must not be the persistence authority for exported/report-facing derived datapoints.
 
+B3 clarification:
+
+B3 GHG derived totals and intensity values are rendered from authoritative persisted answer data.
+UI must not independently calculate replacement B3 GHG totals or intensity values when authoritative persisted values are unavailable.
+This restriction is scoped to B3 GHG derived totals and intensities; it does not apply to B3 Energy calculation-input helpers or to unrelated presentation-only calculations.
+
 Current authoritative B3 derived recompute RPC:
 
 recompute_b3_derived_values(p_report_id uuid)
@@ -472,6 +480,11 @@ TotalGrossMarketBasedGHGEmissions
 TotalGrossMarketBasedScope1AndScope2GHGEmissions
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
+TotalLocationBasedGreenhouseGasEmissionsIntensityValue
+TotalMarketBasedGreenhouseGasEmissionsIntensityValue
+
+The four totals are persisted in value_numeric.
+The four intensities are persisted in value_text.
 
 System-generated derived rows may use:
 
@@ -479,6 +492,64 @@ value_jsonb.source = 'system'
 
 This metadata is provenance only.
 It does not change completion semantics.
+
+3.8.1 B3 Mutation and Synchronization Architecture
+
+Report-keyed FIFO:
+
+Relevant B3 mutation operations are admitted to a report-keyed FIFO queue before persistence begins.
+An admitted operation comprises:
+
+source or answer-state persistence
+applicable local projection after successful persistence
+required server-side recompute, when applicable
+authoritative reconciliation of the persisted derived answers
+CTA synchronization
+
+The FIFO coordinates operations within the current client runtime.
+It is not a database transaction, distributed lock or cross-session concurrency mechanism.
+
+Persistence versus synchronization:
+
+Successful answer persistence and successful derived synchronization are separate outcomes.
+A synchronization failure does not mean that the original answer persistence failed.
+
+Synchronization state is maintained per report.
+The authoritative derived snapshot and its revision are maintained in report-keyed state.
+
+Current synchronization statuses:
+
+idle
+pending
+failed
+
+Current failure reasons:
+
+recompute (recompute RPC failed after a successful save)
+reconcile (authoritative derived retrieval failed after a successful save)
+cta (CTA refresh failed after derived values were updated)
+initial_load (load safety synchronization or Retry failed; no answer was saved)
+
+Retry:
+
+Retry resumes synchronization for the report (recompute, authoritative reconciliation and CTA synchronization).
+It does not replay the original user mutation and is not a repeat-save operation.
+
+CTA response ordering:
+
+The latest applicable CTA request for a report is authoritative for the client projection.
+Superseded CTA responses must not overwrite newer CTA state.
+A superseded caller adopts the result of the newer applicable request.
+get_vsme_ctas_for_report_v2 remains the completion authority.
+
+Report isolation:
+
+Persistence and synchronization operations remain associated with their originating report ID.
+Navigation does not redirect an admitted operation to a different report; originating-report operations may complete after navigation.
+Optimistic local updates are protected by an active-report guard.
+
+Under the current Next.js routing configuration, different report IDs use separate component instances and report-keyed synchronization state.
+Changes to report routing, component ownership or cacheComponents configuration require re-verification of these isolation assumptions.
 
 4. Render dataset vs completion dataset
 
@@ -494,7 +565,7 @@ grouped questionnaire UI
 conditional child visibility
 prefill display
 answer editing
-display of persisted derived values and helper preview states where needed
+display of persisted derived values and helper preview states where needed (B3 GHG derived totals and intensities: persisted values only, see 3.8)
 
 Primary RPC:
 
@@ -1099,6 +1170,8 @@ TotalGrossLocationBasedGHGEmissions
 TotalGrossMarketBasedGHGEmissions
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
+TotalLocationBasedGreenhouseGasEmissionsIntensityValue
+TotalMarketBasedGreenhouseGasEmissionsIntensityValue
 
 Current B3 call points:
 
@@ -1111,7 +1184,12 @@ B3 Scope 2 market-based save
 B3 Scope 3 save
 B3 source N/A toggles
 B3 source Omitted toggles
+B3 derived total N/A / Omitted ON and OFF
+B3 derived intensity N/A / Omitted OFF
 B3 section load safety sync
+
+B3 derived intensity N/A / Omitted ON does not call the recompute RPC; it still runs authoritative reconciliation of the persisted derived answers.
+All call points above also run authoritative reconciliation (see 3.8.1).
 
 Current B3 additive total rules:
 
@@ -1143,17 +1221,28 @@ If computation is blocked, the derived target becomes Missing unless the derived
 
 Current B3 intensity rules:
 
+Each intensity = its corresponding persisted GHG total / Turnover:
+
+Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased ← TotalGrossLocationBasedScope1AndScope2GHGEmissions
+Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased ← TotalGrossMarketBasedScope1AndScope2GHGEmissions
+TotalLocationBasedGreenhouseGasEmissionsIntensityValue ← TotalGrossLocationBasedGHGEmissions
+TotalMarketBasedGreenhouseGasEmissionsIntensityValue ← TotalGrossMarketBasedGHGEmissions
+
 computed only when:
 
-corresponding total is numeric
+effective state of the corresponding total is numeric
 Turnover is numeric
 Turnover > 0
 Turnover is not N/A
 Turnover is not Omitted
 
+A user-controlled N/A or Omitted override on the corresponding total blocks the intensity computation, even when the underlying emission source inputs remain numeric.
+
 otherwise:
 
-intensity = Missing
+intensity = Missing, unless the intensity target itself has a protected user-controlled N/A or Omitted override
+
+Intensities are never automatically set to N/A or Omitted.
 
 Additional clarification:
 
@@ -1169,12 +1258,13 @@ Additional clarification:
 
 If a derived target itself is marked N/A or Omitted, recompute must preserve that user state and must not overwrite it.
 
-Current UI Phase 2 status:
+Current UI status:
 
 B3-specific client persistence effects for Scope 1 + Scope 2 totals, Scope 1 + Scope 2 + Scope 3 totals, and intensity have been removed.
 
-UI may still compute helper display / preview values.
-Those helper values are non-authoritative and must not be persisted by UI.
+B3 GHG derived totals and intensity values are rendered from authoritative persisted answer data.
+UI does not compute replacement B3 GHG totals or intensity values when authoritative persisted values are unavailable.
+Mutation ordering and synchronization are described in 3.8.1.
 
 Behavior for other derived datapoints under source-input states such as Missing, N/A, or Omitted is not globally standardized.
 
@@ -1328,6 +1418,17 @@ Target/current product architecture:
 
 Scope 3 and Scope 3-dependent totals participate in normal B3 completion
 semantics and must not be intentionally excluded from CTA completion.
+
+Current completion implementation:
+
+GrossScope3GreenhouseGasEmissions, TotalGrossLocationBasedGHGEmissions and TotalGrossMarketBasedGHGEmissions are no longer excluded by the former temporary Scope 3 exclusion.
+
+The two Scope 1 + Scope 2 + Scope 3 intensity datapoints remain excluded from CTA completion:
+
+TotalLocationBasedGreenhouseGasEmissionsIntensityValue
+TotalMarketBasedGreenhouseGasEmissionsIntensityValue
+
+They are computed (TotalGrossLocationBasedGHGEmissions / Turnover and TotalGrossMarketBasedGHGEmissions / Turnover), rendered and persisted, but their completion exclusion has not yet been lifted.
 
 ### 10.2 B8 Workforce semantics
 
@@ -1617,8 +1718,8 @@ but answer-state, scope, completion, and ownership semantics must still reconcil
 
 Additional clarification:
 
-B3 UI may still show helper-computed totals/intensity previews.
-These are display helpers only and not persistence authority.
+B3 UI renders GHG derived totals and intensity values from authoritative persisted answer data.
+It does not show client-computed replacement values for B3 GHG totals or intensity when authoritative persisted values are unavailable.
 
 17. RPC contract versioning
 

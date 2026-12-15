@@ -835,13 +835,15 @@ recompute_b3_derived_values(p_report_id uuid)
 UI may:
 
 - trigger recompute RPC
-- display helper-calculated previews where needed
+- render B3 GHG derived totals and intensity values from authoritative persisted answer data
 
 UI must not:
 
 - directly persist B3 derived totals
 - directly persist B3 derived intensity
-- treat helper previews as report snapshot values
+- independently calculate replacement B3 GHG totals or intensity values when authoritative persisted values are unavailable
+
+This rendering restriction is scoped to B3 GHG derived totals and intensities. It does not prohibit B3 Energy calculation-input helpers or presentation-only calculations unrelated to B3 GHG derived values.
 
 Current B3 derived outputs:
 
@@ -851,6 +853,10 @@ Current B3 derived outputs:
 - TotalGrossMarketBasedGHGEmissions
 - Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
 - Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
+- TotalLocationBasedGreenhouseGasEmissionsIntensityValue
+- TotalMarketBasedGreenhouseGasEmissionsIntensityValue
+
+Storage: the four totals are persisted in value_numeric; the four intensities are persisted in value_text. Legacy value_number is not a fallback for B3 derived rendering.
 
 B3 derived totals:
 
@@ -864,11 +870,17 @@ B3 derived totals:
 
 B3 intensity:
 
+- each of the four intensities = its corresponding persisted GHG total / Turnover:
+  - Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased = TotalGrossLocationBasedScope1AndScope2GHGEmissions / Turnover
+  - Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased = TotalGrossMarketBasedScope1AndScope2GHGEmissions / Turnover
+  - TotalLocationBasedGreenhouseGasEmissionsIntensityValue = TotalGrossLocationBasedGHGEmissions / Turnover
+  - TotalMarketBasedGreenhouseGasEmissionsIntensityValue = TotalGrossMarketBasedGHGEmissions / Turnover
 - is strict
-- computes only when the corresponding total is numeric
+- computes only when the effective state of the corresponding total is numeric
+- a user-controlled N/A or Omitted override on the corresponding total blocks the intensity computation, even when the underlying emission source inputs remain numeric
 - requires Turnover to be numeric and greater than 0
 - requires Turnover not to be N/A or Omitted
-- becomes Missing otherwise
+- becomes Missing otherwise, unless the intensity target itself has a protected user-controlled N/A or Omitted override
 - must not auto-set N/A
 - must not auto-set Omitted
 
@@ -888,6 +900,13 @@ When N/A or Omitted is later removed from a derived target:
 
 - UI must trigger recompute
 - recompute may restore the derived value from latest persisted source inputs if valid
+
+B3 override ON distinction:
+
+- enabling N/A or Omitted on one of the four B3 totals also requires recompute, because the total's effective state affects its dependent intensity
+- enabling N/A or Omitted on one of the four terminal B3 intensities requires authoritative reconciliation of persisted derived answers but no recompute
+
+B3 mutation ordering, persistence-versus-synchronization outcomes, Retry, CTA response ordering and report isolation are described in docs/01_ARCHITECTURE.md, section 3.8.1.
 
 There is no universal N/A or Omitted propagation rule for derived datapoints.
 
@@ -1050,8 +1069,15 @@ Current B3 completion exclusions include:
   - EnergyConsumptionFromElectricity
   - EnergyConsumptionFromSelfGeneratedElectricity
   - EnergyConsumptionFromFuels
+- the two Scope 1 + Scope 2 + Scope 3 intensity datapoints:
+  - TotalLocationBasedGreenhouseGasEmissionsIntensityValue
+  - TotalMarketBasedGreenhouseGasEmissionsIntensityValue
 
 TotalEnergyConsumption must remain completion-active.
+
+The two Scope 1 + Scope 2 + Scope 3 intensities are rendered and persisted, but their completion exclusion has not yet been lifted.
+
+GrossScope3GreenhouseGasEmissions, TotalGrossLocationBasedGHGEmissions and TotalGrossMarketBasedGHGEmissions are no longer excluded by the former temporary Scope 3 exclusion and participate in normal completion.
 
 ---
 
@@ -1064,6 +1090,7 @@ Purpose:
 - persist B3 Scope 1 + Scope 2 derived totals
 - persist B3 Scope 1 + Scope 2 + Scope 3 derived totals
 - persist B3 Scope 1 + Scope 2 intensity values
+- persist B3 Scope 1 + Scope 2 + Scope 3 intensity values
 - preserve user-set N/A / Omitted on derived targets
 - set / merge source = "system" for system-generated values
 
@@ -1083,12 +1110,16 @@ Current derived targets:
 - TotalGrossMarketBasedGHGEmissions
 - Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
 - Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
+- TotalLocationBasedGreenhouseGasEmissionsIntensityValue
+- TotalMarketBasedGreenhouseGasEmissionsIntensityValue
 
 Trigger expectations:
 
 - run after relevant source value saves
 - run after relevant source N/A / Omitted toggles
-- run after removing N/A / Omitted from a B3 derived target
+- run after enabling or removing N/A / Omitted on a B3 derived total
+- run after removing N/A / Omitted from a B3 derived intensity
+- not required after enabling N/A / Omitted on a B3 derived intensity (authoritative reconciliation still runs)
 - run on B3 load safety sync where implemented
 
 Must not:
@@ -1182,6 +1213,7 @@ When proposing changes:
 - do not persist B3 derived values directly in UI
 - use recompute_b3_derived_values for B3 derived persistence
 - do not reintroduce partial B3 GHG total computation
+- do not reintroduce client-side replacement calculation of B3 GHG derived totals or intensities
 - do not reintroduce B3 Energy breakdown inputs into completion
 
 

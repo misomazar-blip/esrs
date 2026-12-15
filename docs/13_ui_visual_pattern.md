@@ -20,8 +20,8 @@ Question cards
 Inputs (text, number, select)
 Guidance text
 Unit labels (EUR, COUNT, etc.)
-N/A toggle
-Advanced actions menu (⋯)
+Answer-state controls (Not applicable and Omit switches, each where allowed)
+Row / table options menu (⋯) for repeatable rows and table-level actions
 Omitted / readonly state presentation when applicable
 
 Additional current patterns also included in Form Layer:
@@ -58,20 +58,18 @@ Must remain secondary to the Form layer
 
 Used for grouped questions.
 
-Classes (reference):
+Current implementation (reference):
 
-rounded-xl
-border border-gray-200
-border-l-[3px] border-l-blue-500
+rounded-[10px] (some fallback containers use rounded-xl)
+neutral border (typically border-[#DFE5E1])
 bg-white
-p-4
-shadow-sm
+section-specific padding (for example px-3 py-2 or p-4)
 
 Rules:
 
-Blue left accent MUST be present
-Defines visual grouping
-Inner cards must NOT repeat the accent
+No structural left accent is used on card shells
+Grouping is expressed through the shared neutral border, radius, spacing and header divider
+Inner cards must not introduce a left accent
 
 Group cards may also contain repeatable flows.
 This does not introduce a new wrapper family.
@@ -89,7 +87,6 @@ These cards must still follow the canonical group-card visual language:
 same width family
 same border radius
 same border color
-same blue left accent thickness/color
 same typography hierarchy
 same utility/action placement rules
 
@@ -126,6 +123,47 @@ INACTIVE is not a visible card state.
 If a question is INACTIVE, the question card is not rendered.
 The shell pattern applies only to questions currently rendered in ACTIVE flow.
 
+2.2.1 Standard QCard Desktop Content Axis (xl)
+
+Scope:
+
+applies to standard QCards: full (non-compact) question cards rendered by the shared question-card renderer
+excludes compact cards (for example the B3 GHG source-input cards and compact grids), the B8 Employee Turnover Rate card, and specialized composite / table layouts (B2 policies table, B3 Energy and GHG cards, B4 pollutants card)
+section-specific containers that adopt the same axis are described in their own sections (18, 19, 19.1)
+
+Outer inset:
+
+B1, B2 and B6 standard cards: px-3 pt-3 pb-2 at all breakpoints (12px horizontal)
+other standard cards: p-6 below xl; at xl pl-3 pr-4 pt-3 pb-2 (12px left, 16px right, 12px top, 8px bottom)
+non-standard full cards keep p-6 / xl:px-5 xl:py-4
+
+Status-icon reservation:
+
+the header row reserves an 18px status-icon column plus a 6px gap (24px) before the question title
+B1 shows the status icon at all breakpoints; other sections show it at xl only
+
+Content axis:
+
+at xl the card body (divider, guidance, answer row, state and helper messages) is offset by an additional 24px (xl:ml-[24px]) beyond the outer inset, so it shares the question title's left edge
+the body's right edge remains the card's inner padding edge
+
+Divider:
+
+border-t below the header; pt-3 below xl; xl:mt-[10px] xl:pt-[10px] at xl
+
+Visible numbering:
+
+the visible "Question X of Y" label is hidden at xl on standard QCards; it remains visible below xl
+internal numbering and question order are unchanged
+
+Right content boundary:
+
+guidance text uses a 24px right inset at xl (xl:pr-[24px]) and does not reserve the controls column
+resulting guidance insets at xl (derived from the implemented CSS classes, not browser-measured): B1, B2 and B6 standard cards 36px left and 36px right; other standard cards 36px left and 40px right. These insets apply only to standard QCards.
+state messages, the prefill hint and the save-status row are bounded by xl:pr-[162px] (150px controls column + 12px gap) and render below the answer row, so they never extend under the controls column
+
+This axis is a desktop presentation refinement. It does not change question structure, numbering, answer-state semantics or responsive behavior below xl.
+
 2.3 Standalone Question Card
 
 Used when a question is NOT inside a group.
@@ -133,7 +171,7 @@ Used when a question is NOT inside a group.
 Rules:
 
 Must visually match a group card
-MUST include blue left accent
+Does not use a left accent (see Section 4)
 
 Standalone narrative disclosures such as Additional Information follow this
 pattern.
@@ -278,6 +316,8 @@ text-sm font-normal
 Used for B1, B2, C1…
 Must be visually lighter than group header
 
+Standard QCard titles use 16px / 24px below xl and 15px / 22px at xl (see Section 32); standard QCard guidance uses text-xs with leading-5. Their desktop alignment follows Section 2.2.1.
+
 Desktop report navigation uses the dedicated typography and alignment specification defined in Section 9.
 
 Its 13px group and section labels and 12px counters are intentional desktop-specific refinements, not independent component-level styling deviations.
@@ -349,32 +389,15 @@ no red/destructive styling
 no structural accent bar
 
 4. ACCENT RULES
-Blue Accent (border-l)
+Structural left accent (border-l)
 
-Used ONLY for:
+The current implementation uses no structural left accent on any card shell. Group cards, standalone question cards, composite cards, inner question cards and repeatable-row shells all use the shared neutral border.
 
-Group cards
-Standalone question cards
-Composite cards that act as a grouped form unit
+Grouping and hierarchy are expressed through border, radius, spacing, header dividers and typography. Padding, radius and active-state details may still differ between card families.
 
-NOT used for:
+The active question or active container is indicated by a #1D6340 border with a #E3F0E8 halo. This is an interaction state, not a structural accent.
 
-Inner question cards
-Inputs
-Sections panel
-Report Status card
-Sticky header
-Navigation CTA
-Repeatable row shells
-Prefill labels
-Repeatable row headers
-Inner computed rows
-Derived warning/helper messages
-
-Purpose:
-
-Defines structural grouping
-Not decorative
+Do not reintroduce a structural left accent without an approved visual-contract change.
 
 No additional accent rule is introduced for Omitted, derived, or display-only states.
 
@@ -390,9 +413,7 @@ Ownership/provenance is informational, not structural.
 
 Important B3 clarification:
 
-B3 Energy and B3 GHG cards must use the same blue left accent family as canonical group cards.
-
-They must not use a thicker, darker, or ad-hoc blue accent.
+B3 Energy and B3 GHG cards use the same neutral card shell as other cards and no left accent.
 
 5. QUESTION HEADER LAYOUT
 
@@ -400,12 +421,13 @@ Each normal question has a top row:
 
 LEFT:
 
-Question index (e.g. 7/25)
+Status icon where shown (Section 2.2.1)
+Question index where visible (e.g. 7/25; hidden on standard QCards at xl, kept on compact cards)
 Question title
 
 RIGHT:
 
-Advanced actions trigger (⋯) where supported
+Omit switch on compact and derived layouts where allowed; standard QCards place answer-state controls in the answer-row controls column instead
 
 Input-row utility area:
 
@@ -423,26 +445,37 @@ Policy resolution uses explicit-false semantics:
 - allow_na = false → N/A control is not shown
 Must be visually lighter (color + font-weight)
 Must NOT dominate the header
-Advanced actions trigger must feel like a compact utility control, not a primary CTA
+Header utility controls must feel compact, not like a primary CTA
 Header must remain visually balanced even when right-side utilities are hidden in special states
 
-Updated current pattern:
+Current placement:
 
-For normal input cards and B3 GHG cards, the preferred visual placement is:
+standard QCards: question title in the header; input + unit and the stacked N/A / Omit switches in the answer row (controls column)
+compact cards (including B3 GHG source inputs): index + title + Omit switch in the header; input + unit + N/A switch in the input row
+B3 GHG derived sub-cards: label + Omit switch in the header; value + unit + N/A switch in the value row
+each control is shown only where the effective answer_state_policy allows it
 
-question index + question title in the header
-advanced actions menu near the question title/header utility area
-input field + unit + N/A toggle in the value/input row
+The B3 Omit switch placement and styling are documented as currently implemented (AS-IS) and remain subject to a planned visual refinement (see Section 23).
 
 This keeps the question title clean and aligns the N/A decision with the value it affects.
 
+Current standard QCard desktop header (xl):
+
+status icon (18px column + 6px gap) followed by the question title
+no visible question index (hidden at xl, see Section 2.2.1)
+answer-state controls do not sit in the header; they live in the reserved controls column of the answer row (Sections 7 and 13)
+
 When a question is in Omitted state:
 
-the normal answer row is hidden
-the N/A toggle is hidden
+the normal input is hidden (on standard QCards the Omitted message takes the input side of the answer row)
+N/A control presentation depends on the layout:
+- standard QCards: an applicable N/A switch remains visible in the controls column but is disabled while Omitted is active
+- compact cards and inline rows: the N/A switch is not shown while Omitted is active
+- B3 GHG derived sub-cards: the value row, including its N/A switch, is replaced by the Omitted message
+- other specialized layouts follow their own rendering implementation
 the header remains stable
 the question title remains primary
-advanced actions may remain available if product logic allows unmarking or related actions
+the Omit control remains available so Omitted can be removed
 
 When a question is display-only or derived:
 
@@ -452,7 +485,7 @@ this must not cause the title row to collapse into a different visual pattern
 
 For derived datapoints that support N/A / Omitted:
 
-advanced actions menu belongs near the question title
+in the current B3 derived sub-card implementation, the Omit switch is positioned in the header; this describes the AS-IS presentation and remains subject to the B3 visual refinement qualification in Section 23
 N/A toggle belongs beside the displayed computed value row
 the value row should align visually with normal input rhythm
 
@@ -460,17 +493,23 @@ Additional clarification for prefilled questions:
 
 a prefill hint may appear below the header or near the field utility zone
 it must not crowd the title row
-it must not compete with N/A or advanced actions
+it must not compete with the answer-state controls
 
 6. GUIDANCE TEXT RULES
 Always placed BELOW the header row
-Must NOT visually collide with N/A toggle or advanced actions trigger
+Must NOT visually collide with the answer-state controls
 Must wrap before reaching the right edge
 
 Recommended behavior:
 
 Max width aligned roughly with start of right-side utility area above
 Never appear under the toggle / actions cluster
+
+Current standard QCard desktop behavior (xl):
+
+guidance starts on the content axis (Section 2.2.1)
+guidance has a 24px right inset and is not narrowed by the controls column
+state and helper messages are bounded to the content column (xl:pr-[162px]) so they never run under the controls column
 
 If additional helper text exists for Omitted, computed, or readonly states, it must appear in the same general explanatory zone below the header rather than competing with the title row.
 
@@ -515,6 +554,18 @@ there must be enough visual spacing between the unit and N/A group
 unit must not be squeezed into the N/A toggle
 on narrower two-column layouts, wrapping is acceptable if it preserves clarity
 vertical alignment should use centered flex alignment, not baseline drift
+
+Current standard QCard desktop answer row (xl):
+
+[input / value + unit]  12px gap  [controls column, 150px]
+
+the controls column has a fixed 150px width whether or not any answer-state control is rendered, so every standard card's content area ends at the same edge
+answer-state controls are right-aligned inside the controls column and vertically centred against the input row
+when the question is N/A or Omitted, the state message takes the input side of the same row
+input, unit and clear-action markup are unchanged by this refinement; unit typography and placement continue to follow the rules above
+below xl the original row spacing and control placement are retained
+
+The 150px column width is the current implementation value; it was not derived from a measured layout and may be revisited.
 
 Readonly / Omitted State
 
@@ -590,7 +641,7 @@ No unnecessary whitespace
 Rules:
 
 Consistent vertical rhythm between question cards
-Group cards slightly more prominent via padding + accent
+Group cards slightly more prominent via padding, border and header divider
 Inputs visually aligned across questions
 Spacing must express hierarchy
 
@@ -603,6 +654,11 @@ Between groups (group cards)
 
 Must be larger than spacing between questions
 Example: space-y-4 / space-y-5
+
+Standard QCard desktop density (xl):
+
+card padding, divider spacing and content axis follow Section 2.2.1
+the prefill hint and the always-reserved save-status row render below the answer row rather than inside it, so they do not affect vertical centring of the controls column
 
 Summary / Navigation layer
 
@@ -1078,33 +1134,46 @@ using the canonical group-card shell
 keeping helper structures visually secondary
 using normal question-card patterns for completion-driving datapoints
 placing N/A controls beside the input/value row
-placing advanced actions in the title/header utility area
+placing the Omit control in the title/header utility area where the layout uses one
 using the same warning/helper text family for derived not-computable states
 
-13. Advanced Actions Menu Pattern
+13. Answer-State Controls and Row Actions Menu Pattern
 
-Some question-level actions are exposed through a compact advanced actions trigger (⋯).
+Question-level answer-state actions are visible switches, not a menu:
 
-Purpose:
-
-keep the main form calm
-move secondary actions out of the primary answering path
-support state transitions such as Omitted / sensitive marking
-Omitted action is exposed only when Omitted is allowed by the question's effective answer_state_policy.
+"Not applicable" and "Omit" switches, stacked where both are shown, sharing one right edge
+each switch is rendered only when allowed by the question's effective answer_state_policy; a question may expose N/A only, Omit only, both, or neither
+standalone table-level N/A toggles (for example Subsidiaries, B4, the B3 Energy total) are rendered disabled, with the tooltip "This question cannot be marked as N/A.", when N/A is not allowed
 
 Policy resolution uses explicit-false semantics:
 
-- missing answer_state_policy → Omitted is allowed
+- missing answer_state_policy → both states are allowed
+- missing allow_na → N/A is allowed
 - missing allow_omit → Omitted is allowed
-- allow_omit = false → Omitted action is not shown
+- allow_omit = false → the Omit control is not shown
+- allow_na = false → the N/A switch is not shown (standalone table-level N/A toggles are shown disabled instead)
 
-Rules:
+Placement:
 
-trigger belongs in the question header utility area
+standard QCards: reserved controls column of the answer row (Section 7); when neither control is allowed, the column stays reserved but empty
+compact cards and B3 GHG derived sub-cards: Omit switch in the header, N/A switch in the input/value row (B3 presentation is AS-IS; see Section 23)
+B2 policies table: 150px answer-state column
+
+Row and table options menu (⋯):
+
+A compact options trigger (⋯) is used only for repeatable rows and table-level actions:
+
+row options: Sites, Subsidiaries, B4 pollutants, B5 biodiversity rows, B7 waste and relevant-materials rows
+table options: B8 country-of-employment table
+
+Inside these menus, Omitted is offered as "Mark as sensitive/confidential" / "Unmark as sensitive/confidential". When Omitted is not allowed, a disabled explanatory line is shown instead.
+
+Menu rules:
+
 trigger must be visually secondary
-menu must feel lightweight and anchored to the card
-menu must not visually dominate the question title or N/A toggle
-menu must not create layout shift in the card
+menu must feel lightweight and anchored to its row or table
+menu must not visually dominate the row content or N/A toggle
+menu must not create layout shift
 
 Overlay behavior:
 
@@ -1114,15 +1183,11 @@ must remain compact and utility-like, not modal-like
 
 Additional clarification:
 
-If a question is in Omitted state, the advanced actions trigger may remain available when product behavior needs an easy way to unmark Omitted or expose other secondary actions.
-
-Its visual role must remain unchanged.
+If a question or row is in Omitted state, its Omit switch or menu action remains available so Omitted can be removed.
 
 Additional B3 clarification:
 
-For B3 derived GHG totals and intensities, the advanced actions menu belongs near the question title/header area, not beside the computed value.
-
-The N/A toggle belongs beside the computed value row.
+For B3 derived GHG totals and intensities, the Omit switch is currently placed in the sub-card header and the N/A switch beside the computed value (AS-IS; subject to planned visual refinement, see Section 23).
 
 14. Omitted / Sensitive Visual Pattern
 
@@ -1130,8 +1195,8 @@ When a question is marked Omitted / sensitive:
 
 keep the same question card shell
 keep the same title hierarchy
-hide the normal input row
-hide the N/A toggle
+hide the normal input
+present the N/A control according to the layout (standard QCards: an applicable N/A switch stays visible but disabled; compact cards, inline rows and B3 GHG derived sub-cards: not shown; see Section 5)
 show a calm readonly informational message
 avoid alarming or destructive visual treatment
 
@@ -1184,18 +1249,29 @@ Additional B3 derived clarification:
 
 B3 derived GHG totals and intensities may expose:
 
-N/A toggle
-advanced actions menu for Omitted
+N/A switch
+Omit switch
 
 when product logic allows user override.
 
 Placement:
 
-question title/header → index, title, advanced actions
+sub-card header → derived label, Omit switch (derived sub-cards are unnumbered)
 computed value row → computed value, unit, N/A toggle
 helper/warning area → computation explanation or not-computable message
 
 If a derived value cannot be calculated, the card should show a calm warning/helper message, not an error-heavy visual state.
+
+Current B3 GHG derived implementation:
+
+each derived total and intensity renders as an unnumbered sub-card (rounded-md, border-gray-200, bg-gray-50, p-3)
+sub-card header: derived label on the left; the Omit control on the right where Answer State Policy allows it (current AS-IS presentation, subject to planned visual refinement; see Section 23)
+value row: the persisted value and its display unit on the left; the N/A switch on the right where Answer State Policy allows it
+values are display-only and come from authoritative persisted answer data; the UI never shows a client-calculated replacement value
+precedence of what is shown: Omitted message > N/A message > synchronization caption > persisted value or "—" with the not-computable helper
+while synchronization is pending or failed, the number is replaced by "—" and a caption explains the state (Section 23)
+
+Functional rules for these values are defined in docs/03_rpc_contracts.md, docs/04_answer_contract.md and docs/01_ARCHITECTURE.md (3.8.1).
 
 15.1 Omitted Summary Pattern
 
@@ -1208,7 +1284,7 @@ Current behavior:
 - read-only
 - no input controls
 - no N/A toggle
-- no advanced actions
+- no Omit control
 
 Rules:
 
@@ -1313,6 +1389,15 @@ Additional clarification:
 
 Differences in business logic between site fields must not result in mismatched font sizes, mismatched label weights, or visibly different shell families inside the same row.
 
+Current desktop alignment (xl):
+
+the Sites container uses px-3 py-2 outer padding (rounded-[10px], neutral border)
+the group header, group guidance and the repeatable-row list all start on the standard QCard axis: an additional 24px left offset (xl:ml-[24px]) beyond the container padding
+group guidance and the row list use a matching 24px right inset (xl:pr-[24px]); the header divider ends at the container's own inner edge
+the 24px left offset is reserved for a container-level status icon, which is not currently shown
+
+Repeatable site rows remain repeatable-row structures; they do not become standalone standard QCards.
+
 19. Subsidiaries Pattern
 
 Subsidiaries are the lower-complexity repeatable reference pattern.
@@ -1337,6 +1422,16 @@ Additional clarification:
 Even when Subsidiaries have fewer fields and simpler logic than Sites,
 they must not look visually “unfinished” or like a different product area.
 
+Current desktop alignment (xl):
+
+grouped path: the same alignment as Sites — px-3 py-2 container padding, header / guidance / row list on the standard QCard axis (xl:ml-[24px]), and a matching 24px right inset (xl:pr-[24px]) on guidance and the row list
+the table-level "Not applicable" toggle sits at the right end of the group header row
+standalone fallback path (used only when no Subsidiaries group metadata exists): the same xl offsets apply only in B1, because the fallback block's own outer padding differs in other sections
+
+Subsidiary rows remain repeatable-row structures; they do not become standalone standard QCards.
+
+Known limitation: the table-level Subsidiaries N/A state can visually disappear after refresh or navigation (docs/09_known_limits.md, item 41). This is not resolved by the visual alignment described here.
+
 19.1 NACE Pattern
 
 B1 NACE uses a lookup-backed repeatable entity pattern.
@@ -1355,6 +1450,28 @@ Rules:
 - lookup search uses the shared lookup-search pattern
 - NACE selection must not introduce a custom visual language
 - Add/Remove actions remain utility-tier controls
+
+Current desktop alignment (xl):
+
+- the NACE header grid is icon (18px) / title / menu (36px) with a 6px column gap; below xl it keeps an additional auto-width number column and the visible index
+- at xl the visible index and its column are removed, so the title sits on the standard 24px axis
+- the NACE body (below the header divider) is indented by 24px at xl (xl:pl-[24px]) and by 52px below xl
+- lookup search, duplicate prevention and selection behavior are unchanged
+
+19.2 B2 Sustainability Policies Table Pattern
+
+B2 sustainability policies use a dedicated table card, not standard QCards.
+
+Current implementation:
+
+- card: max-width 640px, rounded-[10px], neutral border, px-3 pt-3 pb-2
+- no status icon and no 24px icon reservation; at xl the title and helper text are offset by 8px (xl:pl-2) so they align with the Topic column's own cell padding
+- fixed column budget (616px inner width): Topic 136px, three answer columns of 110px, and a 150px answer-state column matching the standard QCard controls column
+- the answer-state column header and cells use pl-2 pr-0 so the switches end on the card's inner content edge
+- visible question numbering is not shown in the table; internal numbering is unchanged
+- the whole table uses the container-level active highlight, while the Guidance panel aligns with the active topic row (Section 33.5)
+
+B2 product logic and completion behavior are not changed by this pattern.
 
 20. Soft Validation / Partial Row Pattern
 
@@ -1413,8 +1530,8 @@ The TotalEnergyConsumption block:
 
 uses the normal question-card rhythm
 shows canonical question numbering such as 1/8
-has advanced actions menu where supported
-has N/A toggle aligned with the input/value row
+has the Omit switch in its header where allowed
+has an N/A switch aligned with the input/value row, rendered disabled when its policy disallows N/A (the documented policy is allow_na = false; see docs/10_Product_logic.md, Section 21)
 uses normal unit typography
 can be manual input when no breakdown exists
 can be readonly/computed when breakdown values exist
@@ -1433,42 +1550,43 @@ Rules:
 
 The GHG card must use the same width and structural shell as the Energy card.
 
-The GHG card must use the same blue left accent thickness/color as canonical group cards.
-
-The card must preserve standard question numbering.
-
-Question numbering must use the same format as normal sections, for example:
+Source-input cards (Scope 1, Scope 2, Scope 3) keep the standard compact numbering format, for example:
 
 2/8
 3/8
 4/8
 
+Derived total and intensity sub-cards are unnumbered.
+
 Do not invent a separate numbering format for GHG.
+
+Current control placement (AS-IS):
 
 For source input questions:
 
-question index + title + advanced actions belong to the title/header area
-input + unit + N/A toggle belong to the input row
+question index + title + Omit switch (where allowed) in the title/header area
+input + unit + N/A switch (where allowed) in the input row
 unit typography must match the Energy card and B1/B2 unit style
-N/A toggle must be vertically centered with the input row
+N/A switch vertically centered with the input row
 
-For derived total and intensity questions:
+For derived total and intensity sub-cards:
 
-question index + title + advanced actions belong to the title/header area
-computed value + unit + N/A toggle belong to the computed value row
-not-computable helper message belongs below the value/helper zone
-warning style must match other derived warning messages in the same card
+derived label + Omit switch (where allowed) in the sub-card header
+computed value + unit + N/A switch (where allowed) in the computed value row
+not-computable helper message below the value/helper zone
 
-Do not place N/A toggles in the question title row for GHG rows when the input/value row is available.
+Do not place N/A switches in the question title row for GHG rows when the input/value row is available.
 
-Do not place advanced actions beside the numeric value when there is a title/header area.
+B3 Omit control visual qualification:
+
+The Omit switch placement and styling described in this section document the currently implemented presentation (AS-IS). They are not a final approved visual design: the B3 Omit control's visual treatment remains subject to a planned design refinement in a later development cycle. Until then, the current presentation is the documented reference, but it must not be treated as an immutable canonical requirement. Omitted semantics, Answer State Policy restrictions, persistence and synchronization contracts are unaffected by this qualification.
 
 Scope 3 follows the same source-input visual pattern as Scope 1:
 
-- standard question header
+- standard compact question header
 - numeric input + unit in the value row
-- N/A toggle in the value row where allowed by Answer State Policy
-- advanced actions in the header utility area
+- N/A switch in the value row where allowed by Answer State Policy
+- Omit switch in the header utility area where allowed (AS-IS, see above)
 - helper text below the header
 
 Scope 3 must not introduce a separate visual treatment.
@@ -1477,15 +1595,37 @@ Current Scope 3 helper copy:
 
 "Enter your total Scope 3 GHG emissions for the reporting year, if applicable to your undertaking. Otherwise, mark this disclosure as Not applicable."
 
-Current Scope 1 + Scope 2 + Scope 3 derived-total helper copy:
+(This text is not an application constant; where it appears it is expected to come from catalog guidance. It was not re-verified in this audit.)
 
-Location-based:
+The derived Scope 1 + Scope 2 + Scope 3 totals no longer show a "Computed automatically from …" helper line. Derived totals show only their value, or the shared not-computable helper (Section 24) when no persisted value exists.
 
-"Computed automatically from Scope 1, Scope 2 (location-based) and Scope 3."
+Current card structure:
 
-Market-based:
+card: max-width 640px, rounded-[10px], neutral border, p-4, title "Scope 1 and Scope 2 GHG emissions" with a header divider
+Scope 1: compact source-input card (visible n/N numbering retained), N/A in the input row
+"Scope 2 GHG emissions": compact source-input cards, one column below md and two columns from md
+"Scope 3 GHG emissions": compact source-input card
+synchronization failure banner, when present (see below)
+"Total GHG emissions": four derived total sub-cards (Scope 1 + Scope 2 and Scope 1 + Scope 2 + Scope 3, location- and market-based), one column below md and two columns from md
+"GHG emissions intensity": four derived intensity sub-cards (Scope 1 + Scope 2 and Scope 1 + Scope 2 + Scope 3, location- and market-based), same grid
+each group after Scope 1 is separated by mt-6 pt-4 and a light top border, with a text-sm font-medium group heading
 
-"Computed automatically from Scope 1, Scope 2 (market-based) and Scope 3."
+Derived sub-cards follow the B3 derived rules in Section 15 (display-only, unnumbered, Omit in the header, N/A in the value row).
+
+Display units: totals show "tCO2e"; intensities show "tCO2e per 1 unit of turnover".
+
+The two Scope 1 + Scope 2 + Scope 3 intensity sub-cards are rendered and persisted but do not currently contribute to CTA completion (docs/03_rpc_contracts.md). Their presence in the card must not be read as completion participation.
+
+Synchronization presentation:
+
+pending: derived values show "—" with the caption "Synchronizing calculated values…" (text-xs, amber-600) below the value
+failed: derived values show "—" with the caption "Calculated values could not be synchronized." and a banner appears above "Total GHG emissions"
+the failure banner uses rounded-md, border-red-200, bg-red-50, p-3 and text-xs red-700 text, with a compact "Retry" button (bg-red-600, white text-xs)
+the banner text depends on the failure reason: the recompute and reconcile failure messages explicitly state that the answer has been saved; the CTA failure message states that calculated values were updated but report progress could not be refreshed, without repeating that acknowledgement; the load-safety-synchronization or Retry failure message (initial_load) does not claim a save. Successful persistence and successful synchronization remain distinct outcomes
+"Retry" resumes synchronization for the report; it does not resend the user's original change
+a user-set N/A or Omitted state on a derived target stays visible during pending or failed synchronization
+
+Synchronization, storage, recompute and completion rules are defined in docs/01_ARCHITECTURE.md (3.8.1), docs/03_rpc_contracts.md and docs/10_Product_logic.md (20.5).
 
 24. Derived Warning / Not-Computable Pattern
 
@@ -1502,7 +1642,7 @@ Rules:
 message must be visible but non-blocking
 message must use soft warning treatment, not destructive/error treatment
 message must remain inside the derived card/helper zone
-message must explain the blocking source values
+message should explain the blocking source values (general UX objective; the current B3 helper messages use shorter implemented wording, see "Current B3 implementation" below — more specific B3 dependency explanations remain deferred UX refinement, and the shorter wording does not redefine the calculation rules)
 message may tell the user they can mark the derived target as N/A where appropriate
 
 Recommended visual family:
@@ -1523,6 +1663,16 @@ Additional B3 rule:
 For Scope 1 + Scope 2 + Scope 3 totals, the not-computable helper may be shown when any required source input is Missing, N/A, or Omitted.
 
 Numeric zero is a valid source value and must not trigger the not-computable visual state.
+
+Current B3 implementation:
+
+the B3 not-computable helper is shown when no persisted derived value exists for the target, it is not N/A or Omitted, and synchronization is idle
+all four totals share one message: "Not yet calculated. This value is calculated automatically when all required emissions data is available." (text-xs, slate-500, no background block)
+all four intensities share one message: "Not yet calculated. This value requires the corresponding GHG emissions total and a positive turnover value from section B1." (text-xs, amber-600, no background block)
+the helpers are plain text lines below the value row; they do not use the orange background / border block described above
+they no longer name the specific blocking source values and contain no link to section B1
+
+The exact wording and its relationship to the computation rules are recorded in docs/10_Product_logic.md, Section 22.
 
 FINAL PRINCIPLE
 
@@ -1547,22 +1697,13 @@ B5 must feel like part of the same reporting system, not a separate biodiversity
 
 25.1 Canonical Wrapper Usage
 
-The B5 biodiversity flow must use the canonical group-card shell.
-
-Required shell characteristics:
-
-- rounded-xl
-- border border-gray-200
-- border-l-[3px] border-l-blue-500
-- bg-white
-- p-4
-- shadow-sm
+The B5 biodiversity flow must use the shared neutral card shell (neutral border, no left accent; see Sections 2.1 and 4).
 
 The biodiversity flow must not introduce:
 
 - custom colored shells
 - special biodiversity accent colors
-- thicker left accents
+- left accents
 - table-specific outer wrapper systems
 
 The table lives inside the canonical form-layer wrapper.
@@ -1771,16 +1912,7 @@ The table must feel like part of the same B7 reporting experience.
 
 26.1 Canonical Wrapper Usage
 
-The Relevant Materials flow must use the canonical group-card shell.
-
-Required shell characteristics:
-
-- rounded-xl
-- border border-gray-200
-- border-l-[3px] border-l-blue-500
-- bg-white
-- p-4
-- shadow-sm
+The Relevant Materials flow must use the shared neutral card shell (neutral border, no left accent; see Sections 2.1 and 4).
 
 The table lives inside the canonical form-layer wrapper.
 
@@ -1853,7 +1985,7 @@ Rules:
 
 26.5 Omitted Pattern
 
-Rows support Omitted through the standard advanced actions menu.
+Rows support Omitted through the row options menu (⋯) (see Section 13).
 
 Rules:
 
@@ -2014,15 +2146,14 @@ Rules:
 - derived value remains visually aligned with the normal input row
 - methodology remains utility-level information
 - derived value must not look like a KPI widget
-- advanced actions belong in the card header
-- N/A toggle belongs beside the derived value row
+- the accident rate has no N/A or Omit control of its own; it is shown display-only in a "Derived values" panel below the input rows
+- N/A and Omit switches belong to the source input rows (recordable accidents, fatalities), where allowed by Answer State Policy
 
-When N/A or Omitted is active:
+When a required source (recordable accidents or B1 workforce) is N/A or Omitted:
 
-- helper inputs are hidden
-- derived value is hidden
-- methodology is hidden
-- only the state message remains visible
+- the accident-rate value displays "Not applicable" or "Omitted" according to the source state
+- a calm status message explains that the rate cannot be calculated
+- the calculation-basis block remains visible
 
 The card must continue using the canonical group-card shell.
 
@@ -2047,7 +2178,6 @@ Used by:
 Rules:
 
 - use canonical group-card shell
-- blue left accent identical to other group cards
 - helper inputs displayed above the result
 - derived result displayed directly below inputs
 - methodology block displayed directly below the result
@@ -2133,10 +2263,9 @@ Minimum Wage Compliance remains a standalone disclosure question.
 Rules:
 
 - uses canonical standalone question-card pattern
-- blue left accent remains present
 - answer options limited to Yes / No
 - N/A handled through the standard N/A toggle
-- Omitted handled through the standard advanced actions menu
+- Omitted handled through the standard Omit control
 
 30. B11 Convictions & Fines Visual Pattern
 
@@ -2154,7 +2283,6 @@ Current disclosures:
 Rules:
 
 - use standard standalone question cards
-- use the canonical blue left accent
 - no wrapper card
 - no composite card
 - no repeatable table
@@ -2219,7 +2347,7 @@ B11 must reuse the same:
 - standalone question-card shell
 - utility text hierarchy
 - N/A placement
-- advanced actions menu behavior
+- answer-state control placement
 
 already established in:
 
@@ -2254,12 +2382,11 @@ The disclosure uses the canonical standalone question-card shell.
 
 Required characteristics:
 
-- blue left accent
 - canonical border radius
 - canonical spacing
 - canonical typography
 - standard internal completion indicator
-- advanced actions menu
+- standard answer-state controls (N/A and Omit switches, each where allowed by the effective answer_state_policy)
 - standard N/A placement
 
 No additional wrapper is introduced.
@@ -2350,5 +2477,122 @@ The desktop navigation follows the separate visual contract defined in Section 9
 
 The desktop sticky section header follows the separate Desktop Sticky Section Header visual contract defined in Section 9.
 
+The standard QCard desktop content axis, padding and controls column (Sections 2.2.1 and 7) are approved desktop refinements that build on this density profile.
+
 Do not add further dimensions, spacing values or specialized card specifications that have not been explicitly approved.
+
+33. Guidance & AI Assistant Panel
+
+The Guidance & AI Assistant panel is a right-side presentation surface beside the questionnaire. Its component is RightContextPanel; its placement is owned by the section page.
+
+33.1 Panel role and visual identity
+
+The panel shows detailed guidance (detailed_guidance_text) for the active question and a non-functional "Ask about this question" area.
+
+It uses teal as its own identity colour:
+
+#1D6F86
+
+Teal is the identity accent of the Guidance and AI Assistant panel. It does not replace the questionnaire's green active-state colour. The same hex is also used for keyboard focus outlines elsewhere (for example the navigation rail and the answer-state switches); only this panel uses it as an identity accent.
+
+Panel shell: rounded-[10px], gray-200 border, white background, flex column with hidden overflow.
+
+Icons: a 16px book icon (teal stroke) before the Guidance heading and a 16px spark icon (teal fill) before the assistant heading; both are decorative.
+
+33.2 Guidance typography and content
+
+Guidance heading: 13px / 18px, semibold, uppercase (CSS only; DOM text "Guidance"), letter-spacing 0.04em, teal
+Active question title: 14px / 20px, semibold, #141915
+Guidance body: 13px / 20px, #3F4A44; blank-line-separated paragraphs render as separate paragraphs with 8px spacing; single line breaks are preserved
+Missing detailed guidance: "Detailed guidance for this question is not available yet." (13px / 20px, italic, #99A1AF)
+Assistant heading "Ask about this question": 13px / 18px, semibold, teal (not uppercase)
+
+The panel shows Layer 2 detailed guidance only. Inline Layer 1 guidance_text stays on the question card and is not repeated here.
+
+A 1px #E5E7EB divider (my-4) separates guidance from the assistant area.
+
+33.3 Suggested question chips
+
+Three fixed prompts: "What does this question mean?", "What information do I need?", "How should I report this?"
+
+min-height 30px, 13px / 18px text, rounded-lg, #D1D5DB border, white background, px-2.5 py-1
+text wraps for longer content (max-width 100%)
+hover: #EFF6F8 background, #BCD8E0 border
+focus-visible: teal border with a 3px teal ring at 20% opacity
+active: #E1EEF2 background, teal border
+
+Selecting a chip only places its text in the composer draft. It does not send a request.
+
+33.4 AI Assistant composer
+
+outer shell: min-height 36px, rounded-lg, #D1D5DB border, white background, 3px padding with 12px left padding
+hover: #9CA3AF border; focus-within: teal border with a 3px teal ring at 20% opacity
+textarea: 13px / 18px, placeholder "Ask about this question…", starts at one row and auto-grows with its content
+height cap: seven visible lines, 138px (7 × 18px line height + 12px vertical padding); beyond the cap the textarea scrolls internally
+send control: 28 × 28px, rounded-md, #EEF0F2 background, permanently disabled ("Send (coming soon)")
+
+Enter and Shift+Enter both insert a newline; there is no submit handler.
+
+No AI backend request is sent, no assistant answer is generated or shown, and no successful submission is simulated. The AI Assistant is not a functional conversational service.
+
+33.5 Positioning and height ownership
+
+Visibility: the panel column is rendered only at the 2xl breakpoint and above (360px column, left border, 16px left padding). Below 2xl the panel is not rendered.
+
+Alignment:
+
+a spacer above the panel, in normal document flow, aligns the panel's top with a target in the centre column
+with an active question, the target is its B1 grouped container (Company Information, NACE, Sites, Subsidiaries) when it belongs to one, otherwise its own question card; in B2 the target is the active topic row, not the whole table
+with no active question, the target is the first question card or grouped container
+the offset is measured relative to the centre column's top, so it does not depend on scroll position
+alignment is recalculated when the active question, the active context root or section loading changes; it is never recalculated on scroll
+
+Sticky behavior:
+
+no active question: the panel is sticky, with top = 64px global-header allowance + the rendered height of the sticky section header bar + 16px
+active question: the panel is not sticky; it stays in normal flow at the aligned position and scrolls together with the page and the active card, including off-screen
+
+Height ownership:
+
+the page (not the panel component) owns the height cap and applies it as max-height on the panel wrapper
+max-height = viewport height − sticky top − 16px, never below 0
+it is recalculated when the sticky top changes and on window resize (including browser zoom); it does not depend on scroll position or the active question
+the cap applies with and without an active question
+RightContextPanel itself only fills the height it is given and never measures the viewport
+
+Active-question selection is not driven by scrolling. The active question changes only through the existing click / focus selection.
+
+33.6 Independent scrolling
+
+the guidance heading, active-question content, divider, assistant heading and chips sit in one independently scrolling region (p-4 pb-0)
+the composer sits in a non-scrolling footer below that region (px-4 pb-4 pt-2.5), so it stays reachable regardless of guidance length
+as the composer grows, the footer grows and the scrolling region shrinks within the height cap
+the region uses native overflow-y: auto, so no internal scrolling exists while content fits
+the scrollbar is hidden (Firefox, WebKit / Blink and legacy Edge) without disabling scrolling
+the region is keyboard-focusable (tabIndex 0, role region, labelled "Guidance and assistant") with a teal focus-visible outline
+no overscroll-behavior is set: scrolling at the region's top or bottom edge chains natively to the page
+
+This scrolling contract is separate from the independent left-navigation scrolling contract in Section 9.
+
+33.7 Active-question transitions and empty state
+
+when the active question changes, the composer draft is cleared and the guidance scroll region returns to the top
+a re-render for the same question does not clear the draft
+
+Empty state (no active question):
+
+Guidance heading
+"Select a question to see guidance" (14px / 20px, semibold, #141915)
+"Explore detailed explanations or ask the AI assistant for help with your answer." (13px / 20px, #3F4A44)
+no suggested question chips and no composer; the panel takes its natural height
+
+An active question without detailed guidance is not an empty state: it shows the title, the missing-guidance fallback (33.2), the chips and the composer.
+
+33.8 Functional boundaries and responsive behavior
+
+The panel component's styles are not breakpoint-gated; the 2xl gating is applied by the page's panel column.
+
+No mobile or tablet presentation of the panel exists, and no mobile / tablet redesign or comprehensive responsive QA has been performed for it.
+
+The panel is a presentation and guidance surface only. It does not change report state, answer persistence, completion, scope, answer-state semantics or AI backend contracts.
 

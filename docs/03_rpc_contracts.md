@@ -23,6 +23,7 @@ Additional derived-data rule:
 
 Persisted / exported derived datapoints must be computed and persisted server-side through explicit RPC / DB logic.
 UI may display helper-computed previews where needed for user experience, but UI must not be the persistence authority for derived datapoints.
+Exception: B3 GHG derived totals and intensity values are rendered only from authoritative persisted answer data (see recompute_b3_derived_values, section 7).
 
 Conventions
 
@@ -107,11 +108,12 @@ It does not change answer-state priority or completion semantics.
 
 Additional B3 derived convention:
 
-B3 Scope 1 + Scope 2 derived totals, Scope 1 + Scope 2 + Scope 3 derived totals, and intensity are persisted by:
+B3 Scope 1 + Scope 2 derived totals, Scope 1 + Scope 2 + Scope 3 derived totals, and the four intensity values (Scope 1 + Scope 2 and Scope 1 + Scope 2 + Scope 3, location- and market-based) are persisted by:
 
 recompute_b3_derived_values(p_report_id uuid)
 
 UI must not persist these B3 derived values directly.
+UI renders these B3 derived values from authoritative persisted answer data and must not calculate replacement values when persisted values are unavailable.
 
 Additional B3 Energy completion convention:
 
@@ -865,7 +867,7 @@ they may appear in render dataset if needed by current section UI
 their value authority remains DB-backed answer state
 persisted/exported derived values must not be owned by client-side persistence logic
 
-This contract is especially important for B3 GHG cards and later Scope 3 expansion.
+This contract is especially important for B3 GHG cards, including the implemented Scope 3 source input and the Scope 1 + Scope 2 + Scope 3 totals and intensities.
 
 If a derived datapoint is intentionally marked Omitted, that Omitted state takes precedence over typed value presence for answer-state interpretation.
 
@@ -882,7 +884,9 @@ B3 derived totals and B3 intensity are governed by the dedicated recompute_b3_de
 
 For those datapoints, server-side recompute is the persistence authority.
 
-UI may still compute display helpers / preview values, but must not persist those helper values directly into disclosure_answer.
+UI renders B3 GHG derived totals and intensity values from authoritative persisted answer data.
+UI must not independently calculate replacement B3 GHG totals or intensity values when authoritative persisted values are unavailable.
+This restriction does not apply to B3 Energy calculation-input helpers or to other datapoint-specific calculation contracts.
 
 Additional B3 strictness clarification:
 
@@ -1377,6 +1381,15 @@ EnergyConsumptionFromFuels
 These B3 Energy datapoints are excluded from completion because they are optional helper inputs for TotalEnergyConsumption.
 
 TotalEnergyConsumption remains completion-active.
+
+B3 Scope 1 + Scope 2 + Scope 3 intensity datapoints (b3_unsupported_total_ghg_intensity_exclusions):
+
+TotalLocationBasedGreenhouseGasEmissionsIntensityValue
+TotalMarketBasedGreenhouseGasEmissionsIntensityValue
+
+These two intensities are computed and persisted by recompute_b3_derived_values; the UI renders the persisted results after authoritative reconciliation. Their completion exclusion has not yet been lifted; get_vsme_ctas_for_report_v2 remains the completion authority.
+
+GrossScope3GreenhouseGasEmissions, TotalGrossLocationBasedGHGEmissions and TotalGrossMarketBasedGHGEmissions are no longer excluded by the former temporary Scope 3 exclusion and follow normal completion semantics.
 
 INACTIVE datapoints
 datapoints hidden by activation logic
@@ -2220,8 +2233,10 @@ B3 Scope 2 market-based save flow
 B3 Scope 3 save flow
 B3 source N/A toggles
 B3 source Omitted toggles
-B3 derived target N/A OFF flow
-B3 derived target Omitted OFF flow
+B3 derived total N/A ON and OFF flows
+B3 derived total Omitted ON and OFF flows
+B3 derived intensity N/A OFF flow
+B3 derived intensity Omitted OFF flow
 B3 section load safety sync
 
 Purpose
@@ -2255,6 +2270,8 @@ Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
 TotalGrossLocationBasedGHGEmissions
 TotalGrossMarketBasedGHGEmissions
+TotalLocationBasedGreenhouseGasEmissionsIntensityValue
+TotalMarketBasedGreenhouseGasEmissionsIntensityValue
 
 Source Inputs
 
@@ -2268,17 +2285,19 @@ Turnover
 
 Storage Contract
 
-Derived totals:
+Derived totals (all four):
 
 stored in disclosure_answer.value_numeric
 
-Derived intensity values:
+Derived intensity values (all four):
 
 stored in disclosure_answer.value_text
 
 Current reason:
 
 The intensity datapoints are currently treated as text answer_type in the UI/catalog compatibility path.
+
+Legacy value_number is not written by this RPC and is not a fallback for authoritative B3 derived rendering.
 
 Metadata:
 
@@ -2484,11 +2503,33 @@ TotalGrossMarketBasedScope1AndScope2GHGEmissions
 /
 Turnover
 
+Scope 1 + Scope 2 + Scope 3 location-based intensity:
+
+TotalLocationBasedGreenhouseGasEmissionsIntensityValue
+=
+TotalGrossLocationBasedGHGEmissions
+/
+Turnover
+
+Scope 1 + Scope 2 + Scope 3 market-based intensity:
+
+TotalMarketBasedGreenhouseGasEmissionsIntensityValue
+=
+TotalGrossMarketBasedGHGEmissions
+/
+Turnover
+
 Intensity is strict.
+
+Effective total state:
+
+All four intensity calculations use the effective state of their corresponding total.
+If the total target itself has a user-controlled N/A or Omitted override, its effective state is N/A or Omitted and the corresponding intensity computation is blocked, even when the underlying emission source inputs remain numeric.
+Without such an override, the effective total state is the freshly computed source-derived state.
 
 Intensity is computed only when:
 
-corresponding derived total is Numeric
+effective state of the corresponding derived total is Numeric
 Turnover is Numeric
 Turnover > 0
 Turnover is not N/A
@@ -2496,13 +2537,13 @@ Turnover is not Omitted
 
 Otherwise:
 
-intensity = Missing
+intensity = Missing, unless the intensity target itself has a protected user-controlled N/A or Omitted override
 
 Specific cases:
 
 total Missing → intensity Missing
-total N/A → intensity Missing
-total Omitted → intensity Missing
+total N/A (including a user override on the total) → intensity Missing
+total Omitted (including a user override on the total) → intensity Missing
 Turnover Missing → intensity Missing
 Turnover N/A → intensity Missing
 Turnover Omitted → intensity Missing
@@ -2581,7 +2622,7 @@ Example:
 
 Call-Point Contract
 
-UI may call this RPC after successful persistence of relevant source datapoints and after removal of user override states on relevant derived targets.
+UI may call this RPC after successful persistence of relevant source datapoints, after enabling or removing user override states on derived totals, and after removal of user override states on derived intensities.
 
 Relevant source trigger datapoints:
 
@@ -2599,14 +2640,41 @@ Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
 TotalGrossLocationBasedGHGEmissions
 TotalGrossMarketBasedGHGEmissions
+TotalLocationBasedGreenhouseGasEmissionsIntensityValue
+TotalMarketBasedGreenhouseGasEmissionsIntensityValue
+
+Relevant derived total trigger datapoints when N/A or Omitted is turned ON:
+
+TotalGrossLocationBasedScope1AndScope2GHGEmissions
+TotalGrossMarketBasedScope1AndScope2GHGEmissions
+TotalGrossLocationBasedGHGEmissions
+TotalGrossMarketBasedGHGEmissions
+
+The four totals require recompute on override ON because their effective state affects the dependent intensity values.
+Enabling N/A or Omitted on a terminal intensity does not require recompute, but still requires authoritative reconciliation.
+
+Call-point matrix (subject to Answer State Policy and supported UI operations):
+
+Operation | Recompute RPC | Authoritative reconciliation
+Relevant source save/clear | Yes | Yes
+Relevant source N/A ON/OFF | Yes | Yes
+Relevant source Omitted ON/OFF | Yes | Yes
+Derived Total N/A ON/OFF | Yes | Yes
+Derived Total Omitted ON/OFF | Yes | Yes
+Derived Intensity N/A ON | No | Yes
+Derived Intensity Omitted ON | No | Yes
+Derived Intensity N/A/Omitted OFF | Yes | Yes
+B3 load safety synchronization | Yes | Yes
 
 Expected call points:
 
 after saveAnswer success for relevant source datapoints
 after toggleNA success for relevant source datapoints
 after toggleSensitive success for relevant source datapoints
-after toggleNA OFF success for relevant derived targets
-after toggleSensitive OFF success for relevant derived targets
+after toggleNA ON or OFF success for derived totals
+after toggleSensitive ON or OFF success for derived totals
+after toggleNA OFF success for derived intensities
+after toggleSensitive OFF success for derived intensities
 once on B3 section load as safety sync
 
 Important:
@@ -2614,7 +2682,13 @@ Important:
 The UI call is only a trigger.
 The UI must not compute or persist the derived B3 totals/intensity values directly.
 
-Current UI Phase 2 status:
+Authoritative reconciliation:
+
+After each call point above (following a successful recompute where one is required), the UI retrieves all eight persisted derived answers for the report and applies them to its local projection; CTA is then refreshed.
+The latest applicable CTA request result is authoritative for the client projection; superseded CTA responses must not overwrite newer CTA state.
+Mutation ordering, Retry and report isolation are described in docs/01_ARCHITECTURE.md, section 3.8.1.
+
+Current UI status:
 
 B3-specific client persistence effects for Scope 1 + Scope 2 totals, Scope 1 + Scope 2 + Scope 3 totals, and intensity have been removed.
 
@@ -2623,8 +2697,8 @@ The following are no longer UI persistence authority:
 B3 derived totals persistence effect
 B3 intensity persistence effect
 
-The remaining B3 UI may still calculate helper values for display / preview.
-Those helper values are non-authoritative and must not be written to disclosure_answer by UI.
+B3 GHG derived totals and intensity values are rendered from authoritative persisted answer data.
+UI does not calculate replacement values when authoritative persisted values are unavailable.
 
 Export Contract
 
@@ -2813,8 +2887,8 @@ They are persisted by:
 
 recompute_b3_derived_values(p_report_id uuid)
 
-Current UI may still calculate helper display / preview values inside B3 rendering logic.
-These helper values are non-authoritative and must not be persisted directly by UI.
+B3 rendering logic displays B3 GHG derived totals and intensity values from authoritative persisted answer data.
+It does not calculate replacement values when authoritative persisted values are unavailable.
 
 9. Section Visibility Contract
 
@@ -2913,13 +2987,14 @@ B3 derived persistence authority now belongs to:
 
 recompute_b3_derived_values(p_report_id uuid)
 
-UI call points trigger this RPC after relevant source changes, after derived target N/A/Omitted OFF, and on B3 load safety sync.
+UI call points trigger this RPC after relevant source changes, after derived total N/A/Omitted ON or OFF, after derived intensity N/A/Omitted OFF, and on B3 load safety sync.
+Derived intensity N/A/Omitted ON runs authoritative reconciliation without recompute.
 UI must not persist B3 derived totals or intensity directly.
 
-Current known nuance:
+Current rendering rule:
 
-B3 UI may still display helper-computed preview values for totals/intensity.
-These are display helpers only and are not persistence authority.
+B3 UI renders GHG derived totals and intensity values from authoritative persisted answer data.
+It does not display client-computed replacement values for B3 GHG totals or intensity.
 
 Export implementation note:
 

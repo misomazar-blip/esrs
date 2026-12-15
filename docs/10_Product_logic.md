@@ -474,6 +474,8 @@ For B3 derived target datapoints, turning N/A or Omitted OFF must also trigger t
 
 This is required because recompute intentionally preserves user-set N/A / Omitted while those states are active.
 
+For the four B3 derived totals, turning N/A or Omitted ON also triggers the recompute RPC, because the total's effective state affects its dependent intensity. Turning N/A or Omitted ON on a B3 derived intensity does not trigger recompute, but the persisted derived values are still reconciled (see 20.5).
+
 8.1 Clear Behavior
 
 When user clears a value and does not mark N/A or Omitted, the field becomes Missing.
@@ -1185,17 +1187,18 @@ UI is not allowed to persist these derived values directly.
 UI may:
 
 trigger recompute RPC
-display helper-calculated preview values
+display the authoritative persisted derived values
 
 UI must not:
 
 write derived totals
 write derived intensity
 override server-computed values
+calculate replacement B3 GHG totals or intensity values when authoritative persisted values are unavailable
 
 This is a strict source-of-truth boundary.
 
- B3 Derived Datapoints
+20.1 B3 Derived Datapoints
 
 Derived datapoints:
 
@@ -1205,6 +1208,10 @@ TotalGrossLocationBasedGHGEmissions
 TotalGrossMarketBasedGHGEmissions
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased
 Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased
+TotalLocationBasedGreenhouseGasEmissionsIntensityValue
+TotalMarketBasedGreenhouseGasEmissionsIntensityValue
+
+The four totals are persisted in value_numeric; the four intensities are persisted in value_text.
 
 These are:
 
@@ -1231,7 +1238,6 @@ For:
 TotalGrossLocationBasedScope1AndScope2GHGEmissions
 TotalGrossMarketBasedScope1AndScope2GHGEmissions
 
-20.1 B3 Derived Datapoints
 computation is allowed only when both required source inputs are valid numeric values.
 
 Required source inputs:
@@ -1341,17 +1347,26 @@ If the total cannot be computed, the persisted derived target becomes Missing un
 
 Intensity (division):
 
+Each intensity = its corresponding persisted GHG total / Turnover:
+
+Scope1AndScope2GreenhouseGasEmissionsIntensityValueLocationBased = TotalGrossLocationBasedScope1AndScope2GHGEmissions / Turnover
+Scope1AndScope2GreenhouseGasEmissionsIntensityValueMarketBased = TotalGrossMarketBasedScope1AndScope2GHGEmissions / Turnover
+TotalLocationBasedGreenhouseGasEmissionsIntensityValue = TotalGrossLocationBasedGHGEmissions / Turnover
+TotalMarketBasedGreenhouseGasEmissionsIntensityValue = TotalGrossMarketBasedGHGEmissions / Turnover
+
 Computed only when:
 
-total is numeric
+effective state of the corresponding total is numeric
 Turnover is numeric
 Turnover > 0
 Turnover is not N/A
 Turnover is not Omitted
 
+If the user has marked the corresponding total itself as N/A or Omitted, the intensity computation is blocked, even when the underlying emission source inputs remain numeric.
+
 Otherwise:
 
-intensity = Missing
+intensity = Missing, unless the intensity target itself has a protected user-controlled N/A or Omitted override
 
 Important:
 
@@ -1362,8 +1377,8 @@ Intensity is never auto-set to Omitted.
 Specific cases:
 
 total Missing → intensity Missing
-total N/A → intensity Missing
-total Omitted → intensity Missing
+total N/A (including a user override on the total) → intensity Missing
+total Omitted (including a user override on the total) → intensity Missing
 Turnover Missing → intensity Missing
 Turnover N/A → intensity Missing
 Turnover Omitted → intensity Missing
@@ -1474,41 +1489,40 @@ UI triggers recompute RPC on:
 saveAnswer for source datapoints
 toggleNA for source datapoints
 toggleOmitted / toggleSensitive for source datapoints
+turning N/A or Omitted ON or OFF on B3 derived totals
 turning N/A OFF on B3 derived target datapoints
 turning Omitted OFF on B3 derived target datapoints
 B3 load safety sync
+
+Turning N/A or Omitted ON on a B3 derived intensity does not trigger recompute; it still triggers authoritative reconciliation of the persisted derived values.
+
+After each of these operations, the UI retrieves all eight persisted derived answers and refreshes CTA (authoritative reconciliation).
 
 UI does not trigger recompute merely to overwrite a derived datapoint while user-set N/A or Omitted is active.
 
 UI no longer persists B3 derived values directly.
 
-UI may still:
+All B3 GHG derived totals and intensity values, including the Scope 1 + Scope 2 + Scope 3 totals, are displayed from authoritative persisted answer data.
 
-compute helper values for immediate display
-show helper-calculated preview values in B3 composite cards
-
-For the Scope 1 + Scope 2 + Scope 3 totals, the frontend computes the displayed total live from the currently available source values.
-
-The frontend calculation must use the same numeric semantics as the server:
-
-0 = valid numeric value
-NULL / missing numeric value = not computable
-
-The frontend value is a UX preview only.
+The UI does not calculate replacement values when authoritative persisted values are unavailable.
 
 recompute_b3_derived_values remains the persistence authority and source of truth.
 
-Important:
+Persisted answer state versus synchronization state:
 
-These helper values are not authoritative.
+Saving an answer and synchronizing the derived values are separate outcomes.
 
-After refresh/navigation:
+While synchronization for the report is pending, the derived values show a synchronizing state instead of a possibly outdated value.
 
-UI must reflect persisted values from DB.
+If synchronization fails, the derived values show a not-synchronized state and a Retry action is offered. The failure message distinguishes whether the user's answer was saved.
 
-Target future state:
+A user-set N/A or Omitted state on a derived target remains visible regardless of synchronization state.
 
-UI should display only persisted derived values where practical and avoid duplicating server-side derived formulas for display.
+Retry:
+
+Retry resumes synchronization for the report (recompute, retrieval of the persisted derived values and CTA refresh).
+
+Retry does not replay or resend the user's original save.
 
 20.6 B3 Derived Export Behavior
 
@@ -1535,16 +1549,14 @@ Current system state:
 Persistence → server-side
 Triggers → wired from UI
 Export → uses persisted values
-UI display → may still be helper-based
+UI display → authoritative persisted values for B3 GHG derived totals and intensities
 
 Meaning:
 
-UI may show computed preview values before refresh,
-but persisted values are the source of truth.
+The UI does not show client-computed preview values for B3 GHG derived totals or intensities.
+Persisted values are the source of truth.
 
-Target future state:
-
-UI displays only persisted derived values and no longer duplicates helper formulas where unnecessary.
+This applies only to B3 GHG derived totals and intensities; B3 Energy helper calculations follow their own pattern (see 20.10 – 20.12).
 
 20.8 General Rule for Derived Datapoints
 
@@ -1635,7 +1647,7 @@ To enter a total value manually, clear the breakdown values first.
 If no breakdown values exist:
 
 TotalEnergyConsumption can be entered manually.
-The user may also mark TotalEnergyConsumption as N/A or Omitted.
+The user may mark TotalEnergyConsumption as Omitted where its Answer State Policy allows it. N/A is not permitted by its documented policy (allow_na = false, see Section 21); the standalone N/A control is rendered disabled. The live catalog policy value has not been independently verified in this documentation review.
 The breakdown table remains available as an optional helper.
 
 Important:
@@ -1727,6 +1739,17 @@ Current product state:
 
 Scope 3 and Scope 3-dependent totals and intensities participate in normal B3 completion semantics according to their effective answer state and completion eligibility.
 
+Current completion eligibility:
+
+GrossScope3GreenhouseGasEmissions, TotalGrossLocationBasedGHGEmissions and TotalGrossMarketBasedGHGEmissions are completion-eligible; they are no longer excluded by the former temporary Scope 3 exclusion.
+
+The two Scope 1 + Scope 2 + Scope 3 intensity datapoints are not yet completion-eligible and remain excluded from CTA completion:
+
+TotalLocationBasedGreenhouseGasEmissionsIntensityValue
+TotalMarketBasedGreenhouseGasEmissionsIntensityValue
+
+They are computed, rendered and persisted, but their completion exclusion has not yet been lifted.
+
 B3 Energy breakdown calculation inputs remain intentionally excluded from CTA completion:
 
 EnergyConsumptionFromElectricity
@@ -1810,47 +1833,46 @@ Scope 3 input helper:
 
 Enter your total Scope 3 GHG emissions for the reporting year, if applicable to your undertaking. Otherwise, mark this disclosure as Not applicable.
 
-For B3 Total Scope 1 + Scope 2 GHG emissions, the expected helper message is:
+For all four B3 derived totals (Scope 1 + Scope 2 and Scope 1 + Scope 2 + Scope 3, location- and market-based), the current UI shows one shared helper message when no persisted value exists:
 
-Total Scope 1 + Scope 2 emissions cannot be calculated because Scope 1 or Scope 2 emissions are missing, marked as Not applicable, or omitted. Please check Scope 1 and Scope 2 values above.
+Not yet calculated. This value is calculated automatically when all required emissions data is available.
 
-For B3 Total Scope 1 + Scope 2 + Scope 3 GHG emissions, the not-computable warning applies when Scope 1, the relevant Scope 2 value, or Scope 3 is missing, N/A, or omitted.
+For all four B3 derived intensities (Scope 1 + Scope 2 and Scope 1 + Scope 2 + Scope 3, location- and market-based), the current UI shows one shared helper message when no persisted value exists:
 
-Zero is not a reason for this warning.
+Not yet calculated. This value requires the corresponding GHG emissions total and a positive turnover value from section B1.
 
-Computed helper text:
+These helpers are shown only when the derived target has no persisted value, is not marked N/A or Omitted, and synchronization of the derived values is not pending or failed (see 20.5).
 
-Location-based:
+The derived totals no longer show a "Computed automatically from …" helper line when a value is present.
 
-Computed automatically from Scope 1, Scope 2 (location-based) and Scope 3.
+Relationship to the computation rules:
 
-Market-based:
+The helper copy is shorter than the computation contract. The computation rules in Section 20 remain authoritative:
 
-Computed automatically from Scope 1, Scope 2 (market-based) and Scope 3.
+a total is not computable when Scope 1, the relevant Scope 2 value or (for Scope 1 + Scope 2 + Scope 3 totals) Scope 3 is Missing, N/A or Omitted
+zero is a valid emissions value and is not a reason for the helper
+an intensity is not computable when the effective state of its corresponding total is not numeric (including a user N/A or Omitted override on the total), or when Turnover is Missing, N/A, Omitted, zero or negative
+a user may mark a derived target as N/A or Omitted only where its Answer State Policy permits it
 
-For B3 intensity, the expected helper message is:
-
-Intensity cannot be calculated because GHG emissions or Turnover (in section B1) is missing, zero, marked as Not applicable, or omitted. Please check the GHG totals in this section and Turnover in section B1. If intensity is not available for your report, you may mark this field as Not applicable.
+The current helper copy does not name the specific blocking source values, does not mention N/A or Omitted, and does not link to section B1.
 
 Visual treatment:
 
-derived not-computable messages should use a warning style that is visible but non-blocking.
-
-The message should guide the user to the missing or blocking source values and explain that the derived target may be manually marked N/A where appropriate.
+the totals helper uses neutral secondary text and the intensity helper uses amber text; neither is blocking (visual details in docs/13_ui_visual_pattern.md, Section 24).
 
 
 
 23. Sensitive / Confidential Omission UX
 
-Advanced question actions may include marking a datapoint as sensitive / confidential.
+Question-level answer-state controls may include marking a datapoint as sensitive / confidential, where allowed by its Answer State Policy.
 
 Expected UX behavior:
 
-action is available from advanced actions menu
+for questions, the action is a visible Omit switch; for repeatable rows and table-level actions, it is offered in the row / table options menu (⋯) as "Mark as sensitive/confidential"
 if N/A is already active, user must confirm replacing N/A with Omitted
 when Omitted is active:
-the normal answer input row is hidden
-the N/A toggle is hidden
+the normal answer input is hidden
+the N/A control cannot be used: on standard question cards an applicable N/A switch remains visible but disabled; compact and specialized layouts may hide it (visual details in docs/13_ui_visual_pattern.md, Section 5)
 the question is displayed as readonly in normal answering flow
 inline feedback may explain that the answer was marked sensitive / confidential
 

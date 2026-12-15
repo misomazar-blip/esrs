@@ -713,8 +713,8 @@ For B3, persisted derived values are computed server-side through:
 
 recompute_b3_derived_values(p_report_id uuid)
 
-The UI may trigger this RPC and may display non-authoritative helper previews,
-but it must not persist B3 derived totals or intensity directly.
+The UI may trigger this RPC, but it must not persist B3 derived totals or intensity directly.
+B3 GHG derived totals and intensity values are rendered from authoritative persisted answer data; the UI does not calculate replacement values for them.
 
 Current B3 limitation:
 
@@ -1125,26 +1125,16 @@ Do not expand repeatable functionality until access behavior is confirmed.
 Current B3 derived datapoints are persisted server-side via:
 recompute_b3_derived_values(p_report_id uuid)
 However, recomputation is currently trigger-invoked by UI save flows rather than DB-native triggers.
-Current trigger points include:
+Current trigger model (authoritative reconciliation is always followed by authoritative CTA synchronization, according to the B3 synchronization contract in docs/01_ARCHITECTURE.md, 3.8.1):
 
+- relevant source mutations (Turnover, Scope 1, Scope 2 location / market, Scope 3: save / clear / supported N/A / Omitted overrides) → recompute + authoritative reconciliation + CTA synchronization
+- derived total overrides ON / OFF (N/A or Omitted) → recompute + authoritative reconciliation + CTA synchronization
+- terminal intensity overrides OFF → recompute + authoritative reconciliation + CTA synchronization
+- terminal intensity overrides ON → authoritative reconciliation + CTA synchronization, without recompute
+- B3 load safety synchronization → recompute + authoritative reconciliation + CTA synchronization
 
-source answer save
-
-
-source N/A toggle
-
-
-source Omitted toggle
-
-
-derived target N/A OFF
-
-
-derived target Omitted OFF
-
-
-B3 section safety sync
-
+These B3 operations are ordered by a report-keyed FIFO in the client runtime only (see docs/01_ARCHITECTURE.md, 3.8.1).
+This improves client-side ordering but does not replace database-level dependency tracking and does not serialize independent sessions.
 
 Known limitation:
 If future save flows update relevant source datapoints but forget to invoke recompute RPC,
@@ -1177,13 +1167,19 @@ centralized derived dependency graph
 Until then:
 all relevant save flows must explicitly trigger recompute_b3_derived_values.
 
-28) B3 helper preview vs persisted derived state
-Current B3 UI may display helper-calculated totals/intensity values before or independently of persisted recompute state.
-Important distinction:
-UI helper values are preview-only.
+28) B3 persisted derived state and synchronization limitations
+B3 GHG derived totals and intensity values are rendered from authoritative persisted derived values.
+Independent client-side GHG fallback calculations are no longer part of the current contract.
 Persisted disclosure_answer rows remain authoritative.
 Known limitation:
-Temporary UI preview values may briefly differ from persisted derived values until recompute RPC reconciliation completes.
+Successful source persistence may precede successful derived synchronization.
+While synchronization is in progress, the UI shows a pending state for the derived values; if synchronization fails, it shows a synchronization failure with a Retry action.
+A synchronization failure does not establish that the original mutation failed to persist.
+Retry resumes synchronization without replaying the original mutation.
+The report-keyed FIFO coordinates operations only within the current client runtime.
+Independent sessions and external writes are not globally serialized by this mechanism.
+External writes outside the expected trigger paths may leave persisted derived values stale until appropriate synchronization occurs.
+Not all possible synchronization races have been eliminated.
 This is acceptable because:
 
 
@@ -1193,19 +1189,16 @@ completion authority lives in CTA RPC
 export authority lives in persisted disclosure_answer
 
 
-UI helper values are non-authoritative UX projections
-
-
 Future improvement may introduce:
-
-
-fully server-driven derived rendering
 
 
 live subscription reconciliation
 
 
 derived-state streaming updates
+
+
+DB-level dependency tracking (see item 27)
 
 
 
@@ -1260,6 +1253,7 @@ Current B3 Scope 1 + Scope 2 and Scope 1 + Scope 2 + Scope 3 derived totals inte
 Current behavior:
 derived totals are computed only when all required source inputs are numeric and usable.
 Missing, N/A, or Omitted source inputs block computation.
+All four intensity calculations (Scope 1 + Scope 2 and Scope 1 + Scope 2 + Scope 3, location- and market-based) respect the effective state of their corresponding total: a user N/A or Omitted override on the total blocks the dependent intensity even when the underlying source inputs remain numeric.
 Known limitation:
 This may feel stricter than ordinary spreadsheet-style partial summation.
 This is intentional.
@@ -1398,6 +1392,9 @@ Sticky header and section counters may temporarily require refresh/revalidation 
 Authoritative CTA RPC state remains correct.
 
 This is currently treated as acceptable UI synchronization debt rather than completion-authority inconsistency.
+
+Manual QA confirmed that B4 counters can still require refresh before reflecting the latest persisted repeatable-row state.
+This limitation is not resolved by the B3 derived synchronization implementation, which applies only to B3.
 
 Additional clarification:
 
@@ -1651,5 +1648,124 @@ Current B11 scope contains only:
 Current CTA completion total for B11 = 2.
 
 This reassignment is intentional and must not be reverted unless the VSME catalog mapping is explicitly redesigned.
+
+41) B1 Subsidiaries flat/repeatable answer hydration collision
+
+Observed symptom (manual QA):
+
+The table-level Subsidiaries N/A state can be enabled in the UI but visually disappears after a page refresh or after navigating to another section and back.
+
+Probable cause (repository investigation):
+
+- The table-level N/A is carried on the flat answer row (repeatable_instance_id IS NULL) of NameOfTheSubsidiary, which is also the question used for each subsidiary instance's name.
+- The repository definition of get_vsme_questions_for_report_v2 in database/add_detailed_guidance_text.sql joins disclosure_answer on report_id and question_id only, without the repeatable_instance_id IS NULL restriction.
+- Earlier repository definitions of the render RPC contained that restriction.
+- Multiple answer rows for the same question can consequently be returned, without repeatable identity, to the flat answer-map projection.
+- The client answer-map construction keeps the last row per question_id, so a repeatable answer may overwrite the intended flat answer.
+
+Not verified:
+
+- the live database function definition
+- the exact affected rows for any report
+- whether the flat N/A row is persisted in every observed case (persistence failure has not been established)
+
+This is not classified as a regression introduced by the recent B3 corrections.
+Other repeatable flows that use a flat carrier on a repeatable question may require investigation, but are not confirmed affected.
+Any future fix requires separate live verification and an impact analysis of all render RPC consumers.
+
+Related: item 23 (Subsidiaries MVP validation).
+
+42) B3 report-keyed synchronization store retention
+
+The module-level report-keyed B3 synchronization store retains report entries for the lifetime of the client runtime.
+
+No explicit eviction strategy has been implemented.
+
+Long-lived sessions visiting many reports may accumulate retained entries.
+
+This is deferred technical debt. No measured performance or memory incident has been established.
+
+Any future cleanup must preserve in-flight operations, pending synchronization, Retry state and report isolation.
+
+43) Non-atomic shared N/A metadata merge
+
+Shared flat-answer N/A ON now reads the latest persisted value_jsonb before merging and writing (see docs/04_answer_contract.md, NA ON).
+
+This preserves unrelated metadata and avoids the previously identified stale UI snapshot merge path.
+
+Relevant B3 operations execute this sequence inside the report-keyed FIFO.
+
+Known limitation:
+
+- the read–merge–write sequence is not an atomic database metadata merge
+- independent sessions can still write between the read and the write
+- no general FIFO has been introduced for unrelated non-B3 flows
+
+Metadata preservation is therefore not globally race-free.
+
+Other mutation paths:
+
+The fresh persisted read–merge–write was implemented for shared flat-answer N/A ON only. Other mutation paths do not necessarily use the same mechanism.
+
+For example, the current normal value-save path in the section client constructs the value_jsonb payload from the loaded question metadata snapshot rather than from a fresh persisted read. This may retain a potential stale-snapshot metadata risk if persisted metadata changed after the question data was loaded.
+
+This is a repository-supported potential risk, not a confirmed data-loss defect. Its affected scope and reproducibility require separate analysis.
+
+Related: item 8 (JSON merge safety relies on application discipline).
+
+44) Legacy numeric storage consistency
+
+The general answer-storage contract still includes the legacy number → value_number mapping (docs/04_answer_contract.md).
+
+Previously observed scenario:
+
+A B1 clear / completion-counter inconsistency was observed in which a legacy numeric value appeared to remain in value_number after a clear operation affecting another typed storage column.
+
+Stale legacy values may affect completion interpretation if a relevant completion path still considers them.
+
+Repository evidence:
+
+- the CTA completion SQL in database/fix_b3_scope3_completion.sql treats value_number IS NOT NULL as an answered value (in the general answer roll-up and in the B4 medium projection)
+- the current section-client save payload never writes or clears value_number
+
+This supports the risk mechanism: a legacy value_number may survive a clear that only affects value_numeric and could still be counted as answered. It does not establish a verified live-data defect; live data has not been inspected.
+
+Not verified:
+
+- the exact current root cause of the observed B1 inconsistency
+- the full set of affected datapoints and completion paths
+
+B3 derived rendering deliberately does not use value_number as a fallback.
+
+The general legacy numeric storage problem is not resolved. No migration is proposed here.
+
+45) B3 total-GHG intensity completion exclusions
+
+The two Scope 1 + Scope 2 + Scope 3 intensities:
+
+- TotalLocationBasedGreenhouseGasEmissionsIntensityValue
+- TotalMarketBasedGreenhouseGasEmissionsIntensityValue
+
+are computed, rendered and persisted, but remain explicitly excluded from the current CTA completion projection.
+
+The verified B3 scenario currently produces 11 completion datapoints.
+
+Enabling the two intensities in completion is a separate planned change; the intended 11-to-13 scenario is not yet implemented.
+
+This is a temporary implementation-stage limitation, not a missing intensity calculation feature.
+
+The completion denominator must not be hardcoded in the UI.
+
+46) Stale CTA RPC function description
+
+database/fix_b3_scope3_completion.sql contains a historical change explanation and a COMMENT ON FUNCTION for get_vsme_ctas_for_report_v2 describing the two total-GHG intensity datapoints as lacking render/persistence implementation.
+
+This explanation is obsolete following the subsequent intensity RPC and application implementation commits.
+
+The actual completion exclusion remains intentional and unchanged (see item 45).
+
+The current live database function comment has not been independently re-read during this documentation audit.
+
+Any future live metadata correction requires separate approval. Historical SQL migration files must not be edited for this purpose.
 
 END OF DOCUMENT
