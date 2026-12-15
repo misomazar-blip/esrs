@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useMemo, useState, useCallback, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState, useCallback, useRef, useSyncExternalStore } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { createPortal } from 'react-dom';
@@ -140,7 +140,9 @@ function isB3IntensityQuestionCode(value: unknown) {
   const normalized = String(value ?? '').trim().toUpperCase();
   return (
     normalized === 'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUELOCATIONBASED' ||
-    normalized === 'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUEMARKETBASED'
+    normalized === 'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUEMARKETBASED' ||
+    normalized === 'TOTALLOCATIONBASEDGREENHOUSEGASEMISSIONSINTENSITYVALUE' ||
+    normalized === 'TOTALMARKETBASEDGREENHOUSEGASEMISSIONSINTENSITYVALUE'
   );
 }
 
@@ -424,21 +426,530 @@ const B3_DERIVED_RECOMPUTE_TRIGGER_DATAPOINT_IDS = new Set([
   'GROSSSCOPE3GREENHOUSEGASEMISSIONS',
 ]);
 
-const B3_DERIVED_TARGET_DATAPOINT_IDS = new Set([
+// The four upstream totals. Never manually editable as free-text source
+// datapoints -- only their N/A/Omit override is user-controlled. Used to
+// decide the ON-transition recompute exception: totals must propagate a
+// recompute on BOTH N/A/Omit ON and OFF (they have a dependent intensity
+// downstream), unlike the four terminal intensities below.
+const B3_DERIVED_TOTAL_DATAPOINT_IDS = new Set([
   'TOTALGROSSLOCATIONBASEDSCOPE1ANDSCOPE2GHGEMISSIONS',
   'TOTALGROSSMARKETBASEDSCOPE1ANDSCOPE2GHGEMISSIONS',
-  'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUELOCATIONBASED',
-  'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUEMARKETBASED',
   'TOTALGROSSLOCATIONBASEDGHGEMISSIONS',
   'TOTALGROSSMARKETBASEDGHGEMISSIONS',
 ]);
 
-// Dedicated not-computable warning for the Scope 1+2+3 totals only. Deliberately
-// omits any mention of "zero" - unlike Turnover (used for intensity), zero is a
-// valid numeric value for Scope 1/2/3 and must not be described as blocking.
-const B3_SCOPE123_NOT_COMPUTABLE_TEXT = 'Total Scope 1 + Scope 2 + Scope 3 emissions cannot be calculated because Scope 1, Scope 2 or Scope 3 emissions are missing, marked as Not applicable, or omitted. Please review the Scope 1, Scope 2 and Scope 3 values above. Once all required values are available, this total will be calculated automatically.';
-const B3_SCOPE123_LOCATION_COMPUTED_TEXT = 'Computed automatically from Scope 1, Scope 2 (location-based) and Scope 3.';
-const B3_SCOPE123_MARKET_COMPUTED_TEXT = 'Computed automatically from Scope 1, Scope 2 (market-based) and Scope 3.';
+// The four terminal intensities. Nothing downstream depends on them, so
+// their own ON transition never needs a recompute -- only OFF (restore).
+const B3_DERIVED_INTENSITY_DATAPOINT_IDS = new Set([
+  'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUELOCATIONBASED',
+  'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUEMARKETBASED',
+  'TOTALLOCATIONBASEDGREENHOUSEGASEMISSIONSINTENSITYVALUE',
+  'TOTALMARKETBASEDGREENHOUSEGASEMISSIONSINTENSITYVALUE',
+]);
+
+// All eight derived targets -- eligible for the OFF-transition restore
+// recompute, and the complete set reconciled from authoritative persisted
+// answers after any recompute.
+const B3_DERIVED_TARGET_DATAPOINT_IDS = new Set<string>([
+  ...B3_DERIVED_TOTAL_DATAPOINT_IDS,
+  ...B3_DERIVED_INTENSITY_DATAPOINT_IDS,
+]);
+
+// NOTE: there is deliberately no per-total dependency-group map here.
+// recompute_b3_derived_values always processes all eight derived targets
+// on every invocation, so the UI always retrieves and reconciles all
+// eight afterward -- never a partial subset keyed by which one total or
+// intensity triggered the operation.
+
+// Approved neutral explanatory text. Deliberately does not diagnose which
+// specific upstream value is missing -- that diagnosis is server-side
+// calculation/eligibility logic the client must not reconstruct.
+const B3_TOTAL_NOT_YET_CALCULATED_TEXT = 'Not yet calculated. This value is calculated automatically when all required emissions data is available.';
+const B3_INTENSITY_NOT_YET_CALCULATED_TEXT = 'Not yet calculated. This value requires the corresponding GHG emissions total and a positive turnover value from section B1.';
+const EMPTY_B3_QUESTION_ID_SET: ReadonlySet<string> = new Set<string>();
+
+// B3 synchronization failure reasons and their accurate, distinct
+// user-facing wording. 'recompute'/'reconcile'/'cta' are only ever used
+// after a source/override save has already succeeded; 'initial_load'
+// covers both the automatic safety sync and any manual retry, neither of
+// which involves saving an answer, so its wording never claims one was.
+type B3SyncReason = 'recompute' | 'reconcile' | 'cta' | 'initial_load';
+const B3_SYNC_BANNER_TEXT: Record<B3SyncReason, string> = {
+  recompute: 'Your answer has been saved, but calculated values could not be updated. Please retry.',
+  reconcile: 'Your answer has been saved, but calculated values could not be synchronized. Please retry.',
+  cta: 'Calculated values have been updated, but report progress could not be refreshed. Please retry.',
+  initial_load: 'Calculated values could not be synchronized. Please retry.',
+};
+const B3_SYNC_PENDING_CAPTION = 'Synchronizing calculated values…';
+const B3_SYNC_FAILED_CAPTION = 'Calculated values could not be synchronized.';
+
+// Shared desktop/mobile answer-state presentation for a B3 derived
+// total/intensity item. Precedence: Omitted > N/A > pending/failed sync
+// suppression > persisted value or Missing. Never calculates a value
+// itself -- `item.value` must already be the authoritative persisted
+// number (or null) projected by the presentation models below.
+type B3DerivedPresentation =
+  | { mode: 'omitted' }
+  | { mode: 'na' }
+  | { mode: 'syncing'; pending: boolean }
+  | { mode: 'value'; value: number }
+  | { mode: 'missing' };
+
+function getB3DerivedPresentation(
+  item: { questionId: string; value: number | null } | null | undefined,
+  answersByIdSnapshot: Record<string, LocalAnswer>,
+  syncStatus: 'idle' | 'pending' | 'failed',
+): B3DerivedPresentation {
+  if (!item?.questionId) return { mode: 'missing' };
+  const local = answersByIdSnapshot[item.questionId];
+  if (local?.omitted_sensitive === true) return { mode: 'omitted' };
+  if (local?.na === true) return { mode: 'na' };
+  if (syncStatus !== 'idle') return { mode: 'syncing', pending: syncStatus === 'pending' };
+  return item.value !== null ? { mode: 'value', value: item.value } : { mode: 'missing' };
+}
+
+// ============================================================================
+// B3 module-level synchronization coordinator.
+//
+// Lives outside the component entirely, so its lifetime is independent of
+// any VsmeSectionClient mount/unmount -- a queued operation for a report
+// keeps running, and its outcome keeps being recorded, even if the
+// component that started it is no longer mounted. Keyed strictly by report
+// id; holds only B3 synchronization bookkeeping, never other questionnaire
+// state. Scope is explicitly the current loaded application session --
+// cross-tab, multi-user and full-page-reload concurrency are out of scope.
+// ============================================================================
+
+type B3AnswerRow = {
+  question_id: string;
+  value_text: string | null;
+  value_numeric: number | null;
+  value_jsonb: Record<string, unknown> | null;
+  unit: string | null;
+};
+
+// What a subscribed component actually reads. `revision` is a single
+// per-report monotonic counter (NOT per-datapoint versioning) bumped only
+// when a fresh authoritative 8-row snapshot is captured; it is how a
+// component distinguishes "I have already applied the latest snapshot"
+// from "a newer one exists that I have not applied yet" (see
+// useB3DerivedSync below). Object identity is stable (the same reference)
+// until status/reason/revision actually change, as required by
+// useSyncExternalStore.
+type B3DisplaySnapshot = {
+  status: 'idle' | 'pending' | 'failed';
+  reason?: B3SyncReason;
+  revision: number;
+};
+
+const B3_IDLE_DISPLAY: B3DisplaySnapshot = { status: 'idle', revision: 0 };
+
+// useSyncExternalStore server snapshot. Stable, deterministic and
+// report-independent: server rendering (and the client hydration render)
+// always sees the idle baseline and never reads or creates any
+// report-keyed coordinator entry. It matches the initial client entry
+// display after a full page load, so hydration cannot mismatch.
+function getB3ServerDisplaySnapshot(): B3DisplaySnapshot {
+  return B3_IDLE_DISPLAY;
+}
+
+// Per-component hydration marker: the revision applied AND the section-
+// loader lifecycle (b3SectionReadyFor object identity) it was applied to.
+type B3AppliedMarker = { revision: number; sectionLoad: { reportId: string; sectionCode: string } | null };
+const B3_NO_APPLIED_MARKER: B3AppliedMarker = { revision: 0, sectionLoad: null };
+
+type B3ReportEntry = {
+  queue: Promise<void>;
+  pendingOps: number;
+  baseline: { status: 'idle' } | { status: 'failed'; reason: B3SyncReason };
+  revision: number;
+  snapshot: B3AnswerRow[] | null;
+  display: B3DisplaySnapshot;
+  listeners: Set<() => void>;
+  safetyAttempted: boolean;
+  safetyDone: boolean;
+};
+
+const b3Store = new Map<string, B3ReportEntry>();
+
+function getB3Entry(reportId: string): B3ReportEntry {
+  let entry = b3Store.get(reportId);
+  if (!entry) {
+    entry = {
+      queue: Promise.resolve(),
+      pendingOps: 0,
+      baseline: { status: 'idle' },
+      revision: 0,
+      snapshot: null,
+      display: B3_IDLE_DISPLAY,
+      listeners: new Set(),
+      safetyAttempted: false,
+      safetyDone: false,
+    };
+    b3Store.set(reportId, entry);
+  }
+  return entry;
+}
+
+function computeB3Display(entry: B3ReportEntry): B3DisplaySnapshot {
+  if (entry.pendingOps > 0) return { status: 'pending', revision: entry.revision };
+  if (entry.baseline.status === 'failed') return { status: 'failed', reason: entry.baseline.reason, revision: entry.revision };
+  return { status: 'idle', revision: entry.revision };
+}
+
+// Recomputes and, only if something actually changed, replaces the cached
+// display object and notifies subscribers -- this is what gives
+// useSyncExternalStore a stable snapshot identity across no-op calls.
+function refreshB3Display(reportId: string) {
+  const entry = b3Store.get(reportId);
+  if (!entry) return;
+  const next = computeB3Display(entry);
+  if (next.status === entry.display.status && next.reason === entry.display.reason && next.revision === entry.display.revision) {
+    return;
+  }
+  entry.display = next;
+  for (const listener of entry.listeners) listener();
+}
+
+function subscribeB3(reportId: string, listener: () => void): () => void {
+  const entry = getB3Entry(reportId);
+  entry.listeners.add(listener);
+  return () => {
+    entry.listeners.delete(listener);
+  };
+}
+
+function getB3DisplaySnapshot(reportId: string): B3DisplaySnapshot {
+  return getB3Entry(reportId).display;
+}
+
+// Report-keyed FIFO admission. Every relevant persistence/recompute/
+// reconcile/CTA operation for a report is chained onto this single queue
+// entry, which is NEVER reset or abandoned, so an operation for a report
+// the user has navigated away from and back to is still correctly ordered
+// against a new operation for that same report. Pending-operation
+// accounting (and therefore the displayed 'pending' status) is bumped
+// synchronously here, before the task body runs -- not after persistence
+// completes -- so protection begins at admission.
+function enqueueB3Operation<T>(targetReportId: string, task: () => Promise<T>): Promise<T> {
+  const entry = getB3Entry(targetReportId);
+  entry.pendingOps += 1;
+  refreshB3Display(targetReportId);
+
+  const run = entry.queue.then(task, task);
+  const settle = () => {
+    entry.pendingOps = Math.max(0, entry.pendingOps - 1);
+    refreshB3Display(targetReportId);
+  };
+  run.then(settle, settle);
+  entry.queue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+function setB3Baseline(targetReportId: string, outcome: { status: 'idle' } | { status: 'failed'; reason: B3SyncReason }) {
+  const entry = getB3Entry(targetReportId);
+  entry.baseline = outcome;
+  refreshB3Display(targetReportId);
+}
+
+// Records the latest authoritative 8-row snapshot and bumps the report's
+// revision. This is the single write path for "synchronization succeeded
+// server-side" -- it never touches any component's React state directly,
+// so it is safe to call regardless of which (if any) component instance
+// is currently mounted for this report.
+function applyB3Snapshot(targetReportId: string, rows: B3AnswerRow[]) {
+  const entry = getB3Entry(targetReportId);
+  entry.snapshot = rows;
+  entry.revision += 1;
+  refreshB3Display(targetReportId);
+}
+
+// Used by the header and section loaders: for the eight B3 derived
+// datapoints, carries forward whatever value fields already exist in the
+// PREVIOUS list (which may already reflect a reconciled, authoritative
+// snapshot) instead of trusting this fresh-but-possibly-premature fetch.
+// A question never seen before has nothing to carry forward and is left
+// at Missing -- the B3 hydration effect is the sole writer of real values
+// for these eight ids; this function never removes the question objects
+// themselves (metadata, rendering eligibility) from the list, only
+// protects their value/answer-state fields.
+// `prevList` must already be scoped to the SAME report as `freshList` --
+// callers pass an empty list instead of a cross-report `prev` so nothing
+// is ever carried across a report boundary (see the report-boundary refs
+// at each call site).
+//
+// Calculated fields (value_numeric for totals, value_text for
+// intensities) are always deferred to `prevList` when a counterpart
+// exists there, regardless of what this fresh fetch says -- `prevList`
+// may already reflect a newer, locally-applied override/recompute result
+// than this (possibly slower, possibly started earlier) fetch, and must
+// never be regressed by it.
+//
+// value_jsonb (na/omitted_sensitive) follows the same deferral rule WHEN
+// a `prevList` counterpart exists, for the same reason. Only when no
+// counterpart exists at all (this question has never been seen locally
+// this session) is the FRESH value_jsonb trusted -- there is nothing to
+// defer to, and a brand-new session has no local override that a fresh,
+// already-persisted na/omitted flag could possibly regress.
+function mergeB3DerivedFieldsFromPrev(freshList: VsmeQuestion[], prevList: VsmeQuestion[]): VsmeQuestion[] {
+  const prevById = new Map(prevList.map((q) => [String(q?.question_id ?? ''), q]));
+  return freshList.map((q) => {
+    const dp = normalizeDatapointId(q?.vsme_datapoint_id);
+    if (!B3_DERIVED_TARGET_DATAPOINT_IDS.has(dp)) return q;
+    const prevQ = prevById.get(String(q?.question_id ?? ''));
+    if (!prevQ) {
+      return { ...q, value_numeric: null, value_text: null, value_jsonb: q?.value_jsonb ?? {} };
+    }
+    return {
+      ...q,
+      value_numeric: prevQ.value_numeric ?? null,
+      value_text: prevQ.value_text ?? null,
+      value_jsonb: prevQ.value_jsonb ?? {},
+    };
+  });
+}
+
+// Resolves all eight derived datapoint ids to their real question ids from
+// an explicitly-provided catalog snapshot (never a live component ref --
+// the catalog is captured immutably by the caller at the moment an
+// operation is admitted, since this function may still be running long
+// after the component that captured it has changed or unmounted). Returns
+// null, never a partial map, on ambiguity or incompleteness.
+function resolveB3DerivedQuestionIds(allQuestionsSnapshot: VsmeQuestion[]): Record<string, string> | null {
+  const result: Record<string, string> = {};
+  for (const q of allQuestionsSnapshot) {
+    const dp = normalizeDatapointId(q?.vsme_datapoint_id);
+    if (!B3_DERIVED_TARGET_DATAPOINT_IDS.has(dp)) continue;
+    const qid = String(q?.question_id ?? '').trim();
+    if (!qid) continue;
+    if (result[dp] && result[dp] !== qid) {
+      console.error('B3 derived question id resolution is ambiguous', { datapointId: dp, existing: result[dp], candidate: qid });
+      return null;
+    }
+    result[dp] = qid;
+  }
+  if (Object.keys(result).length !== B3_DERIVED_TARGET_DATAPOINT_IDS.size) return null;
+  return result;
+}
+
+// Targeted, authoritative retrieval of all eight derived answers (never a
+// partial subset). Explicitly detects unresolved/ambiguous ids and
+// duplicate persisted rows rather than silently collapsing either case.
+// On success, stores the snapshot via applyB3Snapshot (module-level,
+// survives any component unmount) and then refreshes CTA through the
+// caller-supplied function (still component-bound, since `cta` itself is
+// ordinary per-component React state -- see the implementation report for
+// why this one piece intentionally keeps its existing, narrower
+// report-id guard rather than being promoted into this coordinator too).
+async function finishB3Sync(
+  targetReportId: string,
+  allQuestionsSnapshot: VsmeQuestion[],
+  refreshCtaFn: (forReportId?: string) => Promise<boolean>,
+): Promise<{ status: 'synced' } | { status: 'failed'; reason: 'reconcile' | 'cta' }> {
+  const resolvedIds = resolveB3DerivedQuestionIds(allQuestionsSnapshot);
+  if (!resolvedIds) {
+    console.error('B3 reconciliation failed: derived question ids could not be resolved (incomplete or ambiguous catalog)');
+    return { status: 'failed', reason: 'reconcile' };
+  }
+  const questionIds = Object.values(resolvedIds);
+
+  const supabase = createSupabaseBrowserClient();
+  const { data, error } = await supabase
+    .from('disclosure_answer')
+    .select('question_id, value_text, value_numeric, value_jsonb, unit')
+    .eq('report_id', targetReportId)
+    .in('question_id', questionIds)
+    .is('repeatable_instance_id', null);
+
+  if (error) {
+    console.error('B3 reconciliation query failed', error);
+    return { status: 'failed', reason: 'reconcile' };
+  }
+
+  const seenQuestionIds = new Set<string>();
+  for (const row of data ?? []) {
+    const qid = String(row?.question_id ?? '');
+    if (seenQuestionIds.has(qid)) {
+      console.error('B3 reconciliation found an unexpected duplicate persisted answer row', { questionId: qid });
+      return { status: 'failed', reason: 'reconcile' };
+    }
+    seenQuestionIds.add(qid);
+  }
+
+  const rowByQuestionId = new Map((data ?? []).map((r) => [String(r.question_id), r]));
+  const rows: B3AnswerRow[] = questionIds.map((qid) => {
+    const row = rowByQuestionId.get(qid);
+    return {
+      question_id: qid,
+      value_text: row?.value_text ?? null,
+      value_numeric: row?.value_numeric ?? null,
+      value_jsonb: row?.value_jsonb ?? {},
+      unit: row?.unit ?? null,
+    };
+  });
+
+  applyB3Snapshot(targetReportId, rows);
+
+  const ctaOk = await refreshCtaFn(targetReportId);
+  return ctaOk ? { status: 'synced' } : { status: 'failed', reason: 'cta' };
+}
+
+// Terminal intensity ON: no recompute is needed (the override itself is
+// the only change -- nothing derived from it), but the authoritative
+// eight-target snapshot must still be retrieved and published, so a
+// later remount hydrates the override's real answer-state flags instead
+// of whatever was there before. A successful run deliberately does NOT
+// clear an existing unresolved failure (only setB3Baseline('idle')
+// clears one, and this path never calls it); only a NEW failure here
+// (retrieval or CTA) is reported.
+async function runB3TerminalOverrideSync(
+  targetReportId: string,
+  allQuestionsSnapshot: VsmeQuestion[],
+  refreshCtaFn: (forReportId?: string) => Promise<boolean>,
+): Promise<void> {
+  try {
+    const result = await finishB3Sync(targetReportId, allQuestionsSnapshot, refreshCtaFn);
+    if (result.status !== 'synced') {
+      setB3Baseline(targetReportId, { status: 'failed', reason: result.reason });
+    }
+  } catch (e) {
+    console.error('B3 terminal override sync failed unexpectedly', e);
+    setB3Baseline(targetReportId, { status: 'failed', reason: 'reconcile' });
+  }
+}
+
+// Shared "recompute then fully reconcile" tail. `overrideReason`, when
+// given, forces 'initial_load'-style messaging regardless of which
+// specific step fails -- used only where no answer was just saved (retry
+// and the safety sync).
+async function runB3RecomputeAndFinish(
+  targetReportId: string,
+  allQuestionsSnapshot: VsmeQuestion[],
+  refreshCtaFn: (forReportId?: string) => Promise<boolean>,
+  overrideReason?: B3SyncReason,
+): Promise<void> {
+  try {
+    const supabase = createSupabaseBrowserClient();
+    const { error } = await supabase.rpc('recompute_b3_derived_values', { p_report_id: targetReportId });
+    if (error) {
+      console.error('B3 recompute failed', error);
+      setB3Baseline(targetReportId, { status: 'failed', reason: overrideReason ?? 'recompute' });
+      return;
+    }
+    const result = await finishB3Sync(targetReportId, allQuestionsSnapshot, refreshCtaFn);
+    if (result.status === 'synced') {
+      setB3Baseline(targetReportId, { status: 'idle' });
+    } else {
+      setB3Baseline(targetReportId, { status: 'failed', reason: overrideReason ?? result.reason });
+    }
+  } catch (e) {
+    console.error('B3 sync threw unexpectedly', e);
+    setB3Baseline(targetReportId, { status: 'failed', reason: overrideReason ?? 'reconcile' });
+  }
+}
+
+// The approved three-checkpoint operation, with database persistence kept
+// strictly separate from local application (they are NOT the same
+// outcome): `persist` performs only the actual database read-modify-write
+// statement(s), admitted to the report's queue BEFORE its first
+// statement runs. `persisted` resolves/rejects strictly with THAT step's
+// own outcome -- a successful database mutation is always a successful
+// `persisted` resolution, full stop. `applyLocal` (the caller's
+// optimistic update) runs only after persistence succeeds; if it throws,
+// that is logged and treated as a local-application failure, but it NEVER
+// changes `persisted`'s already-settled outcome, and it never prevents
+// `syncTail` from still running -- the required server-side recompute and
+// retrieval must happen for a report that was genuinely persisted to,
+// regardless of what the local view manages to do with it. `syncTail`
+// (recompute+reconcile+CTA, or CTA-only for a terminal override) runs
+// after `applyLocal`, and its own failure is recorded on the baseline,
+// never re-thrown -- so the queue can never jam.
+//
+// Report isolation: `isTargetReportActive` is evaluated synchronously
+// immediately before `applyLocal` (no await in between), after
+// persistence has completed. If the caller's view has meanwhile moved to
+// a different report, only the local application is skipped -- the
+// admitted operation itself still runs to completion for its own report
+// (persistence already done; syncTail still recomputes, publishes the
+// report-keyed snapshot and records its own baseline), so returning to
+// that report hydrates its authoritative state as usual.
+function enqueueB3Mutation<T>(
+  targetReportId: string,
+  persist: () => Promise<T>,
+  applyLocal: (result: T) => void,
+  syncTail: (result: T) => Promise<void>,
+  isTargetReportActive: (targetReportId: string) => boolean,
+): { persisted: Promise<T>; whole: Promise<void> } {
+  let resolvePersisted!: (v: T) => void;
+  let rejectPersisted!: (e: unknown) => void;
+  const persisted = new Promise<T>((resolve, reject) => {
+    resolvePersisted = resolve;
+    rejectPersisted = reject;
+  });
+
+  const whole = enqueueB3Operation(targetReportId, async () => {
+    let result: T;
+    try {
+      result = await persist();
+    } catch (e) {
+      rejectPersisted(e);
+      return;
+    }
+    // Database persistence succeeded -- this is the final, settled
+    // outcome of `persisted`, independent of everything below.
+    resolvePersisted(result);
+
+    try {
+      if (isTargetReportActive(targetReportId)) {
+        applyLocal(result);
+      }
+    } catch (e) {
+      console.error('B3 local application failed after successful persistence', e);
+      // Deliberately not reported through `persisted` (already resolved)
+      // and does not prevent syncTail from running below.
+    }
+
+    try {
+      await syncTail(result);
+    } catch (e) {
+      console.error('B3 sync tail failed after successful persistence', e);
+      setB3Baseline(targetReportId, { status: 'failed', reason: 'reconcile' });
+    }
+  });
+
+  // Belt-and-suspenders: enqueueB3Operation's task body never actually
+  // throws (every branch above is already caught), so `whole` should
+  // never reject -- but if it ever did, this prevents an unhandled
+  // rejection without changing `persisted`'s own, independent outcome.
+  whole.catch(() => {});
+
+  return { persisted, whole };
+}
+
+// Report-scoped retry. Takes only a report id and the catalog snapshot
+// needed to resolve question ids -- never a source/override mutation, so
+// it can never replay one. Goes through the same queue as every other
+// operation for this report.
+async function retryB3Sync(
+  targetReportId: string,
+  allQuestionsSnapshot: VsmeQuestion[],
+  refreshCtaFn: (forReportId?: string) => Promise<boolean>,
+): Promise<void> {
+  await enqueueB3Operation(targetReportId, async () => {
+    await runB3RecomputeAndFinish(targetReportId, allQuestionsSnapshot, refreshCtaFn, 'initial_load');
+    const entry = getB3Entry(targetReportId);
+    if (entry.safetyAttempted) {
+      if (entry.baseline.status === 'idle') {
+        entry.safetyDone = true;
+      } else {
+        entry.safetyAttempted = false;
+      }
+    }
+  });
+}
 
 const EFRAG_COUNTRY_AXIS_CODES = [
   'AD', 'AE', 'AF', 'AG', 'AI', 'AL', 'AM', 'AN', 'AO', 'AQ', 'AR', 'AS', 'AT', 'AU', 'AW', 'AX',
@@ -760,19 +1271,74 @@ export default function VsmeSectionClient() {
   const [b7OpenMaterialRowMenuId, setB7OpenMaterialRowMenuId] = useState<string | null>(null);
   const [b7MaterialDeletingRowId, setB7MaterialDeletingRowId] = useState<string | null>(null);
 
-  const refreshCta = useCallback(async () => {
-    if (!reportId) return;
+  // `forReportId` lets a report-keyed background operation (B3 sync)
+  // target a specific report explicitly; every other, unguarded caller
+  // keeps working exactly as before via the live reportIdRef default.
+  // Regardless of which report the RPC itself was fetched for, the
+  // resulting `setCta` is applied only if that report is still the one
+  // currently being viewed -- otherwise a report the user has since left
+  // would overwrite the CTA display of the report they navigated to.
+  //
+  // Response ordering: every request gets a monotonically increasing
+  // sequence number at admission (before the RPC is awaited) and is
+  // registered as the latest request for its target report. Only the
+  // latest request for a report may apply its snapshot. A request that has
+  // been superseded by a newer one for the SAME report neither applies its
+  // response nor reports its own outcome: it adopts the outcome of the
+  // newest request instead (transitively). So a stale failure can never
+  // overwrite a newer success, a stale success can never mask a newer
+  // genuine failure (callers such as the B3 sync still see `false` and
+  // record a retryable failure), and an ignored stale response is never
+  // reported as success on its own.
+  const ctaRequestSeqRef = useRef(0);
+  const latestCtaRequestByReportIdRef = useRef<Map<string, { seq: number; outcome: Promise<boolean> }>>(new Map());
+  const refreshCta = useCallback(async (forReportId?: string): Promise<boolean> => {
+    const targetReportId = forReportId ?? reportIdRef.current;
+    if (!targetReportId) return false;
 
-    const supabase = createSupabaseBrowserClient();
-
-    const { data, error } = await supabase.rpc('get_vsme_ctas_for_report_v2', {
-      p_report_id: reportId,
+    const seq = ++ctaRequestSeqRef.current;
+    let resolveOutcome!: (ok: boolean) => void;
+    const outcome = new Promise<boolean>((resolve) => {
+      resolveOutcome = resolve;
     });
+    latestCtaRequestByReportIdRef.current.set(targetReportId, { seq, outcome });
+    const settle = (ok: boolean) => {
+      resolveOutcome(ok);
+      return ok;
+    };
+    const supersededBy = () => {
+      const latest = latestCtaRequestByReportIdRef.current.get(targetReportId);
+      return latest && latest.seq !== seq ? latest : null;
+    };
+
+    let data: unknown = null;
+    let error: unknown = null;
+    let thrown: { value: unknown } | null = null;
+    try {
+      const supabase = createSupabaseBrowserClient();
+      ({ data, error } = await supabase.rpc('get_vsme_ctas_for_report_v2', {
+        p_report_id: targetReportId,
+      }));
+    } catch (e) {
+      thrown = { value: e };
+    }
+
+    const newer = supersededBy();
+    if (newer) return settle(await newer.outcome);
+
+    if (thrown) {
+      // Unchanged caller-facing behavior (the call still rejects), but the
+      // shared outcome is settled first so superseded waiters never hang.
+      settle(false);
+      throw thrown.value;
+    }
 
     if (error) {
       console.error('CTA refresh failed', error);
-      return;
+      return settle(false);
     }
+
+    if (targetReportId !== reportIdRef.current) return settle(true);
 
     const rawCta = Array.isArray(data) ? data[0] : data;
     const nextCta = (rawCta ?? null) as Partial<VsmeCtaV2> | null;
@@ -809,24 +1375,19 @@ export default function VsmeSectionClient() {
           }
         : null,
     );
-  }, [reportId]);
-  const triggerB3DerivedRecompute = useCallback(async (question: any, opts?: { includeDerivedTargets?: boolean }) => {
-    if (!reportId) return;
-
-    const datapointId = normalizeDatapointId(question?.vsme_datapoint_id);
-    const inSourceSet = B3_DERIVED_RECOMPUTE_TRIGGER_DATAPOINT_IDS.has(datapointId);
-    const inTargetSet = opts?.includeDerivedTargets === true && B3_DERIVED_TARGET_DATAPOINT_IDS.has(datapointId);
-    if (!inSourceSet && !inTargetSet) return;
-
-    const supabase = createSupabaseBrowserClient();
-    const { error } = await supabase.rpc('recompute_b3_derived_values', {
-      p_report_id: reportId,
-    });
-
-    if (error) {
-      console.error('B3 derived recompute failed', { datapointId, error });
-    }
-  }, [reportId]);
+    return settle(true);
+  }, []);
+  // Thin component-level wrapper around the module-level retryB3Sync,
+  // supplying this component's current question catalog (to resolve the
+  // eight real question ids) and its own refreshCta. Used by both the B1
+  // and B3 retry banners.
+  const triggerB3Retry = useCallback((targetReportId: string): Promise<void> => (
+    retryB3Sync(targetReportId, allQuestionsRef.current, refreshCta)
+  ), [refreshCta]);
+  // Report-isolation predicate for enqueueB3Mutation's optimistic
+  // application boundary: true only while this view still shows the
+  // report the mutation was admitted for.
+  const isB3TargetReportActive = useCallback((targetReportId: string) => reportIdRef.current === targetReportId, []);
 
   const isB8ContractRecalcTriggerQuestion = useCallback((question: any) => {
     const datapointId = normalizeDatapointId(question?.vsme_datapoint_id);
@@ -1456,7 +2017,6 @@ export default function VsmeSectionClient() {
     fuels: null,
   });
   const b3HydrationDoneRef = useRef(false);
-  const b3SafetySyncDoneRef = useRef(false);
   const b4RowsHydratedRef = useRef(false);
   const b7RowsHydratedRef = useRef(false);
   const b7DerivedTotalsReconcilingRef = useRef(false);
@@ -1478,6 +2038,132 @@ export default function VsmeSectionClient() {
   const [reportCurrency, setReportCurrency] = useState<string | null>(null);
   const footerNavRef = useRef<HTMLDivElement | null>(null);
   const allQuestionsRef = useRef<VsmeQuestion[]>([]);
+  const reportIdRef = useRef<string | null>(null);
+
+  // B3 derived-value synchronization itself now lives entirely in the
+  // module-level coordinator above, so it survives this component's own
+  // mount/unmount. This component only (a) subscribes to the current
+  // report's display snapshot, and (b) hydrates its OWN local state from
+  // the coordinator's authoritative snapshot whenever the report's
+  // revision has advanced past what this component instance has already
+  // applied -- whether that snapshot was produced by an operation this
+  // exact instance started, or one that finished after a different
+  // instance (e.g. an earlier mount for the same report) went away.
+  const b3SyncState = useSyncExternalStore(
+    useCallback((onStoreChange) => (reportId ? subscribeB3(reportId, onStoreChange) : () => undefined), [reportId]),
+    useCallback(() => (reportId ? getB3DisplaySnapshot(reportId) : B3_IDLE_DISPLAY), [reportId]),
+    getB3ServerDisplaySnapshot,
+  );
+  // Report-boundary markers for the loaders' own merge-vs-replace
+  // decision (see the header/section effects below): each records which
+  // report its OWN store (allQuestions / sectionQuestions / answersById)
+  // currently belongs to, so a fetch for a NEW report never carries
+  // another report's values forward by question id (question ids are
+  // shared across reports; only the answer rows are per-report).
+  const b3AllQuestionsReportIdRef = useRef<string | null>(null);
+  const b3SectionQuestionsReportIdRef = useRef<string | null>(null);
+  const b3AnswersByIdReportIdRef = useRef<string | null>(null);
+  // Current-report readiness for the two independent loaders the safety
+  // sync depends on. State, not a ref -- the safety-sync effect must
+  // re-evaluate once a loader completes, which a ref change alone would
+  // not trigger. Each stores the exact report id (and, for the section
+  // loader, section code) it completed for, so a late response for a
+  // report/section the user has since left is never mistaken for
+  // current-report readiness.
+  const [b3HeaderReadyForReportId, setB3HeaderReadyForReportId] = useState<string | null>(null);
+  const [b3SectionReadyFor, setB3SectionReadyFor] = useState<{ reportId: string; sectionCode: string } | null>(null);
+  // Marker of the revision THIS component instance has actually applied
+  // to its own local state, AND the exact section-loader lifecycle it was
+  // applied to. `sectionLoad` is the b3SectionReadyFor object identity:
+  // every completed section-loader run creates a new object, so a revision
+  // applied during a previous load never counts for the current one. The
+  // ref drives the hydration effect's skip decision; the state mirror
+  // (written together with it) gates presentation (see b3ViewReady below).
+  // Reset the instant reportId changes, so nothing is ever compared
+  // against a different report.
+  const b3AppliedMarkerRef = useRef<B3AppliedMarker>(B3_NO_APPLIED_MARKER);
+  const [b3AppliedMarker, setB3AppliedMarker] = useState<B3AppliedMarker>(B3_NO_APPLIED_MARKER);
+
+  useEffect(() => {
+    b3AppliedMarkerRef.current = B3_NO_APPLIED_MARKER;
+    setB3AppliedMarker(B3_NO_APPLIED_MARKER);
+  }, [reportId]);
+
+  // Hydrates this component's own allQuestions/sectionQuestions/
+  // answersById from the coordinator's latest authoritative snapshot for
+  // the current report -- but only once BOTH loaders have committed their
+  // base data for the current report/section. Applying earlier would be
+  // undone by the loaders (they never write the eight derived values),
+  // while the snapshot would already count as applied. Re-applies whenever
+  // the revision advances OR a new section-loader lifecycle completes
+  // (including loader re-runs within this same instance), so the
+  // authoritative values always land on top of the current base data.
+  useEffect(() => {
+    if (!reportId) return;
+    if (b3HeaderReadyForReportId !== reportId) return;
+    if (!b3SectionReadyFor || b3SectionReadyFor.reportId !== reportId || b3SectionReadyFor.sectionCode !== sectionCode) return;
+    const entry = getB3Entry(reportId);
+    const applied = b3AppliedMarkerRef.current;
+    const nextMarker: B3AppliedMarker = { revision: entry.revision, sectionLoad: b3SectionReadyFor };
+    if (applied.sectionLoad === b3SectionReadyFor && applied.revision >= entry.revision) {
+      b3AppliedMarkerRef.current = nextMarker;
+      setB3AppliedMarker((prev) => (prev.sectionLoad === nextMarker.sectionLoad && prev.revision === nextMarker.revision ? prev : nextMarker));
+      return;
+    }
+
+    if (entry.snapshot) {
+      const snapshot = entry.snapshot;
+      const rowByQuestionId = new Map(snapshot.map((r) => [r.question_id, r]));
+      const applyRow = (q: VsmeQuestion) => {
+        const qid = String(q?.question_id ?? '');
+        const row = rowByQuestionId.get(qid);
+        if (!row) return q;
+        return {
+          ...q,
+          value_text: row.value_text,
+          value_numeric: row.value_numeric,
+          value_jsonb: row.value_jsonb ?? {},
+          unit: row.unit ?? q?.unit ?? null,
+        };
+      };
+      setAllQuestions((prev) => prev.map((q) => applyRow(q)));
+      setSectionQuestions((prev) => prev.map((q) => applyRow(q)));
+      setAnswersById((prev) => {
+        const next = { ...prev };
+        for (const row of snapshot) {
+          next[row.question_id] = {
+            value_text: typeof row.value_text === 'string' ? row.value_text : '',
+            value_numeric: row.value_numeric != null ? String(row.value_numeric) : '',
+            value_date: '',
+            value_boolean: null,
+            na: row.value_jsonb?.na === true,
+            omitted_sensitive: row.value_jsonb?.omitted_sensitive === true,
+          };
+        }
+        return next;
+      });
+    }
+    b3AppliedMarkerRef.current = nextMarker;
+    setB3AppliedMarker(nextMarker);
+  }, [reportId, sectionCode, b3SyncState.revision, b3HeaderReadyForReportId, b3SectionReadyFor]);
+
+  // The view is ready to show synchronized calculated values only once:
+  // both initial loaders have completed for the CURRENT report/section,
+  // AND this component has itself applied the latest known revision TO
+  // THE CURRENT section-loader lifecycle (not merely observed that the
+  // coordinator's own status is idle, nor that a revision was applied
+  // during an earlier load whose data the loaders have since replaced).
+  // While not ready, presentation is forced to 'pending' regardless of the
+  // coordinator's raw status, so a genuine 'failed' is never masked
+  // (ready + failed still surfaces as failed) but an unready 'idle' never
+  // leaks a stale/missing value.
+  const b3ViewReady = Boolean(reportId)
+    && b3HeaderReadyForReportId === reportId
+    && b3SectionReadyFor?.reportId === reportId
+    && b3SectionReadyFor?.sectionCode === sectionCode
+    && b3AppliedMarker.sectionLoad === b3SectionReadyFor
+    && b3AppliedMarker.revision >= b3SyncState.revision;
+  const b3EffectiveSyncState = b3ViewReady ? b3SyncState : { status: 'pending' as const };
 
   const normalizeCurrency = useCallback((value: unknown) => {
     const next = String(value ?? '').trim().toUpperCase();
@@ -1517,10 +2203,22 @@ export default function VsmeSectionClient() {
   // threshold (never recalculated from scroll position).
   const [contextPanelSpacerPx, setContextPanelSpacerPx] = useState(0);
   const [contextPanelStickyTopPx, setContextPanelStickyTopPx] = useState(64);
+  // Guidance panel internal scrolling (new, separate from the two values
+  // above): the viewport-derived cap on the sticky panel's own total
+  // height, per the approved handoff (§6.2) -- `max(320, viewportHeight -
+  // panel's live viewport top - 16)`, or null in the empty state (no cap,
+  // natural height). This is intentionally its own state, fed by its own
+  // effect below, and never folded into contextPanelSpacerPx/
+  // contextPanelStickyTopPx -- those two remain exactly as before.
+  const [contextPanelMaxHeightPx, setContextPanelMaxHeightPx] = useState<number | null>(null);
 
   useEffect(() => {
     allQuestionsRef.current = allQuestions;
   }, [allQuestions]);
+
+  useEffect(() => {
+    reportIdRef.current = reportId ?? null;
+  }, [reportId]);
 
   useEffect(() => {
     sitePrefillDoneRef.current = false;
@@ -4783,6 +5481,7 @@ export default function VsmeSectionClient() {
   // Load report header info + all questions (for report-wide stats + sections aggregates)
   useEffect(() => {
     if (!reportId) return;
+    setB3HeaderReadyForReportId(null);
 
     let cancelled = false;
 
@@ -4821,7 +5520,14 @@ export default function VsmeSectionClient() {
         if (allQsErr) throw allQsErr;
 
         if (!cancelled) {
-          setAllQuestions((allQs as VsmeQuestion[]) || []);
+          // Only carry values forward from `prev` when it already
+          // belongs to THIS report -- question ids are shared across
+          // reports, so otherwise a stale value from a previous report
+          // could be mistaken for this one's.
+          const sameReportPrevRef = b3AllQuestionsReportIdRef.current === reportId;
+          setAllQuestions((prev) => mergeB3DerivedFieldsFromPrev((allQs as VsmeQuestion[]) || [], sameReportPrevRef ? prev : []));
+          b3AllQuestionsReportIdRef.current = reportId;
+          setB3HeaderReadyForReportId(reportId);
         }
 
         await refreshCta();
@@ -4842,6 +5548,7 @@ export default function VsmeSectionClient() {
   // Load section questions + initial answersById (from RPC rows)
   useEffect(() => {
     if (!reportId || !sectionCode) return;
+    setB3SectionReadyFor(null);
 
     let cancelled = false;
 
@@ -4867,13 +5574,33 @@ export default function VsmeSectionClient() {
         });
 
         if (!cancelled) {
-          setSectionQuestions(filtered);
+          // Merge onto prior state rather than replacing it wholesale,
+          // for both stores -- but only when `prev` already belongs to
+          // THIS report. Question ids are shared across reports (the
+          // answer is what's per-report), so carrying anything forward
+          // across a report boundary would mix one report's values into
+          // another's. The eight B3 derived datapoints keep their full
+          // question metadata (title, config, rendering eligibility)
+          // from this fresh fetch regardless; only their CALCULATED
+          // value/answer-state fields are carried forward from whatever
+          // is already known for the same report (see
+          // mergeB3DerivedFieldsFromPrev) rather than trusting a fetch
+          // that may predate an in-flight or imminent recompute. The B3
+          // hydration effect is the sole writer of real values for these
+          // eight ids, sourced from the coordinator's authoritative
+          // snapshot, not from this RPC.
+          const sameReportSectionPrev = b3SectionQuestionsReportIdRef.current === reportId;
+          setSectionQuestions((prev) => mergeB3DerivedFieldsFromPrev(filtered, sameReportSectionPrev ? prev : []));
+          b3SectionQuestionsReportIdRef.current = reportId;
 
-          setAnswersById(() => {
-            const next: Record<string, LocalAnswer> = {};
+          const sameReportAnswersPrev = b3AnswersByIdReportIdRef.current === reportId;
+          setAnswersById((prev) => {
+            const next: Record<string, LocalAnswer> = sameReportAnswersPrev ? { ...prev } : {};
             for (const q of filtered as any[]) {
               const id = q.question_id;
               if (!id) continue;
+              const dp = normalizeDatapointId((q as any)?.vsme_datapoint_id);
+              if (B3_DERIVED_TARGET_DATAPOINT_IDS.has(dp)) continue;
               next[id] = {
                 value_text: typeof q.value_text === 'string' ? q.value_text : '',
                 value_numeric: q.value_numeric != null ? String(q.value_numeric) : '',
@@ -4885,6 +5612,8 @@ export default function VsmeSectionClient() {
             }
             return next;
           });
+          b3AnswersByIdReportIdRef.current = reportId;
+          setB3SectionReadyFor({ reportId, sectionCode });
           await refreshCta();
           if (sectionCode.toUpperCase() === 'B1') {
             await syncOmittedSensitiveSummary();
@@ -4906,41 +5635,46 @@ export default function VsmeSectionClient() {
   }, [reportId, sectionCode]);
 
   useEffect(() => {
-    if (normalizedSectionCode !== 'B3' || !reportId || allQuestions.length === 0) {
-      if (normalizedSectionCode !== 'B3') {
-        b3SafetySyncDoneRef.current = false;
+    if (normalizedSectionCode !== 'B3' || !reportId) return;
+    // Both independent loaders must have completed FOR THE CURRENT
+    // report (and, for the section loader, the current section) before
+    // the safety sync may use their data -- allQuestions.length > 0 alone
+    // does not establish that the header metadata actually belongs to
+    // this report (e.g. immediately after switching reports, stale
+    // length from the previous report could otherwise pass). These are
+    // state, not refs, specifically so this effect re-runs the instant
+    // either loader completes.
+    if (b3HeaderReadyForReportId !== reportId) return;
+    if (!b3SectionReadyFor || b3SectionReadyFor.reportId !== reportId || b3SectionReadyFor.sectionCode !== sectionCode) return;
+
+    const entry = getB3Entry(reportId);
+    // Report-scoped: a report whose safety sync already succeeded is
+    // never re-attempted, but switching to a DIFFERENT report (while
+    // staying on a B3 route) correctly re-arms this check, since this is
+    // keyed by report id in the module-level coordinator, not a bare
+    // per-component flag.
+    if (entry.safetyDone) return;
+    if (entry.safetyAttempted) return;
+    entry.safetyAttempted = true;
+    const targetReportId = reportId;
+    const catalogSnapshot = allQuestionsRef.current;
+
+    // Goes through the same report-keyed queue as every other B3
+    // operation, so it cannot race a user-triggered operation for this
+    // report. 'initial_load' messaging is forced because no answer was
+    // just saved.
+    void enqueueB3Operation(targetReportId, async () => {
+      await runB3RecomputeAndFinish(targetReportId, catalogSnapshot, refreshCta, 'initial_load');
+      if (entry.baseline.status === 'idle') {
+        entry.safetyDone = true;
+      } else {
+        // Not genuinely done -- allow a future re-entry to B3
+        // (navigation back) or the shared retry action to attempt it
+        // again.
+        entry.safetyAttempted = false;
       }
-      return;
-    }
-
-    if (b3SafetySyncDoneRef.current) return;
-    b3SafetySyncDoneRef.current = true;
-
-    let cancelled = false;
-
-    const run = async () => {
-      const supabase = createSupabaseBrowserClient();
-      const { error } = await supabase.rpc('recompute_b3_derived_values', {
-        p_report_id: reportId,
-      });
-
-      if (error) {
-        console.error('B3 safety recompute failed', error);
-        b3SafetySyncDoneRef.current = false;
-        return;
-      }
-
-      if (!cancelled) {
-        await refreshCta();
-      }
-    };
-
-    void run();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [normalizedSectionCode, reportId, allQuestions.length, refreshCta]);
+    });
+  }, [normalizedSectionCode, reportId, sectionCode, refreshCta, b3HeaderReadyForReportId, b3SectionReadyFor]);
 
   useEffect(() => {
     if (!isBSection) {
@@ -5632,7 +6366,7 @@ export default function VsmeSectionClient() {
   // the RightContextPanel to. null for any question outside these four B1
   // containers (including every other section), which keeps their existing
   // individual-card active behavior untouched.
-  const activeContextRoot = useMemo((): 'company-info' | 'nace' | 'sites' | 'subsidiaries' | null => {
+  const activeContextRoot = useMemo((): 'company-info' | 'nace' | 'sites' | 'subsidiaries' | 'b2-policies' | null => {
     if (!activeQuestionId) return null;
 
     const activeQuestion = (allQuestions as VsmeQuestion[]).find(
@@ -5644,6 +6378,13 @@ export default function VsmeSectionClient() {
       if (B1_COMPANY_INFO_DATAPOINTS.has(dp) || B1_COMPANY_INFO_DATAPOINTS.has(code)) return 'company-info';
       if (dp === B1_NACE_DATAPOINT_ID || code === B1_NACE_DATAPOINT_ID) return 'nace';
       if (B1_SUBSIDIARIES_STANDALONE_DATAPOINTS.has(dp) || B1_SUBSIDIARIES_STANDALONE_DATAPOINTS.has(code)) return 'subsidiaries';
+      // B2 sustainability policies table: any question carrying a
+      // b2_policy_role (topic_parent / publicly_available / targets) belongs
+      // to the policy table, regardless of which topic row it's in -- so the
+      // whole table gets the container-level highlight/alignment (mirroring
+      // the four B1 containers above) no matter which row is active, rather
+      // than only a single row.
+      if (activeQuestion?.config_jsonb?.b2_policy_role) return 'b2-policies';
     }
     if (siteQuestionIds.includes(activeQuestionId)) return 'sites';
     if (
@@ -5739,6 +6480,86 @@ export default function VsmeSectionClient() {
     setActiveQuestionId(null);
   }, []);
 
+  // Escape deselects the active question -- reuses setActiveQuestionId(null)
+  // exactly as handleWorkspaceBackgroundClick already does above, so it
+  // never touches scroll position, answers, or introduces a second
+  // selection state. Deliberately a state-based guard rather than relying
+  // on DOM event propagation/ordering against the existing Escape handlers
+  // in this file (the B7 row-menu document listener, the B8 country-search
+  // input's own onKeyDown) -- neither of those calls stopPropagation, so
+  // ordering between separately-registered document listeners isn't
+  // guaranteed; checking each one's own open/pending state directly is
+  // reliable regardless of registration order. Any menu/popover/dialog
+  // state found open here is left alone this keypress -- its own existing
+  // handler (if any) retains priority, and a second Escape press
+  // afterwards would then deselect.
+  useEffect(() => {
+    const onDocumentKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (!activeQuestionId) return;
+
+      const active = document.activeElement as HTMLElement | null;
+      const tag = active?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || active?.isContentEditable) {
+        return;
+      }
+
+      const anyMenuOrDialogOpen =
+        b7OpenRowMenuId !== null
+        || b7OpenMaterialRowMenuId !== null
+        || b8OpenCountryRowId !== null
+        || openSiteInstanceOptionsId !== null
+        || openSubsidiaryInstanceOptionsId !== null
+        || openSubsidiaryFieldOptionsKey !== null
+        || openQuestionOptionsId !== null
+        || Object.values(pendingSensitiveConfirmById).some(Boolean);
+      if (anyMenuOrDialogOpen) return;
+
+      setActiveQuestionId(null);
+    };
+
+    document.addEventListener('keydown', onDocumentKeyDown);
+    return () => document.removeEventListener('keydown', onDocumentKeyDown);
+  }, [
+    activeQuestionId,
+    b7OpenRowMenuId,
+    b7OpenMaterialRowMenuId,
+    b8OpenCountryRowId,
+    openSiteInstanceOptionsId,
+    openSubsidiaryInstanceOptionsId,
+    openSubsidiaryFieldOptionsKey,
+    openQuestionOptionsId,
+    pendingSensitiveConfirmById,
+  ]);
+
+  // Initial scroll position: runs exactly once, on this component's own
+  // first mount (empty dependency array) -- not on section-to-section
+  // navigation while this component instance stays mounted, not on any
+  // state change from answer edits, selection, or composer interaction,
+  // since none of those re-run an effect with no dependencies. This is
+  // deliberately scoped to this one page component rather than a root
+  // layout: `history.scrollRestoration` is set to 'manual' only while this
+  // component is mounted and restored to whatever it was before on
+  // unmount, so other routes/pages are never affected. `window.scrollTo`
+  // is the correct call here because `document.scrollingElement` (the
+  // actual scrolling element for this page, per the earlier sticky-header
+  // investigation) is the document itself -- nothing in this layout
+  // establishes its own independent page-level scroll container.
+  useLayoutEffect(() => {
+    const history = window.history;
+    const supportsManualRestoration = 'scrollRestoration' in history;
+    const previousScrollRestoration = supportsManualRestoration ? history.scrollRestoration : undefined;
+    if (supportsManualRestoration) {
+      history.scrollRestoration = 'manual';
+    }
+    window.scrollTo(0, 0);
+    return () => {
+      if (supportsManualRestoration && previousScrollRestoration) {
+        history.scrollRestoration = previousScrollRestoration;
+      }
+    };
+  }, []);
+
   // Phase 5E.2: corrects the Phase 5D sticky model. The old implementation
   // used the active question's live getBoundingClientRect().top (a viewport
   // coordinate that changes every time the page scrolls) directly as the
@@ -5768,16 +6589,43 @@ export default function VsmeSectionClient() {
     const stickyTop = 64 + barHeight + 16;
     setContextPanelStickyTopPx(stickyTop);
 
+    const container = centerColumnRef.current;
+
     if (!activeQuestionId) {
-      setContextPanelSpacerPx(0);
+      // Mode A (no active question): align with the first questionnaire
+      // card or grouped container (in B1, the Company Information block)
+      // instead of the previous hardcoded 0 -- same measurement technique
+      // as the active-question branch below, just against the first
+      // matching element in document order rather than a specific one.
+      if (!container) {
+        setContextPanelSpacerPx(0);
+        return;
+      }
+      const firstTarget = container.querySelector<HTMLElement>('[data-question-id], [data-active-context-root]');
+      if (!firstTarget) {
+        setContextPanelSpacerPx(0);
+        return;
+      }
+      const firstOffset = firstTarget.getBoundingClientRect().top - container.getBoundingClientRect().top;
+      setContextPanelSpacerPx(Math.round(Math.max(0, firstOffset)));
       return;
     }
-    const container = centerColumnRef.current;
     if (!container) {
       setContextPanelSpacerPx(0);
       return;
     }
-    const target = activeContextRoot
+    // B2 positioning exception: every other grouped context root aligns
+    // Guidance with the WHOLE container (unchanged -- B1 Company Information/
+    // NACE/Sites/Subsidiaries all still hit the `activeContextRoot` branch
+    // below exactly as before). B2 is deliberately excluded from that branch
+    // so it falls through to the plain data-question-id lookup instead --
+    // since each topic row's <tr> now carries data-question-id equal to its
+    // own topic_parent id (and every field within that row resolves
+    // activeQuestionId to that same id, see the B2 table block), this
+    // naturally finds the ACTIVE ROW, not the container, giving B2 row-level
+    // positioning while activeContextRoot === 'b2-policies' still drives its
+    // separate, untouched container-highlighting className.
+    const target = (activeContextRoot && activeContextRoot !== 'b2-policies')
       ? container.querySelector<HTMLElement>(`[data-active-context-root="${activeContextRoot}"]`)
       : container.querySelector<HTMLElement>(`[data-question-id="${CSS.escape(activeQuestionId)}"]`);
     if (!target) {
@@ -5786,7 +6634,51 @@ export default function VsmeSectionClient() {
     }
     const offset = target.getBoundingClientRect().top - container.getBoundingClientRect().top;
     setContextPanelSpacerPx(Math.round(Math.max(0, offset)));
-  }, [activeQuestionId, activeContextRoot]);
+    // `loading` is a dependency purely so this effect re-runs once the
+    // section's data has actually arrived and the question cards/grouped
+    // containers have mounted inside centerColumnRef -- on first load (and
+    // on navigating to a new section, which cycles loading true -> false
+    // again), the initial run of this effect happens before that content
+    // exists, so the Mode A querySelector above finds nothing and falls
+    // back to 0. Re-running once `loading` flips to false re-measures
+    // against the now-mounted first card, with no timers, polling or extra
+    // scroll listeners -- it reuses the exact loading flag that already
+    // gates when that content renders (see the `{loading ? ... : ...}`
+    // branch below).
+  }, [activeQuestionId, activeContextRoot, loading]);
+
+  // Guidance panel internal scrolling: stable height-cap measurement.
+  // Deliberately independent of the panel's own viewport-relative top (and
+  // therefore of activeQuestionId/activeContextRoot/contextPanelSpacerPx) --
+  // only the viewport height and the existing safe header boundary
+  // (contextPanelStickyTopPx, already maintained by the effect above)
+  // determine the cap, so scrolling the questionnaire or switching between
+  // Mode A/Mode B never changes it. No floor: the previous provisional
+  // 320px minimum could force the cap ABOVE the genuinely available space
+  // on a short viewport, which is exactly what a stable, viewport-accurate
+  // cap must not do -- Math.max(0, ...) only guards against a negative
+  // value when contextPanelStickyTopPx + 16 would exceed the viewport
+  // height outright (an extreme case: a browser window shorter than the
+  // header chrome itself), in which case the cap degrades to 0 rather than
+  // overflowing past the bottom of the viewport.
+  const recomputeContextPanelMaxHeight = useCallback(() => {
+    const next = Math.max(0, window.innerHeight - contextPanelStickyTopPx - 16);
+    setContextPanelMaxHeightPx(Math.round(next));
+  }, [contextPanelStickyTopPx]);
+
+  useLayoutEffect(() => {
+    recomputeContextPanelMaxHeight();
+  }, [recomputeContextPanelMaxHeight]);
+
+  // Recalculates only on window resize (which also fires for browser zoom,
+  // since zoom changes effective CSS pixel dimensions) -- the previous
+  // scroll listener is removed entirely: nothing scroll-position-dependent
+  // remains in the formula above, so it would only have caused unnecessary
+  // re-renders, not a different result.
+  useEffect(() => {
+    window.addEventListener('resize', recomputeContextPanelMaxHeight);
+    return () => window.removeEventListener('resize', recomputeContextPanelMaxHeight);
+  }, [recomputeContextPanelMaxHeight]);
 
   const siteQuestionIdsKey = useMemo(() => siteQuestionIds.join('|'), [siteQuestionIds]);
 
@@ -7082,42 +7974,19 @@ export default function VsmeSectionClient() {
     }
   }, [refreshCta, reportId]);
 
+  // Presentation-only projection of the four persisted GHG totals. Reads
+  // each total's own authoritative answersById entry (value_numeric) --
+  // it never computes a total from Scope 1/2/3 source answers. The DB
+  // (recompute_b3_derived_values) remains the sole calculation authority.
   const b3ComputedTotalsModel = useMemo(() => {
+    type TotalItem = { questionId: string; title: string; value: number | null; unit: string };
     if (normalizedSectionCode !== 'B3') {
       return {
-        hiddenQuestionIds: new Set<string>(),
-        location: null as null | {
-          questionId: string;
-          title: string;
-          value: number | null;
-          unit: string;
-          state: 'numeric' | 'na' | 'missing';
-          warningKind: 'not-computable' | null;
-        },
-        market: null as null | {
-          questionId: string;
-          title: string;
-          value: number | null;
-          unit: string;
-          state: 'numeric' | 'na' | 'missing';
-          warningKind: 'not-computable' | null;
-        },
-        location123: null as null | {
-          questionId: string;
-          title: string;
-          value: number | null;
-          unit: string;
-          state: 'numeric' | 'na' | 'missing';
-          warningKind: 'not-computable' | null;
-        },
-        market123: null as null | {
-          questionId: string;
-          title: string;
-          value: number | null;
-          unit: string;
-          state: 'numeric' | 'na' | 'missing';
-          warningKind: 'not-computable' | null;
-        },
+        hiddenQuestionIds: EMPTY_B3_QUESTION_ID_SET,
+        location: null as TotalItem | null,
+        market: null as TotalItem | null,
+        location123: null as TotalItem | null,
+        market123: null as TotalItem | null,
       };
     }
 
@@ -7127,13 +7996,6 @@ export default function VsmeSectionClient() {
       if (code) byCode.set(code, q);
     }
 
-    const sourceCodes = {
-      scope1: 'GROSSSCOPE1GREENHOUSEGASEMISSIONS',
-      scope2Location: 'GROSSLOCATIONBASEDSCOPE2GREENHOUSEGASEMISSIONS',
-      scope2Market: 'GROSSMARKETBASEDSCOPE2GREENHOUSEGASEMISSIONS',
-      scope3: 'GROSSSCOPE3GREENHOUSEGASEMISSIONS',
-    } as const;
-
     const totalCodes = {
       location: 'TOTALGROSSLOCATIONBASEDSCOPE1ANDSCOPE2GHGEMISSIONS',
       market: 'TOTALGROSSMARKETBASEDSCOPE1ANDSCOPE2GHGEMISSIONS',
@@ -7141,120 +8003,45 @@ export default function VsmeSectionClient() {
       market123: 'TOTALGROSSMARKETBASEDGHGEMISSIONS',
     } as const;
 
-    const getSourceState = (q: any) => {
-      if (!q) return null;
-      const questionId = String(q?.question_id ?? '').trim();
-      if (!questionId) return null;
-
-      const hasLocalAnswer = Object.prototype.hasOwnProperty.call(answersById, questionId);
-      const local = hasLocalAnswer ? (answersById[questionId] ?? {}) : {};
-
-      const hasLocalNaOverride = Object.prototype.hasOwnProperty.call(local, 'na');
-      const isNa = hasLocalNaOverride ? local.na === true : q?.value_jsonb?.na === true;
-      const hasLocalSensitiveOverride = Object.prototype.hasOwnProperty.call(local, 'omitted_sensitive');
-      const isSensitive = hasLocalSensitiveOverride ? local.omitted_sensitive === true : q?.value_jsonb?.omitted_sensitive === true;
-
-      const hasLocalNumericOverride = Object.prototype.hasOwnProperty.call(local, 'value_numeric');
-      const raw = hasLocalNumericOverride ? local.value_numeric : q?.value_numeric;
-      const numeric = raw === undefined || raw === null || String(raw).trim() === ''
-        ? null
-        : Number(raw);
-
-      return {
-        isNa,
-        isSensitive,
-        numeric: Number.isFinite(numeric) ? numeric : null,
-      };
-    };
-
-    const deriveBranchTotal = (sources: any[]) => {
-      const states = sources
-        .map((q) => getSourceState(q))
-        .filter((v): v is { isNa: boolean; isSensitive: boolean; numeric: number | null } => v !== null);
-
-      if (states.length < sources.length || states.length === 0) {
-        return { state: 'missing' as const, value: null as number | null, warningKind: 'not-computable' as const };
-      }
-
-      const hasBlockedSource = states.some((s) => s.isNa === true || s.isSensitive === true || s.numeric === null);
-      if (hasBlockedSource) {
-        return { state: 'missing' as const, value: null as number | null, warningKind: 'not-computable' as const };
-      }
-
-      const sum = states.reduce((acc, s) => acc + (s.numeric as number), 0);
-      return { state: 'numeric' as const, value: sum, warningKind: null };
-    };
-
     const resolveDisplayUnit = (q: any): string => {
       const unit = String(q?.unit ?? '').trim().toUpperCase();
       if (!unit) return '';
       return CURRENCY_UNITS.includes(unit as (typeof CURRENCY_UNITS)[number]) ? reportCurrency ?? unit : unit;
     };
 
-    const scope1Question = byCode.get(sourceCodes.scope1);
-    const scope2LocationQuestion = byCode.get(sourceCodes.scope2Location);
-    const scope2MarketQuestion = byCode.get(sourceCodes.scope2Market);
-    const scope3Question = byCode.get(sourceCodes.scope3);
+    const toTotalItem = (q: any, fallbackTitle: string): TotalItem | null => {
+      if (!q) return null;
+      const questionId = String(q?.question_id ?? '').trim();
+      const local = questionId ? answersById[questionId] : undefined;
+      const raw = local?.value_numeric;
+      const numeric = raw !== undefined && raw !== null && String(raw).trim() !== '' ? Number(raw) : null;
+      return {
+        questionId,
+        title: String(q?.question_text ?? q?.title ?? fallbackTitle),
+        value: Number.isFinite(numeric as number) ? (numeric as number) : null,
+        unit: resolveDisplayUnit(q),
+      };
+    };
 
-    const locationTotalQuestion = byCode.get(totalCodes.location);
-    const marketTotalQuestion = byCode.get(totalCodes.market);
-    const location123TotalQuestion = byCode.get(totalCodes.location123);
-    const market123TotalQuestion = byCode.get(totalCodes.market123);
-
-    const hiddenQuestionIds = new Set<string>();
-
-    const location = locationTotalQuestion
-      ? {
-          questionId: String(locationTotalQuestion?.question_id ?? '').trim(),
-          title: String(locationTotalQuestion?.question_text ?? locationTotalQuestion?.title ?? 'Total Scope 1 + Scope 2 (location-based)'),
-          ...deriveBranchTotal([scope1Question, scope2LocationQuestion]),
-          unit: resolveDisplayUnit(locationTotalQuestion),
-        }
-      : null;
-
-    const market = marketTotalQuestion
-      ? {
-          questionId: String(marketTotalQuestion?.question_id ?? '').trim(),
-          title: String(marketTotalQuestion?.question_text ?? marketTotalQuestion?.title ?? 'Total Scope 1 + Scope 2 (market-based)'),
-          ...deriveBranchTotal([scope1Question, scope2MarketQuestion]),
-          unit: resolveDisplayUnit(marketTotalQuestion),
-        }
-      : null;
-
-    const location123 = location123TotalQuestion
-      ? {
-          questionId: String(location123TotalQuestion?.question_id ?? '').trim(),
-          title: String(location123TotalQuestion?.question_text ?? location123TotalQuestion?.title ?? 'Total Scope 1 + Scope 2 + Scope 3 (location-based)'),
-          ...deriveBranchTotal([scope1Question, scope2LocationQuestion, scope3Question]),
-          unit: resolveDisplayUnit(location123TotalQuestion),
-        }
-      : null;
-
-    const market123 = market123TotalQuestion
-      ? {
-          questionId: String(market123TotalQuestion?.question_id ?? '').trim(),
-          title: String(market123TotalQuestion?.question_text ?? market123TotalQuestion?.title ?? 'Total Scope 1 + Scope 2 + Scope 3 (market-based)'),
-          ...deriveBranchTotal([scope1Question, scope2MarketQuestion, scope3Question]),
-          unit: resolveDisplayUnit(market123TotalQuestion),
-        }
-      : null;
-
-    return { hiddenQuestionIds, location, market, location123, market123 };
+    return {
+      hiddenQuestionIds: EMPTY_B3_QUESTION_ID_SET,
+      location: toTotalItem(byCode.get(totalCodes.location), 'Total Scope 1 + Scope 2 (location-based)'),
+      market: toTotalItem(byCode.get(totalCodes.market), 'Total Scope 1 + Scope 2 (market-based)'),
+      location123: toTotalItem(byCode.get(totalCodes.location123), 'Total Scope 1 + Scope 2 + Scope 3 (location-based)'),
+      market123: toTotalItem(byCode.get(totalCodes.market123), 'Total Scope 1 + Scope 2 + Scope 3 (market-based)'),
+    };
   }, [normalizedSectionCode, sectionQuestions, answersById, reportCurrency]);
 
-  // Render-time computed intensity (local-override-aware, depends on b3ComputedTotalsModel)
+  // Presentation-only projection of the four persisted GHG intensities.
+  // Reads each intensity's own authoritative answersById entry
+  // (value_text) -- it never computes an intensity from totals/Turnover.
   const b3IntensityModel = useMemo(() => {
-    type IntensityBranch = {
-      questionId: string;
-      title: string;
-      state: 'numeric' | 'missing';
-      value: number | null;
-      warningKind: 'missing-inputs' | 'zero-turnover' | null;
-      unit: string;
-    };
+    type IntensityItem = { questionId: string; title: string; value: number | null };
     const empty = {
-      location: null as IntensityBranch | null,
-      market: null as IntensityBranch | null,
+      location: null as IntensityItem | null,
+      market: null as IntensityItem | null,
+      location123: null as IntensityItem | null,
+      market123: null as IntensityItem | null,
     };
     if (normalizedSectionCode !== 'B3') return empty;
 
@@ -7262,65 +8049,46 @@ export default function VsmeSectionClient() {
 
     let locationIntQ: any = null;
     let marketIntQ: any = null;
-    let turnoverQ: any = null;
+    let location123IntQ: any = null;
+    let market123IntQ: any = null;
 
     for (const q of allQuestions as any[]) {
       const dp = normalizeDp(q?.vsme_datapoint_id);
       if (dp === 'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUELOCATIONBASED' && !locationIntQ) locationIntQ = q;
       if (dp === 'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUEMARKETBASED' && !marketIntQ) marketIntQ = q;
-      if (dp === 'TURNOVER' && !turnoverQ) turnoverQ = q;
+      if (dp === 'TOTALLOCATIONBASEDGREENHOUSEGASEMISSIONSINTENSITYVALUE' && !location123IntQ) location123IntQ = q;
+      if (dp === 'TOTALMARKETBASEDGREENHOUSEGASEMISSIONSINTENSITYVALUE' && !market123IntQ) market123IntQ = q;
     }
     for (const q of sectionQuestions as any[]) {
       const dp = normalizeDp(q?.vsme_datapoint_id);
       if (dp === 'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUELOCATIONBASED' && !locationIntQ) locationIntQ = q;
       if (dp === 'SCOPE1ANDSCOPE2GREENHOUSEGASEMISSIONSINTENSITYVALUEMARKETBASED' && !marketIntQ) marketIntQ = q;
+      if (dp === 'TOTALLOCATIONBASEDGREENHOUSEGASEMISSIONSINTENSITYVALUE' && !location123IntQ) location123IntQ = q;
+      if (dp === 'TOTALMARKETBASEDGREENHOUSEGASEMISSIONSINTENSITYVALUE' && !market123IntQ) market123IntQ = q;
     }
 
-    if (!locationIntQ && !marketIntQ) return empty;
+    if (!locationIntQ && !marketIntQ && !location123IntQ && !market123IntQ) return empty;
 
-    // Read Turnover with local-override awareness
-    const getTurnoverState = (): { isNa: boolean; isOmitted: boolean; numeric: number | null } => {
-      if (!turnoverQ) return { isNa: false, isOmitted: false, numeric: null };
-      const qId = String(turnoverQ.question_id ?? '').trim();
-      const hasLocal = Object.prototype.hasOwnProperty.call(answersById, qId);
-      const local = hasLocal ? (answersById[qId] ?? {}) : {};
-      const hasLocalNa = Object.prototype.hasOwnProperty.call(local, 'na');
-      const isNa = hasLocalNa ? local.na === true : turnoverQ?.value_jsonb?.na === true;
-      const hasLocalOmitted = Object.prototype.hasOwnProperty.call(local, 'omitted_sensitive');
-      const isOmitted = hasLocalOmitted ? local.omitted_sensitive === true : turnoverQ?.value_jsonb?.omitted_sensitive === true;
-      const hasLocalNum = Object.prototype.hasOwnProperty.call(local, 'value_numeric');
-      const raw = hasLocalNum ? local.value_numeric : turnoverQ?.value_numeric;
-      const n = raw === undefined || raw === null || String(raw).trim() === '' ? null : Number(raw);
-      return { isNa, isOmitted, numeric: Number.isFinite(n) ? n : null };
-    };
-
-    const tvState = getTurnoverState();
-
-    const computeIntensityBranch = (
-      intQ: any,
-      ghgBranch: typeof b3ComputedTotalsModel.location,
-    ): IntensityBranch | null => {
-      if (!intQ) return null;
-      const questionId = String(intQ.question_id ?? '').trim();
-      const title = String(intQ.question_text ?? intQ.title ?? '');
-      const unit = String(intQ.unit ?? '').trim();
-      if (!ghgBranch || ghgBranch.state !== 'numeric' || ghgBranch.value === null) {
-        return { questionId, title, unit, state: 'missing', value: null, warningKind: 'missing-inputs' };
-      }
-      if (tvState.isNa || tvState.isOmitted || tvState.numeric === null || tvState.numeric < 0) {
-        return { questionId, title, unit, state: 'missing', value: null, warningKind: 'missing-inputs' };
-      }
-      if (tvState.numeric === 0) {
-        return { questionId, title, unit, state: 'missing', value: null, warningKind: 'zero-turnover' };
-      }
-      return { questionId, title, unit, state: 'numeric', value: ghgBranch.value / tvState.numeric, warningKind: null };
+    const toIntensityItem = (q: any): IntensityItem | null => {
+      if (!q) return null;
+      const questionId = String(q.question_id ?? '').trim();
+      const local = questionId ? answersById[questionId] : undefined;
+      const raw = local?.value_text;
+      const numeric = typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : null;
+      return {
+        questionId,
+        title: String(q.question_text ?? q.title ?? ''),
+        value: Number.isFinite(numeric as number) ? (numeric as number) : null,
+      };
     };
 
     return {
-      location: computeIntensityBranch(locationIntQ, b3ComputedTotalsModel.location),
-      market: computeIntensityBranch(marketIntQ, b3ComputedTotalsModel.market),
+      location: toIntensityItem(locationIntQ),
+      market: toIntensityItem(marketIntQ),
+      location123: toIntensityItem(location123IntQ),
+      market123: toIntensityItem(market123IntQ),
     };
-  }, [normalizedSectionCode, allQuestions, sectionQuestions, answersById, b3ComputedTotalsModel]);
+  }, [normalizedSectionCode, allQuestions, sectionQuestions, answersById]);
 
   // Phase 2: B3 derived totals and intensity are persisted by server-side
   // recompute_b3_derived_values. UI keeps render-time helpers only.
@@ -7957,74 +8725,109 @@ export default function VsmeSectionClient() {
         payload.value_text = value;
       }
 
-      await persistFlatDisclosureAnswer(payload);
-      await triggerB3DerivedRecompute(currentQuestion);
-      await maybeRecalculateB8TemporaryContracts(currentQuestion);
-      await maybeRecalculateB9AccidentRate(currentQuestion);
-
-      setAnswersById((prev) => {
-        const current = prev[questionId] ?? {};
-        const next: LocalAnswer = {
-          ...current,
-          value_text: '',
-          value_numeric: '',
-          value_date: '',
-          value_boolean: null,
-          na: false,
-        };
-
-        if (isNumericType) {
-          if (!isEmptyNumericValue) {
-            next.value_numeric = String(value);
-          }
-        } else if (t === 'boolean') {
-          next.value_boolean = typeof value === 'boolean' ? value : String(value).trim().toLowerCase() === 'true';
-        } else if (t === 'date') {
-          next.value_date = String(value);
-        } else {
-          next.value_text = String(value);
-        }
-
-        return {
-          ...prev,
-          [questionId]: next,
-        };
-      });
-      setAllQuestions((prev) =>
-        prev.map((q: any) => {
-          if (String(q?.question_id ?? '') !== questionId) return q;
-          const currentJson = (q?.value_jsonb ?? {}) as any;
-          const nextJson = { ...currentJson };
-          delete nextJson.na;
-          if (nextJson.source === 'company_profile') {
-            nextJson.source = 'user';
-          }
-
-          const nextRow: any = {
-            ...q,
+      const applyOptimisticSourceUpdate = () => {
+        setAnswersById((prev) => {
+          const current = prev[questionId] ?? {};
+          const next: LocalAnswer = {
+            ...current,
             value_text: '',
             value_numeric: '',
             value_date: '',
             value_boolean: null,
-            value_jsonb: Object.keys(nextJson).length > 0 ? nextJson : {},
+            na: false,
           };
 
           if (isNumericType) {
             if (!isEmptyNumericValue) {
-              nextRow.value_numeric = Number(value);
+              next.value_numeric = String(value);
             }
           } else if (t === 'boolean') {
-            nextRow.value_boolean = typeof value === 'boolean' ? value : String(value).trim().toLowerCase() === 'true';
+            next.value_boolean = typeof value === 'boolean' ? value : String(value).trim().toLowerCase() === 'true';
           } else if (t === 'date') {
-            nextRow.value_date = value;
+            next.value_date = String(value);
           } else {
-            nextRow.value_text = value;
+            next.value_text = String(value);
           }
 
-          return nextRow;
-        }),
-      );
-      await refreshCta();
+          return {
+            ...prev,
+            [questionId]: next,
+          };
+        });
+        setAllQuestions((prev) =>
+          prev.map((q: any) => {
+            if (String(q?.question_id ?? '') !== questionId) return q;
+            const currentJson = (q?.value_jsonb ?? {}) as any;
+            const nextJson = { ...currentJson };
+            delete nextJson.na;
+            if (nextJson.source === 'company_profile') {
+              nextJson.source = 'user';
+            }
+
+            const nextRow: any = {
+              ...q,
+              value_text: '',
+              value_numeric: '',
+              value_date: '',
+              value_boolean: null,
+              value_jsonb: Object.keys(nextJson).length > 0 ? nextJson : {},
+            };
+
+            if (isNumericType) {
+              if (!isEmptyNumericValue) {
+                nextRow.value_numeric = Number(value);
+              }
+            } else if (t === 'boolean') {
+              nextRow.value_boolean = typeof value === 'boolean' ? value : String(value).trim().toLowerCase() === 'true';
+            } else if (t === 'date') {
+              nextRow.value_date = value;
+            } else {
+              nextRow.value_text = value;
+            }
+
+            return nextRow;
+          }),
+        );
+      };
+
+      const b3Dp = normalizeDatapointId(currentQuestion?.vsme_datapoint_id);
+      const isB3Source = Boolean(reportId) && B3_DERIVED_RECOMPUTE_TRIGGER_DATAPOINT_IDS.has(b3Dp);
+
+      if (isB3Source) {
+        // Report identity and question catalog are captured HERE,
+        // synchronously, at admission -- never read from a live ref
+        // later inside the queued sync tail, which could by then be
+        // running long after the user navigated to a different report.
+        const b3TargetReportId = reportId as string;
+        const b3CatalogSnapshot = allQuestionsRef.current;
+        // Persistence is admitted to the report-keyed queue BEFORE
+        // persistFlatDisclosureAnswer's own first statement runs, so
+        // this save cannot interleave with another queued B3 operation's
+        // reconciliation. `persisted` settles strictly on the DB write's
+        // own outcome, independent of local application; the
+        // recompute/reconcile/CTA tail runs afterward in the same queued
+        // task and reports its own result via the module-level baseline,
+        // never via `persisted`.
+        const { persisted } = enqueueB3Mutation(
+          b3TargetReportId,
+          () => persistFlatDisclosureAnswer(payload),
+          () => applyOptimisticSourceUpdate(),
+          () => runB3RecomputeAndFinish(b3TargetReportId, b3CatalogSnapshot, refreshCta),
+          isB3TargetReportActive,
+        );
+        await persisted;
+        await maybeRecalculateB8TemporaryContracts(currentQuestion);
+        await maybeRecalculateB9AccidentRate(currentQuestion);
+        // No separate trailing refreshCta() here -- the queued tail above
+        // already performs the authoritative CTA refresh for this save.
+      } else {
+        await persistFlatDisclosureAnswer(payload);
+        await maybeRecalculateB8TemporaryContracts(currentQuestion);
+        await maybeRecalculateB9AccidentRate(currentQuestion);
+        applyOptimisticSourceUpdate();
+        await refreshCta();
+      }
+
       setSavingById((prev) => ({ ...prev, [questionId]: false }));
       setSavedAtById((prev) => ({ ...prev, [questionId]: Date.now() }));
       setTimeout(() => {
@@ -8043,6 +8846,11 @@ export default function VsmeSectionClient() {
 
   const toggleNA = async (questionId: string, nextNa: boolean) => {
     if (!reportId) return;
+    const targetReportId = reportId;
+    // Captured HERE, synchronously, at admission -- never read from a
+    // live ref later inside a queued sync tail, which could by then be
+    // running long after the user navigated to a different report.
+    const catalogSnapshot = allQuestionsRef.current;
 
     const supabase = createSupabaseBrowserClient();
     const currentQuestion = (allQuestions as any[]).find(
@@ -8055,89 +8863,132 @@ export default function VsmeSectionClient() {
     }
 
     const previousState = resolveAnswerState(currentQuestion, answersById[questionId]);
+    const b3Dp = normalizeDatapointId(currentQuestion?.vsme_datapoint_id);
+    const isB3Intensity = B3_DERIVED_INTENSITY_DATAPOINT_IDS.has(b3Dp);
+    const isB3Total = B3_DERIVED_TOTAL_DATAPOINT_IDS.has(b3Dp);
+    const isB3SourceDp = B3_DERIVED_RECOMPUTE_TRIGGER_DATAPOINT_IDS.has(b3Dp);
+    const isB3Relevant = isB3Intensity || isB3Total || isB3SourceDp;
 
     if (nextNa) {
-      const currentJson = (((currentQuestion as any)?.value_jsonb ?? {}) as any) || {};
-      const nextJson = { ...currentJson };
-      delete nextJson.omitted_sensitive;
-      nextJson.na = true;
       const nextState = resolveAnswerState(currentQuestion, {
         ...(answersById[questionId] ?? {}),
         na: true,
         omitted_sensitive: false,
       });
-      let error: any = null;
-      try {
+
+      // Fresh read + merge + persist, as one unit (same pattern as the OFF
+      // branch's doReadAndUpdate and toggleSensitive's doReadAndPersist).
+      // The merge base is the latest PERSISTED value_jsonb, never the
+      // loaded question snapshot, so unrelated keys and provenance written
+      // since load (e.g. source = 'system' from a queued B3 recompute) are
+      // preserved. A missing row / null metadata is a legitimate empty
+      // base; a failed read throws, so nothing is written and no optimistic
+      // update or sync tail runs. Only value_jsonb is written: typed answer
+      // values are untouched. Not atomic -- other tabs/sessions/server
+      // writers can still interleave between the read and the write.
+      const doReadMergeAndPersist = async (): Promise<Record<string, unknown>> => {
+        const { data: existing, error: readErr } = await supabase
+          .from('disclosure_answer')
+          .select('value_jsonb')
+          .eq('report_id', targetReportId)
+          .eq('question_id', questionId)
+          .is('repeatable_instance_id', null)
+          .maybeSingle();
+        if (readErr) throw readErr;
+
+        const nextValueJsonb = { ...((existing?.value_jsonb ?? {}) as Record<string, unknown>) };
+        delete nextValueJsonb.omitted_sensitive;
+        nextValueJsonb.na = true;
+
         await persistFlatDisclosureAnswer({
-          report_id: reportId,
+          report_id: targetReportId,
           question_id: questionId,
-          value_jsonb: nextJson,
+          value_jsonb: nextValueJsonb,
         });
+
+        return nextValueJsonb;
+      };
+
+      const applyOptimisticUpdate = (nextValueJsonb: Record<string, unknown>) => {
+        setCta((prev) => applyOptimisticCtaSectionTransition(prev, currentQuestion, previousState, nextState));
+        setAnswersById((prev) => ({
+          ...prev,
+          [questionId]: { ...(prev[questionId] ?? {}), na: true, omitted_sensitive: false },
+        }));
+        setAllQuestions((prev) =>
+          prev.map((q: any) => {
+            if (String(q?.question_id ?? '') !== questionId) return q;
+            return {
+              ...q,
+              value_jsonb: nextValueJsonb,
+            };
+          }),
+        );
+      };
+
+      if (isB3Relevant) {
+        // Source, total or intensity: the actual persistence AND the
+        // optimistic update are admitted to the report-keyed queue
+        // together, before persistFlatDisclosureAnswer's own first
+        // statement runs -- this is what prevents an earlier,
+        // still-running operation's reconciliation of this same id from
+        // clobbering this newer local intent. Recompute rule: source and
+        // total always recompute; terminal intensity ON never does (but
+        // still publishes a fresh authoritative snapshot so a later
+        // remount sees its own override, not an obsolete one).
+        const needsRecompute = !isB3Intensity;
+        const { persisted } = enqueueB3Mutation(
+          targetReportId,
+          () => doReadMergeAndPersist(),
+          (nextValueJsonb) => applyOptimisticUpdate(nextValueJsonb),
+          () => (needsRecompute
+            ? runB3RecomputeAndFinish(targetReportId, catalogSnapshot, refreshCta)
+            : runB3TerminalOverrideSync(targetReportId, catalogSnapshot, refreshCta)),
+          isB3TargetReportActive,
+        );
+        try {
+          await persisted;
+        } catch (error) {
+          console.error('toggle NA on failed', error);
+          return;
+        }
+        await maybeRecalculateB8TemporaryContracts(currentQuestion);
+        await maybeRecalculateB9AccidentRate(currentQuestion);
+        // No separate trailing refreshCta() -- the queued tail above
+        // already performs it.
+        return;
+      }
+
+      let error: any = null;
+      let persistedValueJsonb: Record<string, unknown> = {};
+      try {
+        persistedValueJsonb = await doReadMergeAndPersist();
       } catch (nextError) {
         error = nextError;
       }
-    if (error) console.error('toggle NA on failed', error);
-    else {
-      await maybeRecalculateB9AccidentRate(currentQuestion);
-      setCta((prev) => applyOptimisticCtaSectionTransition(prev, currentQuestion, previousState, nextState));
-      setAnswersById((prev) => ({
-        ...prev,
-        [questionId]: { ...(prev[questionId] ?? {}), na: true, omitted_sensitive: false },
-      }));
-      setAllQuestions((prev) =>
-        prev.map((q: any) => {
-          if (String(q?.question_id ?? '') !== questionId) return q;
-          const currentJson = (q?.value_jsonb ?? {}) as any;
-          const nextJson = { ...currentJson };
-          delete nextJson.omitted_sensitive;
-          nextJson.na = true;
-          return {
-            ...q,
-            value_jsonb: nextJson,
-          };
-        }),
-      );
-      await triggerB3DerivedRecompute(currentQuestion);
-      await maybeRecalculateB8TemporaryContracts(currentQuestion);
-      await maybeRecalculateB9AccidentRate(currentQuestion);
-      await refreshCta();
-    }
-      
+      if (error) {
+        console.error('toggle NA on failed', error);
+      } else {
+        await maybeRecalculateB9AccidentRate(currentQuestion);
+        applyOptimisticUpdate(persistedValueJsonb);
+        await maybeRecalculateB8TemporaryContracts(currentQuestion);
+        await maybeRecalculateB9AccidentRate(currentQuestion);
+        await refreshCta();
+      }
       return;
     }
 
-    // OFF: remove only "na" key
-    const { data: existing, error: readErr } = await supabase
-      .from('disclosure_answer')
-      .select('value_jsonb')
-      .eq('report_id', reportId)
-      .eq('question_id', questionId)
-      .is('repeatable_instance_id', null)
-      .maybeSingle();
-
-    if (readErr) {
-      console.error('toggle NA off read failed', readErr);
-      return;
-    }
-    
-    const current = (existing?.value_jsonb ?? {}) as any;
-    const next = { ...current };
-    delete next.na;
-    const nextValueJsonb = Object.keys(next).length > 0 ? next : {};
+    // OFF: remove only "na" key. The pre-read, the update and the
+    // optimistic update are all admitted to the queue together when
+    // relevant, for the same reason as the ON branch above. OFF always
+    // recomputes (restores the last calculated value), for source, total
+    // and intensity alike.
     const nextState = resolveAnswerState(currentQuestion, {
       ...(answersById[questionId] ?? {}),
       na: false,
     });
 
-    const { error } = await supabase
-      .from('disclosure_answer')
-      .update({ value_jsonb: nextValueJsonb })
-      .eq('report_id', reportId)
-      .eq('question_id', questionId)
-      .is('repeatable_instance_id', null);
-
-    if (error) console.error('toggle NA off failed', error);
-    else {
+    const applyOptimisticUpdate = (nextValueJsonb: Record<string, unknown>) => {
       setCta((prev) => applyOptimisticCtaSectionTransition(prev, currentQuestion, previousState, nextState));
       setAnswersById((prev) => ({
         ...prev,
@@ -8146,18 +8997,65 @@ export default function VsmeSectionClient() {
       setAllQuestions((prev) =>
         prev.map((q: any) => {
           if (String(q?.question_id ?? '') !== questionId) return q;
-          const currentJson = (q?.value_jsonb ?? {}) as any;
-          const nextJson = { ...currentJson };
-          delete nextJson.na;
           return {
             ...q,
-            value_jsonb: Object.keys(nextJson).length > 0 ? nextJson : {},
+            value_jsonb: nextValueJsonb,
           };
         }),
       );
-      await triggerB3DerivedRecompute(currentQuestion, { includeDerivedTargets: true });
+    };
+
+    const doReadAndUpdate = async (): Promise<Record<string, unknown>> => {
+      const { data: existing, error: readErr } = await supabase
+        .from('disclosure_answer')
+        .select('value_jsonb')
+        .eq('report_id', targetReportId)
+        .eq('question_id', questionId)
+        .is('repeatable_instance_id', null)
+        .maybeSingle();
+      if (readErr) throw readErr;
+
+      const current = (existing?.value_jsonb ?? {}) as Record<string, unknown>;
+      const next = { ...current };
+      delete next.na;
+      const nextValueJsonb = Object.keys(next).length > 0 ? next : {};
+
+      const { error } = await supabase
+        .from('disclosure_answer')
+        .update({ value_jsonb: nextValueJsonb })
+        .eq('report_id', targetReportId)
+        .eq('question_id', questionId)
+        .is('repeatable_instance_id', null);
+      if (error) throw error;
+
+      return nextValueJsonb;
+    };
+
+    if (isB3Relevant) {
+      const { persisted } = enqueueB3Mutation(
+        targetReportId,
+        () => doReadAndUpdate(),
+        (result) => applyOptimisticUpdate(result),
+        () => runB3RecomputeAndFinish(targetReportId, catalogSnapshot, refreshCta),
+        isB3TargetReportActive,
+      );
+      try {
+        await persisted;
+      } catch (error) {
+        console.error('toggle NA off failed', error);
+        return;
+      }
+      await maybeRecalculateB8TemporaryContracts(currentQuestion);
+      return;
+    }
+
+    try {
+      const nextValueJsonb = await doReadAndUpdate();
+      applyOptimisticUpdate(nextValueJsonb);
       await maybeRecalculateB8TemporaryContracts(currentQuestion);
       await refreshCta();
+    } catch (error) {
+      console.error('toggle NA off failed', error);
     }
   };
 
@@ -8302,54 +9200,62 @@ export default function VsmeSectionClient() {
     setSavingById((prev) => ({ ...prev, [questionId]: true }));
     setErrorById((prev) => ({ ...prev, [questionId]: null }));
 
-    try {
-      const supabase = createSupabaseBrowserClient();
+    const targetReportId = reportId;
+    // Captured HERE, synchronously, at admission -- never read from a
+    // live ref later inside a queued sync tail.
+    const catalogSnapshot = allQuestionsRef.current;
+    const currentQuestion = (allQuestions as any[]).find(
+      (q: any) => String(q?.question_id ?? '') === questionId,
+    );
+    const previousState = resolveAnswerState(currentQuestion, answersById[questionId]);
+    const b3Dp = normalizeDatapointId(currentQuestion?.vsme_datapoint_id);
+    const isB3Intensity = B3_DERIVED_INTENSITY_DATAPOINT_IDS.has(b3Dp);
+    const isB3Total = B3_DERIVED_TOTAL_DATAPOINT_IDS.has(b3Dp);
+    const isB3SourceDp = B3_DERIVED_RECOMPUTE_TRIGGER_DATAPOINT_IDS.has(b3Dp);
+    const isB3Relevant = isB3Intensity || isB3Total || isB3SourceDp;
 
+    const nextState = resolveAnswerState(currentQuestion, {
+      ...(answersById[questionId] ?? {}),
+      omitted_sensitive: nextSensitive,
+      ...(nextSensitive && clearNaOnMark ? { na: false } : {}),
+    });
+
+    // Pre-read + compute next value_jsonb + persist, as one unit. For a
+    // B3 target this entire sequence -- not only the final write -- is
+    // admitted to the report-keyed queue, since the pre-read's own result
+    // must reflect this operation's actual place in the queue, not
+    // whatever was true at the moment the user clicked.
+    const doReadAndPersist = async (): Promise<Record<string, unknown>> => {
+      const supabase = createSupabaseBrowserClient();
       const { data: existing, error: readErr } = await supabase
         .from('disclosure_answer')
         .select('value_jsonb')
-        .eq('report_id', reportId)
+        .eq('report_id', targetReportId)
         .eq('question_id', questionId)
         .is('repeatable_instance_id', null)
         .maybeSingle();
-
       if (readErr) throw readErr;
 
-      const currentQuestion = (allQuestions as any[]).find(
-        (q: any) => String(q?.question_id ?? '') === questionId,
-      );
-      const previousState = resolveAnswerState(currentQuestion, answersById[questionId]);
-
-      const baseJson = ((existing as any)?.value_jsonb ?? (currentQuestion as any)?.value_jsonb ?? {}) as Record<string, any>;
+      const baseJson = (existing?.value_jsonb ?? currentQuestion?.value_jsonb ?? {}) as Record<string, unknown>;
       const nextValueJsonb = { ...baseJson };
-
       if (nextSensitive) {
         nextValueJsonb.omitted_sensitive = true;
-        if (clearNaOnMark) {
-          delete nextValueJsonb.na;
-        }
+        if (clearNaOnMark) delete nextValueJsonb.na;
       } else {
         delete nextValueJsonb.omitted_sensitive;
       }
 
-      const nextState = resolveAnswerState(currentQuestion, {
-        ...(answersById[questionId] ?? {}),
-        omitted_sensitive: nextSensitive,
-        ...(nextSensitive && clearNaOnMark ? { na: false } : {}),
+      await persistFlatDisclosureAnswer({
+        report_id: targetReportId,
+        question_id: questionId,
+        value_jsonb: Object.keys(nextValueJsonb).length > 0 ? nextValueJsonb : {},
       });
 
-      try {
-        await persistFlatDisclosureAnswer({
-          report_id: reportId,
-          question_id: questionId,
-          value_jsonb: Object.keys(nextValueJsonb).length > 0 ? nextValueJsonb : {},
-        });
-      } catch (upsertErr) {
-        throw upsertErr;
-      }
+      return nextValueJsonb;
+    };
 
+    const applyOptimisticUpdate = (nextValueJsonb: Record<string, unknown>) => {
       setCta((prev) => applyOptimisticCtaSectionTransition(prev, currentQuestion, previousState, nextState));
-
       setAnswersById((prev) => ({
         ...prev,
         [questionId]: {
@@ -8358,32 +9264,45 @@ export default function VsmeSectionClient() {
           ...(nextSensitive && clearNaOnMark ? { na: false } : {}),
         },
       }));
-
       setAllQuestions((prev) =>
         prev.map((q: any) => {
           if (String(q?.question_id ?? '') !== questionId) return q;
-          const currentJson = (q?.value_jsonb ?? {}) as Record<string, any>;
-          const mergedJson = { ...currentJson };
-          if (nextSensitive) {
-            mergedJson.omitted_sensitive = true;
-            if (clearNaOnMark) {
-              delete mergedJson.na;
-            }
-          } else {
-            delete mergedJson.omitted_sensitive;
-          }
-          return {
-            ...q,
-            value_jsonb: Object.keys(mergedJson).length > 0 ? mergedJson : {},
-          };
+          return { ...q, value_jsonb: nextValueJsonb };
         }),
       );
+    };
 
-      await triggerB3DerivedRecompute(currentQuestion, { includeDerivedTargets: !nextSensitive });
+    try {
+      if (isB3Relevant) {
+        // Source, total or intensity: the pre-read, the write and the
+        // optimistic update all execute inside the report-keyed queue.
+        // Recompute rule: source and total always recompute (both ON and
+        // OFF); terminal intensity ON never recomputes but still
+        // publishes a fresh authoritative snapshot; intensity OFF
+        // recomputes (restore).
+        const needsRecompute = !(isB3Intensity && nextSensitive);
+        const { persisted } = enqueueB3Mutation(
+          targetReportId,
+          () => doReadAndPersist(),
+          (nextValueJsonb) => applyOptimisticUpdate(nextValueJsonb),
+          () => (needsRecompute
+            ? runB3RecomputeAndFinish(targetReportId, catalogSnapshot, refreshCta)
+            : runB3TerminalOverrideSync(targetReportId, catalogSnapshot, refreshCta)),
+          isB3TargetReportActive,
+        );
+        await persisted;
+        // No separate trailing refreshCta() for a B3-relevant question --
+        // the queued tail above already performs it.
+      } else {
+        const nextValueJsonb = await doReadAndPersist();
+        applyOptimisticUpdate(nextValueJsonb);
+      }
       await maybeRecalculateB8TemporaryContracts(currentQuestion);
       await maybeRecalculateB9AccidentRate(currentQuestion);
       await syncOmittedSensitiveSummary();
-      await refreshCta();
+      if (!isB3Relevant) {
+        await refreshCta();
+      }
 
       setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
       setNaRemovedInfoById((prev) => ({
@@ -13361,7 +14280,6 @@ export default function VsmeSectionClient() {
     const naInInputRow = options?.naInInputRow === true;
     const numericUnitClassName = options?.numericUnitClassName ?? 'ml-2 text-sm font-normal text-gray-600 shrink-0';
     const isB1CompanySizeCard = (normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2' || normalizedSectionCode === 'B6') && noLeftAccent && !isCompact;
-    const inputBlockSpacingClass = isB1CompanySizeCard ? 'mt-1.5 xl:mt-1' : 'mt-1.5';
     const questionTextClass = isCompact ? 'text-sm font-semibold' : 'text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium';
     const numberTextClass = 'mr-2 min-w-[3rem] shrink-0 text-[13px] leading-[18px] font-normal';
     const guidanceTextClass = 'block w-full text-xs leading-5 text-gray-500';
@@ -13428,11 +14346,54 @@ export default function VsmeSectionClient() {
     const isNa = a.na === true;
     const isSensitive = a.omitted_sensitive === true;
     const isReadOnly = isSensitive || isAutoGeneratedSensitiveSummary;
-    // Phase 6B.1: B1-only pilot -- explicitly gated so this never lights up
-    // for any other section's generic cards in this phase. Reuses the same
-    // `a` (LocalAnswer) already resolved above; no new data source.
-    const showStatusIcon = normalizedSectionCode === 'B1';
+    // Phase 1B (QCard A3): the standard-card layout/controls-column/number-row
+    // changes and the status-icon expansion both apply to the same set of
+    // cards -- full-mode, non-compact, and not the one explicitly excluded
+    // derived card (B8 Employee Turnover Rate). inlineRow cards never reach
+    // this point (separate early return above), so they don't need a flag
+    // here.
+    //
+    // Phase 1C (B3/B4): the auto-generated Omitted summary and the locked
+    // previous-report-reuse continuity field were excluded from this flag in
+    // Phase 1B purely out of caution about the status icon -- but
+    // `showStatusIcon` below already shows the icon for every B1 question
+    // unconditionally (`normalizedSectionCode === 'B1' || ...`), so that
+    // exclusion was never actually gating the icon for these two, only the
+    // presentational classes this flag drives. This phase explicitly asks
+    // for exactly those classes (number-row removal, content axis, divider,
+    // guidance insets) on both cards while leaving their real business logic
+    // untouched -- getQuestionStatus's resolution input, continuityDisplayValue,
+    // renderContinuityDisplayValue, effectiveBooleanValue, and
+    // canOpenQuestionOptions all live entirely outside this flag and are not
+    // affected by including them here.
+    const isEligibleStandardCard = !isCompact && !isB8TurnoverQuestion;
+    // Phase 6B.1 showed the status icon only for B1 ("B1-only pilot"). Phase
+    // 1B extends it to every eligible standard card in any section, reusing
+    // the exact same resolver (getQuestionStatus) and artwork -- no new
+    // status-resolution logic. B1 keeps showing it on every breakpoint
+    // exactly as before (first clause, unchanged); the newly-added sections
+    // only gain it at the existing desktop xl breakpoint (see
+    // statusIconDesktopOnly below), so mobile/tablet rendering outside B1
+    // stays byte-identical to today (no icon there, same as before this phase).
+    const showStatusIcon = normalizedSectionCode === 'B1' || isEligibleStandardCard;
+    const statusIconDesktopOnly = normalizedSectionCode !== 'B1' && isEligibleStandardCard;
     const questionStatusForIcon = showStatusIcon ? getQuestionStatus(a) : null;
+    // Phase 1C (A2 -- switch vertical-alignment root cause): this margin used
+    // to live only on the input-type wrapper div inside the answer row's
+    // content column, with nothing matching it on the controls column. Since
+    // a flex item establishes its own block-formatting context, that margin
+    // does not collapse outward -- it is included in the content column's
+    // own measured height, so `items-center` centred the controls against
+    // (margin + input) instead of against the input itself, leaving switches
+    // a few pixels above the input's true centre. For eligible cards the xl
+    // portion of this margin moves to the row itself (see
+    // answerRowTopMarginClass below), which shifts BOTH columns down
+    // equally instead of only the content column, so `items-center` then
+    // centres them against each other correctly. Mobile/tablet keep the
+    // original single margin-on-the-wrapper behaviour unchanged.
+    const inputBlockSpacingClass = isEligibleStandardCard
+      ? 'mt-1.5 xl:mt-0'
+      : (isB1CompanySizeCard ? 'mt-1.5 xl:mt-1' : 'mt-1.5');
     const answerStatePolicy = getAnswerStatePolicy(q);
     const showNaRemovedInfo = naRemovedInfoById[questionId] === true;
     const isSaving = savingById[questionId] === true;
@@ -13959,13 +14920,50 @@ export default function VsmeSectionClient() {
     // produced below, to avoid two bg-* utilities competing for the same
     // property.
     const isActiveCard = !suppressActiveBorder && activeQuestionId === questionId;
+    // Phase 1B refinement: the generic full-card family (everything outside
+    // the already-compact B1/B2/B6 shell) kept its pre-A3 `xl:px-5 xl:py-4`
+    // (20/16 symmetric) in the first Phase 1B pass -- this is the "original
+    // padding retained instead of the approved A3 refinement" the follow-up
+    // review flagged, then set to the handoff's literal 12/16/14/12. Phase
+    // 1C (A4): the 14px bottom figure still looked excessive once stacked
+    // against the always-reserved saving/validation row below the input
+    // (its own `h-4` + `mt-1` -- preserved unchanged, see savingStatusNode),
+    // so the card's own bottom padding is tightened further, to the same
+    // 8px the already-compact B1/B2/B6 shell below already uses -- that
+    // family was not flagged as excessive, which is corroborating evidence
+    // this is the right target rather than a guess. The reserved message
+    // row's own spacing is untouched; only the padding stacked underneath
+    // it is reduced.
     const cardPaddingClass = (normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2' || normalizedSectionCode === 'B6')
       ? 'px-3 pt-3 pb-2'
-      : 'p-6 xl:px-5 xl:py-4';
+      : (isEligibleStandardCard ? 'p-6 xl:pl-3 xl:pr-4 xl:pt-3 xl:pb-2' : 'p-6 xl:px-5 xl:py-4');
     const cardBorderShadowClass = isActiveCard
       ? 'border-[#1D6340] shadow-[0_0_0_3px_#E3F0E8]'
       : 'border-[#DFE5E1] shadow-[0_1px_2px_rgba(22,32,30,0.03)] hover:border-[#86908A]';
     const cardBgTextClass = isNa ? 'bg-slate-50 text-slate-500' : 'bg-white text-gray-900';
+    // Phase 1B refinement: pulled out so the same markup can render either
+    // inside the content column (every excluded/non-eligible card, unchanged
+    // position) or below the content+controls row bounded to the content
+    // column's own width (eligible cards -- see root cause C in the report:
+    // these two blocks living *inside* the flex-1 content column, as
+    // siblings of the controls column in one `items-center` row, is what was
+    // pulling the controls down below the input's true centre, since the
+    // row's height included their space even when invisible).
+    const prefillHintNode = isPrefilledFromCompanyProfile && !isCompact && !isNa && !isSensitive ? (
+      <div className="mt-1 text-xs text-gray-400">Prefilled from company profile</div>
+    ) : null;
+    const savingStatusNode = !isNa && !isSensitive ? (
+      <div className="mt-1 h-4 text-xs leading-4">
+        {isSaving ? <span className="text-gray-500">Saving…</span> : null}
+        {!isSaving && saveError ? <span className="text-red-600">Not saved</span> : null}
+        {!isSaving && !saveError && recentlySaved ? <span className="text-emerald-600">Saved</span> : null}
+        {!isSaving && !saveError && !recentlySaved ? <span className="invisible">Saved</span> : null}
+      </div>
+    ) : null;
+    // Phase 1B refinement: the content column's right boundary, reused by
+    // guidance and every full-width helper/state message so none of them
+    // extend under the reserved controls column (root cause A).
+    const contentBoundaryClass = isEligibleStandardCard ? 'xl:pr-[162px]' : '';
 
     return (
       <li
@@ -13984,7 +14982,7 @@ export default function VsmeSectionClient() {
         {sensitiveConfirmOverlay}
         {customHeader}
 
-        <div className={isCompact ? (alignInputRow ? 'flex flex-1 flex-col min-h-0' : '') : 'space-y-1.5'}>
+        <div className={isCompact ? (alignInputRow ? 'flex flex-1 flex-col min-h-0' : '') : ['space-y-1.5', isEligibleStandardCard ? 'xl:space-y-0' : ''].join(' ')}>
           {!hideTopRow ? (
             isCompact ? (
               <div className="flex items-center justify-between gap-4">
@@ -14011,14 +15009,14 @@ export default function VsmeSectionClient() {
             ) : (
               <div className="flex items-start gap-1.5 min-w-0">
                 {showStatusIcon && questionStatusForIcon ? (
-                  <span className="mt-0.5 flex w-[18px] shrink-0 items-center">
+                  <span className={[statusIconDesktopOnly ? 'hidden xl:flex' : 'flex', 'mt-0.5 w-[18px] shrink-0 items-center'].join(' ')}>
                     <QuestionStatusIcon status={questionStatusForIcon} />
                   </span>
                 ) : null}
                 <div className="flex flex-col min-w-0">
                   {!hideProgressCounter ? (
-                    <span className={[numberTextClass, 'mb-0.5 min-w-0', isActiveCard ? 'text-[#1D6340]' : 'text-[#566059]'].join(' ')}>Question {idx + 1} of {total}</span>
-                  ) : (showProgressPlaceholder ? <div className="mb-1 h-1.5 w-1.5 rounded-full bg-gray-300" aria-hidden="true" /> : null)}
+                    <span className={[numberTextClass, 'mb-0.5 min-w-0', isActiveCard ? 'text-[#1D6340]' : 'text-[#566059]', isEligibleStandardCard ? 'xl:hidden' : ''].join(' ')}>Question {idx + 1} of {total}</span>
+                  ) : (showProgressPlaceholder ? <div className={['mb-1 h-1.5 w-1.5 rounded-full bg-gray-300', isEligibleStandardCard ? 'xl:hidden' : ''].join(' ')} aria-hidden="true" /> : null)}
                   {!hideQuestionTitle && (
                     <span className={[questionTextClass, isNa ? 'text-slate-600' : 'text-[#19201C]'].join(' ')}>
                       {renderedQuestionText}
@@ -14029,8 +15027,22 @@ export default function VsmeSectionClient() {
             )
           ) : null}
           <div className={[
-            'w-full',
-            !isCompact && !hideTopRow ? (isB1CompanySizeCard ? 'border-t border-[#DFE5E1] pt-3 xl:pt-2' : 'border-t border-[#DFE5E1] pt-3') : '',
+            // Phase 1B: at xl, eligible standard cards shift this entire
+            // block (divider, guidance, answer row, controls) right by the
+            // existing 18px status icon + 6px header gap (= 24px), so the
+            // divider/guidance/input/messages share the title's left edge
+            // instead of the icon's. `xl:w-auto` (replacing the fixed
+            // `w-full`) is what lets the right edge stay exactly where it
+            // was -- a block with margin-left set and width:auto always
+            // resolves to fill the remaining space of its containing box,
+            // so the original right edge is preserved with no separate
+            // width calculation needed.
+            isEligibleStandardCard ? 'w-full xl:w-auto xl:ml-[24px]' : 'w-full',
+            !isCompact && !hideTopRow
+              ? (isEligibleStandardCard
+                  ? 'border-t border-[#DFE5E1] pt-3 xl:pt-[10px] xl:mt-[10px]'
+                  : (isB1CompanySizeCard ? 'border-t border-[#DFE5E1] pt-3 xl:pt-2' : 'border-t border-[#DFE5E1] pt-3'))
+              : '',
             alignInputRow ? 'flex flex-1 flex-col min-h-0' : '',
           ].join(' ').trim()}>
             {guidanceText && !hideGuidanceText ? (
@@ -14043,17 +15055,25 @@ export default function VsmeSectionClient() {
               <div className={[
                 `${isCompact ? 'mt-2 leading-relaxed' : `${isB1CompanySizeCard ? 'mt-1' : 'mt-2 leading-relaxed'}`} ${guidanceTextClass}`,
                 isB1CompanySizeCard ? (isNa ? 'text-slate-500' : '') : (isNa ? 'text-slate-500' : 'text-gray-600'),
+                // Follow-up visual review: guidance no longer reserves space
+                // for the controls column (unlike the state/helper messages
+                // below, which still do via contentBoundaryClass) -- it
+                // stays left-aligned but now gets a matching 24px right
+                // inset (the same offset the content wrapper's own
+                // `xl:ml-[24px]` already applies on the left, see above) so
+                // its total left/right insets from the card edges are equal.
+                isEligibleStandardCard ? 'xl:pr-[24px]' : '',
               ].join(' ')}>{guidanceText}</div>
             ) : null}
 
-            {isSensitive ? (
-              <div className={`${isCompact ? 'mt-2' : `${isB1CompanySizeCard ? 'mt-1' : 'mt-2'}`} text-xs font-medium text-amber-700`}>
+            {isSensitive && !isEligibleStandardCard ? (
+              <div className={[`${isCompact ? 'mt-2' : `${isB1CompanySizeCard ? 'mt-1' : 'mt-2'}`} text-xs font-medium text-amber-700`, contentBoundaryClass].join(' ')}>
                 Omitted due to sensitive/confidential information
               </div>
             ) : null}
 
             {isSensitive && showNaRemovedInfo ? (
-              <div className={`${isCompact ? 'mt-1' : `${isB1CompanySizeCard ? 'mt-1' : 'mt-1'}`} text-xs text-slate-600`}>
+              <div className={[`${isCompact ? 'mt-1' : `${isB1CompanySizeCard ? 'mt-1' : 'mt-1'}`} text-xs text-slate-600`, contentBoundaryClass].join(' ')}>
                 Marked as sensitive/confidential. 'Not applicable' was removed.
               </div>
             ) : null}
@@ -14296,7 +15316,21 @@ export default function VsmeSectionClient() {
                 </div>
               ) : null
             ) : (
-              <div className={`${isB1CompanySizeCard ? 'mt-1' : 'mt-2'} flex items-center gap-2`}>
+              <div className={[
+                `${isB1CompanySizeCard ? 'mt-1' : 'mt-2'} flex items-center gap-2`,
+                isEligibleStandardCard ? 'xl:gap-3' : '',
+                // Phase 1C (A2): compensates, at the row level, for the xl
+                // margin just removed from the input-type wrapper (see
+                // inputBlockSpacingClass above) -- but only when that
+                // wrapper would actually have rendered (i.e. an input,
+                // continuity display or country select, not a plain state
+                // message). The N/A/Omitted messages never carried that
+                // wrapper margin to begin with, so adding this here for
+                // them would only introduce new, unwanted extra space.
+                (isEligibleStandardCard && !(isNa || isSensitive))
+                  ? (isB1CompanySizeCard ? 'xl:mt-2' : 'xl:mt-[14px]')
+                  : '',
+              ].join(' ')}>
                 <div className="min-w-0 flex-1">
             {isNa ? (
               <div className="text-xs text-gray-700 font-medium">Marked as Not applicable (answer preserved)</div>
@@ -14516,26 +15550,72 @@ export default function VsmeSectionClient() {
               </>
             )}
               </div>
-            ) : null}
+            ) : (
+              // Phase 1C (A3): previously this branch rendered nothing --
+              // the "Omitted due to..." message lived only in the shared
+              // block above the row (still true for excluded/compact
+              // cards, see isEligibleStandardCard guard there), leaving the
+              // controls column centred against an empty content column
+              // with a separate, now-pointless message above it. For
+              // eligible cards the same wording now renders beside the
+              // controls instead, matching how the N/A branch above
+              // already works, so the row never has an empty content side.
+              isEligibleStandardCard ? (
+                <div className="text-xs font-medium text-amber-700">Omitted due to sensitive/confidential information</div>
+              ) : null
+            )}
 
-            {isPrefilledFromCompanyProfile && !isCompact && !isNa && !isSensitive ? (
-              <div className="mt-1 text-xs text-gray-400">Prefilled from company profile</div>
-            ) : null}
+            {!isEligibleStandardCard ? prefillHintNode : null}
 
-            {!isNa && !isSensitive ? (
-              <div className="mt-1 h-4 text-xs leading-4">
-                {isSaving ? <span className="text-gray-500">Saving…</span> : null}
-                {!isSaving && saveError ? <span className="text-red-600">Not saved</span> : null}
-                {!isSaving && !saveError && recentlySaved ? <span className="text-emerald-600">Saved</span> : null}
-                {!isSaving && !saveError && !recentlySaved ? <span className="invisible">Saved</span> : null}
-              </div>
-            ) : null}
+            {!isEligibleStandardCard ? savingStatusNode : null}
                 </div>
-                <div className="ml-4 shrink-0 self-center">
+                <div className={[
+                  'ml-4 shrink-0 self-center',
+                  // Phase 1B: reserve a fixed column at xl so every eligible
+                  // card's content area ends at the same edge, whether or
+                  // not AnswerStateActions renders anything (it returns null
+                  // when neither N/A nor Omit is allowed). The row's own
+                  // xl:gap-3 (12px, added above) is the content<->controls
+                  // gap, so ml-4 is neutralized here rather than stacked on
+                  // top of it. QC_CONTROLS_COLUMN_WIDTH_PX note: see the
+                  // implementation report for how 150px was derived --
+                  // it is a reasoned estimate, not a live-browser
+                  // measurement (no browser tool / Playwright was available
+                  // in this session); re-measure against the real
+                  // system-ui font before treating it as final.
+                  //
+                  // Phase 1B follow-up (root cause B): AnswerStateActions'
+                  // own grid uses `justify-start`, so it was hugging the
+                  // LEFT edge of this reserved column, leaving the slack on
+                  // the right instead of the card's inner edge. Rather than
+                  // touch the shared component, this wrapper becomes the
+                  // flex container and right-aligns its one child -- the
+                  // switches now end flush with the card's right content
+                  // boundary and any slack falls on the left, between the
+                  // input column and the switches, exactly as in the
+                  // handoff.
+                  isEligibleStandardCard ? 'xl:ml-0 xl:flex xl:w-[150px] xl:items-center xl:justify-end' : '',
+                ].join(' ')}>
                   {answerStateActionsStack}
                 </div>
               </div>
             )}
+
+            {/* Phase 1B follow-up (root cause C): rendered here, below the
+                content+controls row, instead of inside the row's flex-1
+                content column -- when they lived inside that column, the
+                row's own height (and therefore where `items-center` placed
+                the controls) included this always-reserved saving/prefill
+                space even when invisible, pulling the switches below the
+                input's true centre. Bounded to the same content-column
+                width as guidance (contentBoundaryClass) so neither one
+                extends under the reserved controls column. */}
+            {isEligibleStandardCard && !isNa && !isSensitive ? (
+              <div className={contentBoundaryClass}>
+                {prefillHintNode}
+                {savingStatusNode}
+              </div>
+            ) : null}
           </div>
         </div>
       </li>
@@ -15027,7 +16107,16 @@ export default function VsmeSectionClient() {
                             activeContextRoot === 'subsidiaries' ? 'border-[#1D6340] shadow-[0_0_0_3px_#E3F0E8]' : 'border-[#DFE5E1]',
                           ].join(' ')}
                         >
-                          <div className="flex items-center justify-between gap-2 border-b border-[#DFE5E1] px-1 pb-2">
+                          {/* Phase 1E (Subsidiaries axis correction): the standard QCard
+                              axis is 24px of ADDITIONAL margin beyond the card's own base
+                              padding (card xl:pl-3=12px + wrapper xl:ml-[24px]=24px -> title
+                              at 36px from the card's outer edge) -- not 24px total. Phase 1D
+                              used xl:ml-3 (12px), which under-shot that by 12px (landing at
+                              24px total instead of 36px). xl:ml-[24px] here matches the real
+                              standard-card wrapper exactly, reserving the same icon(18)+gap(6)
+                              footprint a container-level status icon would occupy later, left
+                              intentionally empty for now. Mobile/tablet keep the original px-1. */}
+                          <div className="flex items-center justify-between gap-2 border-b border-[#DFE5E1] px-1 pb-2 xl:px-0 xl:ml-[24px] xl:w-auto">
                             <div className="text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">{group.title}</div>
                             {subsidiaryNaQuestionId ? (
                               <NaToggle
@@ -15040,14 +16129,19 @@ export default function VsmeSectionClient() {
                           </div>
 
                           {isSubsidiaryNa ? (
-                            <div className="px-1 py-2">
+                            <div className="px-1 py-2 xl:px-0 xl:ml-[24px] xl:w-auto">
                               <div className="w-full rounded border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-medium leading-5 text-slate-700">
                                 Marked as Not applicable (answer preserved).
                               </div>
                             </div>
                           ) : (
                             <>
-                              <div className="px-1 text-xs leading-relaxed text-gray-500">
+                              {/* Phase 1E: symmetric guidance insets, matching the standard
+                                  QCard guidance treatment exactly -- xl:pr-[24px] mirrors
+                                  xl:ml-[24px] (on this same div), so guidance alone (not the
+                                  divider/nested cards/Add action) is inset equally from both
+                                  card edges. */}
+                              <div className="px-1 text-xs leading-relaxed text-gray-500 xl:px-0 xl:ml-[24px] xl:w-auto xl:pr-[24px]">
                                 {subsidiaryNaQuestionId
                                   ? 'If your report includes subsidiaries, add them below. If not applicable, use the toggle above.'
                                   : 'If your report includes subsidiaries, add them below and provide their details.'}
@@ -15060,7 +16154,13 @@ export default function VsmeSectionClient() {
                               {loadingSubsidiaryInstances ? (
                                 <div className="px-1 py-1 text-xs text-gray-500">Loading subsidiaries...</div>
                               ) : subsidiaryInstances.length > 0 ? (
-                                <div className="space-y-3">
+                                // Phase 1F: now also carries xl:pr-[24px], matching
+                                // guidance's symmetric inset -- nested Subsidiary cards
+                                // previously ran to the container's raw right inner
+                                // boundary, visibly wider than the guidance text above
+                                // them. Left axis (xl:ml-[24px] xl:w-auto) unchanged.
+                                // Mobile/tablet unchanged.
+                                <div className="space-y-3 xl:ml-[24px] xl:w-auto xl:pr-[24px]">
                                   {subsidiaryInstances.map((instance, instanceIndex) => {
                                     const instanceLabel = `Subsidiary ${instanceIndex + 1}`;
                                     const instanceAnswers = subsidiaryAnswersByInstance[instance.id] ?? {};
@@ -15073,7 +16173,12 @@ export default function VsmeSectionClient() {
                                     return (
                                       <div key={instance.id} className="space-y-2 rounded border border-gray-200 bg-gray-50 px-2 py-2">
                                         <div className="flex items-center justify-between gap-2">
-                                          <div className="text-xs font-semibold text-gray-900">{instanceLabel}</div>
+                                          {/* Phase 1G: the field-label row below this one gets its
+                                              own pl-1 (4px) inside the same card padding -- this
+                                              title had none, landing 4px to the left of the labels.
+                                              xl:pl-1 matches it without touching the field layout,
+                                              the card's own padding, or mobile/tablet. */}
+                                          <div className="text-xs font-semibold text-gray-900 xl:pl-1">{instanceLabel}</div>
                                           <div className="flex items-center gap-2">
                                             <button
                                               type="button"
@@ -15166,7 +16271,7 @@ export default function VsmeSectionClient() {
                                 </div>
                               ) : null}
 
-                              <div className="px-1 pt-1">
+                              <div className="px-1 pt-1 xl:px-0 xl:ml-[24px] xl:w-auto">
                                 <button
                                   type="button"
                                   onClick={() => { void addSubsidiaryInstance(); }}
@@ -15193,11 +16298,23 @@ export default function VsmeSectionClient() {
                             activeContextRoot === 'sites' ? 'border-[#1D6340] shadow-[0_0_0_3px_#E3F0E8]' : 'border-[#DFE5E1]',
                           ].join(' ')}
                         >
-                          <div className="flex items-center justify-between gap-2 border-b border-[#DFE5E1] px-1 pb-2">
+                          {/* Phase 1E (Sites axis correction): same correction as
+                              Subsidiaries above -- the standard QCard axis is 24px of
+                              ADDITIONAL margin beyond the card's own base padding, not
+                              24px total, so xl:ml-[24px] (not the Phase 1D xl:ml-3)
+                              lands on the real axis. Right edge unchanged at the
+                              container's own inner boundary (where the divider must
+                              end). This also reserves the icon(18)+gap(6) footprint for
+                              a future container-level status icon, left empty for now. */}
+                          <div className="flex items-center justify-between gap-2 border-b border-[#DFE5E1] px-1 pb-2 xl:px-0 xl:ml-[24px] xl:w-auto">
                             <div className="text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">{group.title}</div>
                           </div>
 
-                          <div className="px-1 text-xs leading-relaxed text-gray-500">
+                          {/* Phase 1E: symmetric guidance insets (xl:pr-[24px] mirrors
+                              xl:ml-[24px] on this same div), matching the standard QCard
+                              guidance treatment exactly -- see the matching Subsidiaries
+                              comment above. */}
+                          <div className="px-1 text-xs leading-relaxed text-gray-500 xl:px-0 xl:ml-[24px] xl:w-auto xl:pr-[24px]">
                             Add all your sites, such as your registered office, warehouses, or other locations where your company operates. If you have more than one site, use the “Add site” button.
                           </div>
 
@@ -15210,7 +16327,9 @@ export default function VsmeSectionClient() {
                           ) : siteInstances.length === 0 ? (
                             <div className="px-1 py-1 text-xs text-gray-500">No sites added yet.</div>
                           ) : (
-                            <div className="space-y-3">
+                            // Phase 1F: now also carries xl:pr-[24px] (see the matching
+                            // Subsidiaries comment above).
+                            <div className="space-y-3 xl:ml-[24px] xl:w-auto xl:pr-[24px]">
                               {siteInstances.map((instance, instanceIndex) => {
                                 const instanceLabel = `Site ${instanceIndex + 1}`;
                                 const instanceAnswers = siteAnswersByInstance[instance.id] ?? {};
@@ -15233,7 +16352,8 @@ export default function VsmeSectionClient() {
                                 return (
                                   <div key={instance.id} className="space-y-2 rounded border border-gray-200 bg-gray-50 px-2 py-2">
                                     <div className="flex items-center justify-between gap-2">
-                                      <div className="text-xs font-semibold text-gray-900">{instanceLabel}</div>
+                                      {/* Phase 1G: see the matching Subsidiaries comment above. */}
+                                      <div className="text-xs font-semibold text-gray-900 xl:pl-1">{instanceLabel}</div>
                                       <div className="flex items-center gap-2">
                                         {siteInstances.length > 1 ? (
                                           <button
@@ -15473,7 +16593,7 @@ export default function VsmeSectionClient() {
                             </div>
                           )}
 
-                          <div className="px-1 pt-1">
+                          <div className="px-1 pt-1 xl:px-0 xl:ml-[24px] xl:w-auto">
                             <button
                               type="button"
                               onClick={() => { void addSiteInstance(); }}
@@ -16127,8 +17247,6 @@ export default function VsmeSectionClient() {
                               title: String(q?.question_text ?? q?.title ?? 'Total Scope 1 + Scope 2 (location-based)'),
                               value: null,
                               unit: String(q?.unit ?? '').trim().toUpperCase(),
-                              state: 'missing' as const,
-                              warningKind: 'not-computable' as const,
                             };
                           }
                           if (code === 'TOTALGROSSMARKETBASEDSCOPE1ANDSCOPE2GHGEMISSIONS') {
@@ -16137,36 +17255,22 @@ export default function VsmeSectionClient() {
                               title: String(q?.question_text ?? q?.title ?? 'Total Scope 1 + Scope 2 (market-based)'),
                               value: null,
                               unit: String(q?.unit ?? '').trim().toUpperCase(),
-                              state: 'missing' as const,
-                              warningKind: 'not-computable' as const,
                             };
                           }
                           if (code === 'TOTALGROSSLOCATIONBASEDGHGEMISSIONS') {
-                            return {
-                              ...(b3ComputedTotalsModel.location123 ?? {
-                                questionId: String(q?.question_id ?? '').trim(),
-                                title: String(q?.question_text ?? q?.title ?? 'Total Scope 1 + Scope 2 + Scope 3 (location-based)'),
-                                value: null,
-                                unit: String(q?.unit ?? '').trim().toUpperCase(),
-                                state: 'missing' as const,
-                                warningKind: 'not-computable' as const,
-                              }),
-                              warningText: B3_SCOPE123_NOT_COMPUTABLE_TEXT,
-                              successText: B3_SCOPE123_LOCATION_COMPUTED_TEXT,
+                            return b3ComputedTotalsModel.location123 ?? {
+                              questionId: String(q?.question_id ?? '').trim(),
+                              title: String(q?.question_text ?? q?.title ?? 'Total Scope 1 + Scope 2 + Scope 3 (location-based)'),
+                              value: null,
+                              unit: String(q?.unit ?? '').trim().toUpperCase(),
                             };
                           }
                           if (code === 'TOTALGROSSMARKETBASEDGHGEMISSIONS') {
-                            return {
-                              ...(b3ComputedTotalsModel.market123 ?? {
-                                questionId: String(q?.question_id ?? '').trim(),
-                                title: String(q?.question_text ?? q?.title ?? 'Total Scope 1 + Scope 2 + Scope 3 (market-based)'),
-                                value: null,
-                                unit: String(q?.unit ?? '').trim().toUpperCase(),
-                                state: 'missing' as const,
-                                warningKind: 'not-computable' as const,
-                              }),
-                              warningText: B3_SCOPE123_NOT_COMPUTABLE_TEXT,
-                              successText: B3_SCOPE123_MARKET_COMPUTED_TEXT,
+                            return b3ComputedTotalsModel.market123 ?? {
+                              questionId: String(q?.question_id ?? '').trim(),
+                              title: String(q?.question_text ?? q?.title ?? 'Total Scope 1 + Scope 2 + Scope 3 (market-based)'),
+                              value: null,
+                              unit: String(q?.unit ?? '').trim().toUpperCase(),
                             };
                           }
                           return {
@@ -16174,15 +17278,17 @@ export default function VsmeSectionClient() {
                             title: String(q?.question_text ?? q?.title ?? 'Derived total'),
                             value: null,
                             unit: String(q?.unit ?? '').trim().toUpperCase(),
-                            state: 'missing' as const,
-                            warningKind: 'not-computable' as const,
                           };
                         });
 
-                        const intensityBranches = [b3IntensityModel.location, b3IntensityModel.market].filter(
+                        const intensityBranches = [
+                          b3IntensityModel.location,
+                          b3IntensityModel.market,
+                          b3IntensityModel.location123,
+                          b3IntensityModel.market123,
+                        ].filter(
                           (b): b is NonNullable<typeof b3IntensityModel.location> => Boolean(b?.questionId),
                         );
-                        const b1Href = `/${locale}/reports/${reportId}/sections/B1`;
                         const b3TotalDisplayUnit = 'tCO2e';
                         const b3IntensityDisplayUnit = 'tCO2e per 1 unit of turnover';
                         const fmtIntensity = (v: number) => formatNumericDisplay(v);
@@ -16232,13 +17338,27 @@ export default function VsmeSectionClient() {
                               </div>
                             ) : null}
 
+                            {b3EffectiveSyncState.status === 'failed' ? (
+                              <div className="mt-6 rounded-md border border-red-200 bg-red-50 p-3">
+                                <div className="text-xs text-red-700">{B3_SYNC_BANNER_TEXT[b3EffectiveSyncState.reason ?? 'initial_load']}</div>
+                                <button
+                                  type="button"
+                                  onClick={() => { if (reportId) void triggerB3Retry(reportId); }}
+                                  className="mt-1.5 rounded bg-red-600 px-2 py-1 text-xs font-medium text-white hover:bg-red-700"
+                                >
+                                  Retry
+                                </button>
+                              </div>
+                            ) : null}
+
                             {totalItems.length > 0 ? (
                               <div className="mt-6 pt-4 border-t border-gray-100">
                                 <div className="text-sm font-medium text-gray-800">Total GHG emissions</div>
                                 <ul className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-2 items-stretch">
                                   {totalItems.map((item, idx) => {
-                                    const isNa = item.questionId ? answersById[item.questionId]?.na === true : false;
-                                    const isSensitive = item.questionId ? answersById[item.questionId]?.omitted_sensitive === true : false;
+                                    const presentation = getB3DerivedPresentation(item, answersById, b3EffectiveSyncState.status);
+                                    const isNa = presentation.mode === 'na';
+                                    const isSensitive = presentation.mode === 'omitted';
                                     const totalOptionsOpen = item.questionId ? openQuestionOptionsId === item.questionId : false;
                                     const showTotalConfirm = item.questionId ? pendingSensitiveConfirmById[item.questionId] === true : false;
                                     const itemQuestion = item.questionId ? (allQuestions as any[]).find((q: any) => String(q?.question_id ?? '') === item.questionId) : null;
@@ -16299,7 +17419,7 @@ export default function VsmeSectionClient() {
                                             <div className="mt-2 flex items-center gap-2">
                                               <div className="flex-1 flex items-baseline gap-1.5 min-w-0">
                                                 <div className="text-base font-semibold text-gray-900">
-                                                  {item.value !== null ? formatNumericDisplay(item.value) : '—'}
+                                                  {presentation.mode === 'value' ? formatNumericDisplay(presentation.value) : '—'}
                                                 </div>
                                                 <span className="text-xs text-gray-500 shrink-0">
                                                   {b3TotalDisplayUnit}
@@ -16316,16 +17436,13 @@ export default function VsmeSectionClient() {
                                                 </div>
                                               ) : null}
                                             </div>
-                                            <div className={[
-                                              'mt-2 text-xs leading-relaxed',
-                                              item.warningKind === 'not-computable' ? 'text-amber-600' : 'text-slate-500',
-                                            ].join(' ')}>
-                                              {item.warningKind === 'not-computable'
-                                                ? ((item as any).warningText ?? 'Total Scope 1 + Scope 2 emissions cannot be calculated because Scope 1 or Scope 2 emissions are missing, zero, marked as Not applicable, or omitted. Please check Scope 1 and Scope 2 values above. If this total is not available for your report, you may mark this field as Not applicable.')
-                                                : item.value !== null
-                                                  ? ((item as any).successText ?? 'Computed from Scope 1 and Scope 2 values.')
-                                                  : 'Computed automatically once required source values are available.'}
-                                            </div>
+                                            {presentation.mode === 'syncing' ? (
+                                              <div className="mt-2 text-xs leading-relaxed text-amber-600">
+                                                {presentation.pending ? B3_SYNC_PENDING_CAPTION : B3_SYNC_FAILED_CAPTION}
+                                              </div>
+                                            ) : presentation.mode === 'missing' ? (
+                                              <div className="mt-2 text-xs leading-relaxed text-slate-500">{B3_TOTAL_NOT_YET_CALCULATED_TEXT}</div>
+                                            ) : null}
                                           </>
                                         )}
                                       </li>
@@ -16340,8 +17457,9 @@ export default function VsmeSectionClient() {
                                 <div className="text-sm font-medium text-gray-800">GHG emissions intensity</div>
                                 <ul className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-2 items-stretch">
                                   {intensityBranches.map((item, idx) => {
-                                    const isNa = item.questionId ? answersById[item.questionId]?.na === true : false;
-                                    const isSensitive = item.questionId ? answersById[item.questionId]?.omitted_sensitive === true : false;
+                                    const presentation = getB3DerivedPresentation(item, answersById, b3EffectiveSyncState.status);
+                                    const isNa = presentation.mode === 'na';
+                                    const isSensitive = presentation.mode === 'omitted';
                                     const intensityOptionsOpen = item.questionId ? openQuestionOptionsId === item.questionId : false;
                                     const showIntensityConfirm = item.questionId ? pendingSensitiveConfirmById[item.questionId] === true : false;
                                     const itemQuestion = item.questionId ? (allQuestions as any[]).find((q: any) => String(q?.question_id ?? '') === item.questionId) : null;
@@ -16399,11 +17517,11 @@ export default function VsmeSectionClient() {
                                         ) : (
                                           <>
                                             <div className="mt-2 flex items-end gap-2">
-                                              <div className={item.state === 'numeric' && item.value !== null
+                                              <div className={presentation.mode === 'value'
                                                 ? 'text-lg font-semibold leading-none text-slate-900'
                                                 : 'text-lg font-semibold leading-none text-slate-400'
                                               }>
-                                                {item.state === 'numeric' && item.value !== null ? fmtIntensity(item.value) : '—'}
+                                                {presentation.mode === 'value' ? fmtIntensity(presentation.value) : '—'}
                                               </div>
                                               {item.questionId ? (
                                                 <div className="ml-auto">
@@ -16416,18 +17534,12 @@ export default function VsmeSectionClient() {
                                                 </div>
                                               ) : null}
                                             </div>
-                                            {item.warningKind === 'missing-inputs' ? (
+                                            {presentation.mode === 'syncing' ? (
                                               <div className="mt-2 text-xs text-amber-600 leading-relaxed">
-                                                Intensity cannot be calculated because GHG emissions or Turnover (in{' '}
-                                                <Link href={b1Href} className="underline font-medium hover:text-amber-800">section B1</Link>
-                                                ) is missing, zero, marked as Not applicable, or omitted. Please check the GHG totals in this section and Turnover in section B1. If intensity is not available for your report, you may mark this field as Not applicable.
+                                                {presentation.pending ? B3_SYNC_PENDING_CAPTION : B3_SYNC_FAILED_CAPTION}
                                               </div>
-                                            ) : item.warningKind === 'zero-turnover' ? (
-                                              <div className="mt-2 text-xs text-amber-600 leading-relaxed">
-                                                Intensity cannot be calculated because Turnover (in{' '}
-                                                <Link href={b1Href} className="underline font-medium hover:text-amber-800">section B1</Link>
-                                                ) is 0. If your turnover is truly 0 for this reporting period, mark this field as N/A.
-                                              </div>
+                                            ) : presentation.mode === 'missing' ? (
+                                              <div className="mt-2 text-xs text-amber-600 leading-relaxed">{B3_INTENSITY_NOT_YET_CALCULATED_TEXT}</div>
                                             ) : (
                                               <div className="mt-2 text-xs text-slate-500 leading-relaxed">
                                                 <div>Computed as: GHG total ÷ Turnover (section B1).</div>
@@ -16704,7 +17816,14 @@ export default function VsmeSectionClient() {
                                     <span className="mr-1.5 flex w-[18px] shrink-0 items-center">
                                       <QuestionStatusIcon status={getQuestionStatus(a)} />
                                     </span>
-                                    <span className="mr-1.5 min-w-[2.25rem] shrink-0 text-[11px] font-medium leading-none text-gray-500">{runningIndex + idx + 1}/{total}</span>
+                                    {/* Phase 1C (B1): visible numbering removed at xl only -- hiding
+                                        this span (rather than deleting it) also removes its reserved
+                                        `mr-1.5 min-w-[2.25rem]` space from the flex row, so the title
+                                        now sits directly after the icon's own `mr-1.5` gap with no
+                                        separate regap needed. Mobile/tablet keep the number exactly as
+                                        before. Internal numbering (`runningIndex + idx + 1`) is computed
+                                        exactly as before -- only its visibility changed. */}
+                                    <span className="xl:hidden mr-1.5 min-w-[2.25rem] shrink-0 text-[11px] font-medium leading-none text-gray-500">{runningIndex + idx + 1}/{total}</span>
                                     <span>{String((q as any)?.question_text ?? (q as any)?.title ?? 'Untitled question')}</span>
                                   </div>
 
@@ -17022,7 +18141,18 @@ export default function VsmeSectionClient() {
                           activeContextRoot === 'subsidiaries' ? 'border-[#1D6340] shadow-[0_0_0_3px_#E3F0E8]' : 'border-[#DFE5E1]',
                         ].join(' ')}
                       >
-                        <div className="flex items-center justify-between gap-2 px-1 pb-2 text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C] border-b border-[#DFE5E1]">
+                        {/* Phase 1E (Subsidiaries axis correction, standalone-fallback
+                            path): corrected from the Phase 1D xl:ml-3 (12px) to the real
+                            standard-card axis, xl:ml-[24px] -- 24px of additional margin
+                            beyond the card's own base padding, not 24px total. Still
+                            explicitly gated to B1 only: this block's own outer padding is
+                            section-dependent (B1 uses the same px-3 as the grouped path
+                            above; other sections reusing this block use p-4), so applying
+                            these offsets outside B1 would misalign rather than fix it. */}
+                        <div className={[
+                          'flex items-center justify-between gap-2 px-1 pb-2 text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C] border-b border-[#DFE5E1]',
+                          normalizedSectionCode === 'B1' ? 'xl:px-0 xl:ml-[24px] xl:w-auto' : '',
+                        ].join(' ')}>
                           <div>Subsidiaries</div>
                           <button
                             type="button"
@@ -17033,11 +18163,17 @@ export default function VsmeSectionClient() {
                           </button>
                         </div>
 
-                        <div className="px-1 text-xs leading-relaxed text-gray-500">
+                        <div className={[
+                          'px-1 text-xs leading-relaxed text-gray-500',
+                          normalizedSectionCode === 'B1' ? 'xl:px-0 xl:ml-[24px] xl:w-auto xl:pr-[24px]' : '',
+                        ].join(' ')}>
                           If you report only for your own company, mark the subsidiaries fields as Not applicable. If your report includes subsidiaries, add them below and provide their details.
                         </div>
 
-                        <div className="space-y-3">
+                        {/* Phase 1F: now also carries xl:pr-[24px], still B1-gated
+                            (see the title row above and the matching grouped-path
+                            comment). */}
+                        <div className={['space-y-3', normalizedSectionCode === 'B1' ? 'xl:ml-[24px] xl:w-auto xl:pr-[24px]' : ''].join(' ')}>
                           {Array.from({ length: visibleSubsidiaryRows }).map((_, rowIndex) => {
                             const subsidiaryNumber = rowIndex + 1;
                             const isPersistedFirstRow = rowIndex === 0;
@@ -17047,7 +18183,11 @@ export default function VsmeSectionClient() {
                             return (
                               <div key={`subsidiary-row-${subsidiaryNumber}`} className="rounded border border-gray-200 bg-gray-50/60 px-2 py-2">
                                 <div className="flex items-center justify-between gap-2">
-                                  <div className="text-xs font-semibold text-gray-900">Subsidiary {subsidiaryNumber}</div>
+                                  {/* Phase 1G: see the matching comment on the grouped
+                                      Subsidiaries path above -- the inline field labels
+                                      below (rendered via renderQuestionCard's inlineRow
+                                      branch) carry their own pl-1. */}
+                                  <div className="text-xs font-semibold text-gray-900 xl:pl-1">Subsidiary {subsidiaryNumber}</div>
                                   {visibleSubsidiaryRows > 1 ? (
                                     <button
                                       type="button"
@@ -17162,22 +18302,37 @@ export default function VsmeSectionClient() {
                             its own fixed track). items-start (unchanged) already anchors every
                             column to the top of the first text line; the per-column pt-0.5
                             nudges are dropped in favor of that, for the same reason. */}
-                        <div className="grid grid-cols-[18px_auto_minmax(0,1fr)_36px] gap-x-1.5 items-start">
+                        {/* Phase 1D (NACE axis correction): the Phase 1C fix hid the
+                            number span but kept the 4-column template, so the now-empty
+                            "auto" column still contributed its own two surrounding
+                            gap-x-1.5 gaps (12px) between the icon and the title -- 6px
+                            more than the standard 24px axis (icon 18 + one 6px gap). At
+                            xl, the template drops to 3 columns (icon / title / menu) and
+                            the title/menu columns shift down one slot to match, so the
+                            number's column -- not just its content -- is fully gone from
+                            the layout, landing exactly on 24px. Mobile/tablet keep the
+                            original 4-column template and the visible number. */}
+                        <div className="grid grid-cols-[18px_auto_minmax(0,1fr)_36px] xl:grid-cols-[18px_minmax(0,1fr)_36px] gap-x-1.5 items-start">
                           <div className="col-start-1 row-start-1 flex w-[18px] shrink-0 items-center">
                             <QuestionStatusIcon status={getQuestionStatus(naceAnswer)} />
                           </div>
-                          <div className="col-start-2 row-start-1">
+                          <div className="col-start-2 row-start-1 xl:hidden">
                             <span className="text-[11px] font-medium leading-none text-gray-500 whitespace-nowrap">{naceQuestionIndex + 1}/{total}</span>
                           </div>
-                          <div className="col-start-3 row-start-1 min-w-0">
+                          <div className="col-start-3 row-start-1 min-w-0 xl:col-start-2">
                             <span className="text-sm font-medium text-gray-800">{naceQuestionText}</span>
                           </div>
-                          <div className="col-start-4 row-start-1 flex items-center justify-end">
+                          <div className="col-start-4 row-start-1 flex items-center justify-end xl:col-start-3">
                             {naceQuestionOptionsMenu}
                           </div>
                         </div>
 
-                        <div className="w-full border-t border-gray-100 pt-2 pl-[52px]">
+                        {/* Phase 1D: body indent now matches the exact standard-card
+                            content axis (icon 18 + one 6px gap = 24), now that the
+                            3-column xl template above removes the number's column
+                            entirely rather than leaving it collapsed-but-present.
+                            Mobile/tablet keep pl-[52px]. */}
+                        <div className="w-full border-t border-gray-100 pt-2 pl-[52px] xl:pl-[24px]">
                           {isNaceSensitive ? (
                               <div className="mt-1 text-xs font-medium text-amber-700">Omitted due to sensitive/confidential information</div>
                             ) : (
@@ -17290,6 +18445,18 @@ export default function VsmeSectionClient() {
                         {renderedGroups}
                         {renderedSubsidiariesBlock}
                         {renderedStandalone}
+                        {b3EffectiveSyncState.status === 'failed' ? (
+                          <div className="mx-auto mt-4 max-w-[640px] rounded-md border border-red-200 bg-red-50 p-3">
+                            <div className="text-xs text-red-700">{B3_SYNC_BANNER_TEXT[b3EffectiveSyncState.reason ?? 'initial_load']}</div>
+                            <button
+                              type="button"
+                              onClick={() => { if (reportId) void triggerB3Retry(reportId); }}
+                              className="mt-1.5 rounded bg-red-600 px-2 py-1 text-xs font-medium text-white hover:bg-red-700"
+                            >
+                              Retry
+                            </button>
+                          </div>
+                        ) : null}
                       </>
                     );
                   }
@@ -18180,7 +19347,11 @@ export default function VsmeSectionClient() {
                               }));
                               void saveAnswer(questionId, question.answer_type, v);
                             }}
-                            className="h-8 w-[128px] rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
+                            // Narrowed from 128px to fit the redesigned column budget
+                            // (~94px content width inside a 110px column with px-2
+                            // padding) -- "Yes"/"No"/the placeholder all still fit
+                            // comfortably at this width.
+                            className="h-8 w-[94px] rounded border border-gray-300 bg-white px-2 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                           >
                             <option value="">— Select —</option>
                             <option value="true">Yes</option>
@@ -18203,16 +19374,23 @@ export default function VsmeSectionClient() {
                       const answerStatePolicy = getAnswerStatePolicy(parentQuestion);
 
                       return (
-                        <div className="relative flex items-center justify-end gap-2" data-question-options-root>
-                          {!isSensitive ? (
-                            <NaToggle
-                              allowed={answerStatePolicy.allowNa}
-                              checked={isNa}
-                              onChange={(nextChecked) => void toggleNA(questionId, nextChecked)}
-                            />
-                          ) : <span className="text-xs text-gray-400">—</span>}
-
+                        // Layout refinement: a single AnswerStateActions call (both allowNa
+                        // and allowOmit together) reuses the exact stacked grid the standard
+                        // QCard controls column already uses -- "Not applicable" above
+                        // "Omit", one shared right-aligned switch column -- instead of the
+                        // previous standalone NaToggle + Omit-only AnswerStateActions placed
+                        // side by side, which is what consumed the extra horizontal width.
+                        // naDisabled={isSensitive} replaces the previous dash-instead-of-toggle
+                        // treatment while Omitted: the toggle now greys out rather than
+                        // disappearing, matching how every standard QCard already represents
+                        // this same state (isReadOnly -> naDisabled), so this is a consistency
+                        // fix, not a new behaviour.
+                        <div className="relative flex justify-end" data-question-options-root>
                           <AnswerStateActions
+                            allowNa={answerStatePolicy.allowNa}
+                            isNa={isNa}
+                            naDisabled={isSensitive}
+                            onToggleNa={(nextChecked) => void toggleNA(questionId, nextChecked)}
                             allowOmit={answerStatePolicy.allowOmit}
                             isOmitted={isSensitive}
                             onToggleOmit={() => {
@@ -18222,7 +19400,6 @@ export default function VsmeSectionClient() {
                               }
                               void toggleSensitive(questionId, !isSensitive);
                             }}
-                            showNa={false}
                           />
 
                           {answerStatePolicy.allowOmit && showSensitiveConfirm ? (
@@ -18250,36 +19427,91 @@ export default function VsmeSectionClient() {
                       );
                     };
 
+                    // Default container context (interim, approved UX decision): derived
+                    // from the actual first rendered topic row (topicRows is already
+                    // sorted by parentOrder/title) rather than hardcoded -- `null` only
+                    // when no topic row has a resolvable parent question, in which case
+                    // activateGroupedContainer's existing null-default behavior (no-op on
+                    // a neutral click) is retained unchanged.
+                    const b2FirstTopicParentId = String(topicRows[0]?.parent?.question_id ?? '').trim() || null;
+
                     const policyPilotBlock = topicRows.length > 0 ? (
-                      <div className="relative left-1/2 w-[min(940px,calc(100vw-2rem))] max-w-4xl -translate-x-1/2 space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2 xl:left-0 xl:translate-x-0 xl:w-[min(896px,calc(100vw-380px))] 2xl:w-[660px]">
-                        <div className="px-1 pb-2 border-b border-[#DFE5E1]">
+                      // Layout refinement: the previous breakout sizing
+                      // (left-1/2 w-screen ... -translate-x-1/2, up to 940px)
+                      // existed to give the old, wider column set (852px) room
+                      // outside the normal 640px-constrained column -- at 2xl
+                      // it still capped to 660px, which is already only
+                      // marginally wider than the standard 640px card, while
+                      // the table's own column widths (852px total) exceeded
+                      // even that, and `md:overflow-visible` let the excess
+                      // bleed out of the card rather than scroll or clip,
+                      // which is the confirmed cause of the regression.
+                      // Aligning this card to the same `mx-auto max-w-[640px]`
+                      // shell every other standard B1/B2 card already uses,
+                      // combined with the new column budget below (sum
+                      // 616px, fitting inside 640 - 24px padding = 616px
+                      // inner width), removes the need for a breakout
+                      // entirely.
+                      <div
+                        data-active-context-root="b2-policies"
+                        onClick={(e) => activateGroupedContainer(e, b2FirstTopicParentId)}
+                        onFocusCapture={(e) => activateGroupedContainer(e, b2FirstTopicParentId)}
+                        className={[
+                          'mx-auto max-w-[640px] space-y-1.5 rounded-[10px] border bg-white px-3 pt-3 pb-2 transition-colors duration-150',
+                          activeContextRoot === 'b2-policies' ? 'border-[#1D6340] shadow-[0_0_0_3px_#E3F0E8]' : 'border-[#DFE5E1]',
+                        ].join(' ')}
+                      >
+                        {/* Follow-up correction: the previous xl:pl-[24px] reused the
+                            standard QCard's icon-reserving axis, but this table never
+                            shows a status icon -- that extra 24px was exactly the
+                            "unnecessary indentation reserved for a status icon" this
+                            revision removes. The title/helper text now align with the
+                            actual left edge of the Topic column's own content instead:
+                            the table starts at this card's own 12px (px-3) padding edge
+                            (not further indented, see the table wrapper below), and each
+                            topic cell adds its own 8px (px-2) -- so xl:pl-2 (8px) here,
+                            on top of the same card padding, lands this header exactly
+                            on that same edge. Mobile/tablet keep the existing px-1. */}
+                        <div className="px-1 pb-2 xl:pl-2 xl:pb-[10px] border-b border-[#DFE5E1]">
                           <div className="text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Sustainability policies and practices</div>
-                          <div className="mt-1 text-xs text-gray-500">
+                          <div className="mt-1 text-xs leading-5 text-gray-500">
                             Indicate whether your company has policies, practices, or initiatives related to each sustainability topic. If yes, provide additional details.
                           </div>
-                          <div className="mt-1 text-xs text-gray-500">
+                          <div className="mt-1 text-xs leading-5 text-gray-500">
                             Answer "Policies or practices?" first. Additional details appear when "Yes" is selected.
                           </div>
                         </div>
 
                         <div className="overflow-x-auto md:overflow-visible">
                           <table className="w-full table-fixed border-separate border-spacing-0 text-left text-xs text-gray-900">
+                            {/* Column budget (inner width 616px = 640 card - 24px px-3
+                                padding): Topic 136 (flexible remainder) + 3 x 110
+                                (dropdown column, ~94px select + px-2 padding) + 150
+                                (stacked controls, same reservation the standard QCard
+                                controls column already uses) = 616. */}
                             <colgroup>
-                              <col className="w-[200px]" />
-                              <col className="w-[154px]" />
-                              <col className="w-[154px]" />
-                              <col className="w-[154px]" />
-                              <col className="w-[190px]" />
+                              <col className="w-[136px]" />
+                              <col className="w-[110px]" />
+                              <col className="w-[110px]" />
+                              <col className="w-[110px]" />
+                              <col className="w-[150px]" />
                             </colgroup>
                             <thead>
                               <tr>
-                                <th className="px-2 py-2 text-xs font-semibold text-gray-600 border-b border-gray-200">
-                                  <div className="pl-[3.5rem]">Topic</div>
-                                </th>
+                                {/* Numbering column/offset removed -- the Topic header and
+                                    topic names below now share the same left edge (px-2,
+                                    no extra indent). Internal numbering (b2NumberByQuestionId)
+                                    is untouched; only this visible span and its reserved
+                                    space are gone. */}
+                                {/* Unified to text-gray-700 across all four headers -- previously
+                                    gray-600/700/500/500/600, an unintentional visual hierarchy
+                                    between parent and dependent columns that didn't reflect any
+                                    real distinction. */}
+                                <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Topic</th>
                                 <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Policies or practices?</th>
-                                <th className="px-2 py-2 text-xs font-semibold text-gray-500 border-b border-gray-200">Publicly available?</th>
-                                <th className="px-2 py-2 text-xs font-semibold text-gray-500 border-b border-gray-200">Includes targets?</th>
-                                <th className="px-2 py-2 text-xs font-semibold text-gray-600 border-b border-gray-200"></th>
+                                <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Publicly available?</th>
+                                <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Includes targets?</th>
+                                <th className="pl-2 pr-0 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200"></th>
                               </tr>
                             </thead>
                             <tbody>
@@ -18291,17 +19523,26 @@ export default function VsmeSectionClient() {
                                 const parentIsOmitted = parentAnswer.omitted_sensitive === true;
                                 const parentBool = parentAnswer.value_boolean === true;
                                 const childCellsActive = !parentIsNa && !parentIsOmitted && parentBool;
-                                const parentNumber = parentId ? (b2NumberByQuestionId[parentId] ?? null) : null;
 
                                 return (
-                                  <tr key={`b2-policy-topic-${row.topicKey}`} className="align-middle hover:bg-gray-50 transition-colors">
+                                  // Row-level Guidance context (final): data-question-id lives on
+                                  // the <tr> ONLY -- the per-cell overrides on the two dependent
+                                  // dropdowns (previously each carrying their own, more specific
+                                  // data-question-id) are removed so every field in this row,
+                                  // including Not applicable/Omit, resolves to the SAME topic_parent
+                                  // question via target.closest() in activateGroupedContainer. This
+                                  // is what makes moving between fields in the same row a no-op for
+                                  // activeQuestionId (same value in -> React bails out of the
+                                  // re-render/effect-rerun entirely), so Guidance position and the
+                                  // composer draft are both naturally undisturbed; it's also what
+                                  // the row-level positioning exception below relies on (the <tr>'s
+                                  // own data-question-id now always equals activeQuestionId whenever
+                                  // any field in this row is active). The dropdowns' own question_id
+                                  // values (row.publiclyAvailable/row.targets) are untouched for
+                                  // answering/persistence -- only this DOM marker moved.
+                                  <tr key={`b2-policy-topic-${row.topicKey}`} data-question-id={parentId || undefined} className="align-middle hover:bg-gray-50 transition-colors">
                                     <td className="px-2 py-2 border-b border-gray-200 font-medium text-gray-900 whitespace-normal break-words">
-                                      <div className="flex items-baseline gap-2">
-                                        <span className="min-w-[3rem] shrink-0 text-[10px] font-normal leading-none text-gray-400">
-                                          {parentNumber ? `${parentNumber}/${b2ActiveTotal}` : `—/${b2ActiveTotal}`}
-                                        </span>
-                                        <span>{row.topicTitle}</span>
-                                      </div>
+                                      {row.topicTitle}
                                     </td>
                                     <td className="px-2 py-2 border-b border-gray-200 align-middle">
                                       {renderB2BooleanCell(parentQuestion, true)}
@@ -18312,7 +19553,12 @@ export default function VsmeSectionClient() {
                                     <td className="px-2 py-2 border-b border-gray-200 align-middle">
                                       {renderB2BooleanCell(row.targets, childCellsActive)}
                                     </td>
-                                    <td className="px-2 py-2 border-b border-gray-200 align-middle">
+                                    {/* pr-0 (not px-2): the switch's own right edge should land on
+                                        the table's right edge, which (since the table is not
+                                        further indented, see the wrapper above) is the card's own
+                                        right padding edge -- the same right edge the standard
+                                        QCard's controls column aligns its switches against. */}
+                                    <td className="pl-2 pr-0 py-2 border-b border-gray-200 align-middle">
                                       {renderB2PolicyRowStateCell(parentQuestion)}
                                     </td>
                                   </tr>
@@ -18443,6 +19689,8 @@ export default function VsmeSectionClient() {
                     const updateB4Row = (rowId: string, patch: Partial<B4PollutantRow>) => {
                       setB4Rows((prev) => prev.map((row) => (row.id === rowId ? { ...row, ...patch } : row)));
                     };
+
+                    const supabase = createSupabaseBrowserClient();
 
                     // Add a local draft B4 row; the repeatable instance is created lazily on first real save
                     const createNewPollutant = () => {
@@ -18787,17 +20035,37 @@ export default function VsmeSectionClient() {
                     <div className="rounded-lg border border-emerald-200 bg-emerald-50/40 p-4">
                       <div className="text-sm font-semibold text-gray-900">Total Scope 1 + Scope 2 emissions</div>
                       <div className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-2">
-                        {[b3ComputedTotalsModel.location, b3ComputedTotalsModel.market].filter(Boolean).map((item: any, idx) => (
-                          <div key={`b3-fallback-computed-${idx}`} className="p-2">
-                            <div className="text-sm font-semibold text-gray-900">{item.title}</div>
-                            <div className="mt-1 flex items-center gap-2">
-                              <div className="flex-1 px-3 py-2 border border-gray-300 rounded bg-gray-50 text-lg font-semibold text-emerald-700">
-                                {item.value !== null ? formatNumericDisplay(item.value) : '—'}
-                              </div>
-                              {item.unit ? <span className="text-xs text-gray-500 shrink-0">{item.unit}</span> : null}
+                        {[b3ComputedTotalsModel.location, b3ComputedTotalsModel.market].filter(Boolean).map((item: any, idx) => {
+                          // Same shared presentation helper as the desktop
+                          // emissions-group card: Omitted and N/A take
+                          // precedence over any preserved-but-hidden
+                          // numeric value, and a pending/failed sync
+                          // suppresses the number rather than risk
+                          // showing something stale.
+                          const presentation = getB3DerivedPresentation(item, answersById, b3EffectiveSyncState.status);
+                          return (
+                            <div key={`b3-fallback-computed-${idx}`} className="p-2">
+                              <div className="text-sm font-semibold text-gray-900">{item.title}</div>
+                              {presentation.mode === 'omitted' ? (
+                                <div className="mt-1 text-xs font-medium text-amber-700">Omitted due to sensitive/confidential information</div>
+                              ) : presentation.mode === 'na' ? (
+                                <div className="mt-1 text-xs text-gray-700 font-medium">Marked as Not applicable (answer preserved)</div>
+                              ) : (
+                                <div className="mt-1 flex items-center gap-2">
+                                  <div className="flex-1 px-3 py-2 border border-gray-300 rounded bg-gray-50 text-lg font-semibold text-emerald-700">
+                                    {presentation.mode === 'value' ? formatNumericDisplay(presentation.value) : '—'}
+                                  </div>
+                                  {item.unit ? <span className="text-xs text-gray-500 shrink-0">{item.unit}</span> : null}
+                                </div>
+                              )}
+                              {presentation.mode === 'syncing' ? (
+                                <div className="mt-1 text-xs text-amber-600">
+                                  {presentation.pending ? B3_SYNC_PENDING_CAPTION : B3_SYNC_FAILED_CAPTION}
+                                </div>
+                              ) : null}
                             </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   </div>
@@ -20263,10 +21531,31 @@ export default function VsmeSectionClient() {
               boundary (global header + section header bar height), never a
               moving value -- see the alignment effect above for why. */}
           <div style={{ height: contextPanelSpacerPx }} aria-hidden="true" />
+          {/* Guidance panel positioning (final): sticky only applies in
+              Mode A (no active question) -- the panel stays pinned at
+              contextPanelStickyTopPx below the sticky section header,
+              aligned by the spacer above with the first card/container
+              (see the effect above). In Mode B (a question is active), the
+              panel is deliberately NOT sticky: it sits in normal document
+              flow at the position the spacer already places it (aligned
+              with the active card/context-root), so it scrolls together
+              with that card -- including fully off-screen and back -- the
+              same way any other normal-flow content does. This is the only
+              thing that changed from the Guidance panel visual refinement:
+              radius, the flex-column/overflow-hidden structure (so the
+              height cap still reaches the scroll-region/footer split
+              inside), and contextPanelMaxHeightPx itself are unchanged and
+              still apply in both modes. */}
           <div
             ref={rightPanelCardRef}
-            className="2xl:sticky 2xl:rounded-lg 2xl:border 2xl:border-gray-200 2xl:bg-white 2xl:px-4 2xl:py-4"
-            style={{ top: contextPanelStickyTopPx }}
+            className={[
+              '2xl:flex 2xl:flex-col 2xl:overflow-hidden 2xl:rounded-[10px] 2xl:border 2xl:border-gray-200 2xl:bg-white',
+              activeQuestionId ? '' : '2xl:sticky',
+            ].join(' ')}
+            style={{
+              top: activeQuestionId ? undefined : contextPanelStickyTopPx,
+              maxHeight: contextPanelMaxHeightPx ?? undefined,
+            }}
           >
             <RightContextPanel question={activeQuestionForPanel} />
           </div>
