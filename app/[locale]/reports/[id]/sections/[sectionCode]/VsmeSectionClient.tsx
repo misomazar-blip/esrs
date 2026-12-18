@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useLayoutEffect, useMemo, useState, useCallback, useRef, useSyncExternalStore } from 'react';
+import type { ReactNode } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { createPortal } from 'react-dom';
@@ -16,6 +17,9 @@ import { getAnswerStatePolicy } from '@/lib/vsme/answerStatePolicy';
 import { NaToggle, OmitMenuAction, AnswerStateActions } from '@/components/vsme/AnswerStateControls';
 import { RightContextPanel } from '@/components/vsme/RightContextPanel';
 import { QuestionStatusIcon, getQuestionStatus } from '@/components/vsme/QuestionStatusIcon';
+import type { QuestionStatus } from '@/components/vsme/QuestionStatusIcon';
+import { B3DerivedGroup } from '@/components/vsme/b3/B3DerivedGroups';
+import type { B3DerivedGroupView, B3DerivedMetricView, B3DerivedSubCardView } from '@/components/vsme/b3/B3DerivedGroups';
 
 const b4PollutantInputStyle = {
   height: '2rem',
@@ -8444,6 +8448,7 @@ export default function VsmeSectionClient() {
       if (deleteError) throw deleteError;
 
       setAnswersById((prev) => ({
+        ...prev,
         [questionId]: {
           ...(prev[questionId] ?? {}),
           value_text: '',
@@ -9538,6 +9543,10 @@ export default function VsmeSectionClient() {
   const targetSectionCode = String(cta?.continue_section_code || cta?.suggested_section_code || '').toUpperCase();
   const targetSectionTitle = VSME_SECTION_META[targetSectionCode]?.title || targetSectionCode;
 
+  // B3 Energy only (every caller is in the B3 Energy card). Phase 3B: at
+  // xl the unit uses the same typography/colour as the other numeric units
+  // in B3 (tCO2e: text-xs, normal weight, gray-400); below xl unchanged.
+  const b3EnergyUnitClassName = 'text-[11px] font-medium text-slate-400 whitespace-nowrap shrink-0 xl:text-xs xl:font-normal xl:text-gray-400';
   const renderTotalValueWithUnit = (
     content: any,
     options?: { shellClassName?: string; unitLabel?: string },
@@ -9549,7 +9558,7 @@ export default function VsmeSectionClient() {
         <div className={`flex-1 min-w-0 px-2 py-1 rounded border border-gray-300 ${shellClassName}`}>
           {content}
         </div>
-        {unitLabel ? <span className="text-[11px] font-medium text-slate-400 whitespace-nowrap shrink-0">{unitLabel}</span> : null}
+        {unitLabel ? <span className={b3EnergyUnitClassName}>{unitLabel}</span> : null}
       </div>
     );
   };
@@ -14251,6 +14260,17 @@ export default function VsmeSectionClient() {
       numericUnitClassName?: string;
       alignInputRow?: boolean;
       /**
+       * B3 visual redesign (Phase 1), compact cards only, opt-in -- only the
+       * B3 source GHG questions pass it, every other caller is unaffected.
+       * At the xl breakpoint only: shows the standard status icon, hides the
+       * visible question number, indents content to the 24px question axis
+       * and moves the Omit switch from the header into the answer row next
+       * to N/A ('row' = Scope 1/3 full width, 'column' = Scope 2 columns
+       * with the switch row below the input). Below xl nothing changes.
+       * Purely presentational: same toggles, callbacks and policy.
+       */
+      b3DesktopLayout?: 'row' | 'column';
+      /**
        * Phase 5E.2: for a card rendered inside one of the B1 active-container
        * blocks (Company Information / NACE / Sites / Subsidiaries), where the
        * OUTER container already gets the active border/halo. Suppresses this
@@ -14278,6 +14298,8 @@ export default function VsmeSectionClient() {
     const inlineStateKey = String(options?.inlineStateKey ?? '').trim();
     const isInlineUiOnly = inlineRow && inlineStateKey.length > 0;
     const naInInputRow = options?.naInInputRow === true;
+    const b3DesktopLayout = isCompact ? (options?.b3DesktopLayout ?? null) : null;
+    const isB3DesktopColumn = b3DesktopLayout === 'column';
     const numericUnitClassName = options?.numericUnitClassName ?? 'ml-2 text-sm font-normal text-gray-600 shrink-0';
     const isB1CompanySizeCard = (normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2' || normalizedSectionCode === 'B6') && noLeftAccent && !isCompact;
     const questionTextClass = isCompact ? 'text-sm font-semibold' : 'text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium';
@@ -14377,7 +14399,9 @@ export default function VsmeSectionClient() {
     // stays byte-identical to today (no icon there, same as before this phase).
     const showStatusIcon = normalizedSectionCode === 'B1' || isEligibleStandardCard;
     const statusIconDesktopOnly = normalizedSectionCode !== 'B1' && isEligibleStandardCard;
-    const questionStatusForIcon = showStatusIcon ? getQuestionStatus(a) : null;
+    // B3 redesign: the opt-in B3 compact cards resolve the same status with
+    // the same resolver (icon shown at xl only, see the compact header).
+    const questionStatusForIcon = (showStatusIcon || b3DesktopLayout !== null) ? getQuestionStatus(a) : null;
     // Phase 1C (A2 -- switch vertical-alignment root cause): this margin used
     // to live only on the input-type wrapper div inside the answer row's
     // content column, with nothing matching it on the controls column. Since
@@ -14545,6 +14569,37 @@ export default function VsmeSectionClient() {
         menuLabel="Question options"
       />
     ) : null;
+
+    // B3 redesign (opt-in, xl only): the answer-row switch group for the B3
+    // source questions -- `Not applicable | Omit`. Reuses the existing
+    // answerStateToggle (N/A, naDisabled while Omitted exactly as on
+    // standard QCards) and the existing questionOptionsMenu element (Omit,
+    // same callback and confirm flow). The header copy of the Omit switch is
+    // `xl:hidden` and this copy is `hidden xl:flex`, so exactly one is ever
+    // displayed (display:none removes the other from focus order and the
+    // accessibility tree); both share the single card-level confirm overlay.
+    // Phase 2.1: where policy disallows N/A, the desktop B3 row shows the
+    // existing standalone NaToggle in its policy-disabled variant (inert,
+    // aria-disabled, existing "cannot be marked as N/A" tooltip) -- the same
+    // treatment Total energy consumption already had. xl only (display:none
+    // below xl, where the control stays hidden as before). onChange is a
+    // no-op: NaToggle already blocks policy-disabled changes, and this keeps
+    // a policy-disallowed N/A mutation impossible from this control.
+    const b3DesktopPolicyDisabledNa = (
+      <span className="hidden xl:inline-flex">
+        <NaToggle allowed={false} checked={isNa} onChange={() => {}} />
+      </span>
+    );
+    const renderB3DesktopControls = (naNode: ReactNode) => (
+      <div className={['shrink-0 flex items-center gap-4', isB3DesktopColumn ? 'xl:self-end xl:mt-2' : ''].filter(Boolean).join(' ')}>
+        {answerStatePolicy.allowNa ? naNode : b3DesktopPolicyDisabledNa}
+        {questionOptionsMenu ? <div className="hidden xl:flex items-center">{questionOptionsMenu}</div> : null}
+      </div>
+    );
+    // Keeps the switch rows of the two Scope 2 columns aligned when one of
+    // them shows a state message (which, unlike the input, has no saving
+    // row below it). Inert spacer, xl only.
+    const b3DesktopSavingRowSpacer = <div aria-hidden="true" className="hidden xl:block mt-1 h-4" />;
 
     // Phase 3: combined NA+Omit stack for the default (non-compact) card
     // layout, placed beside the answer/input area instead of split between
@@ -14964,6 +15019,19 @@ export default function VsmeSectionClient() {
     // guidance and every full-width helper/state message so none of them
     // extend under the reserved controls column (root cause A).
     const contentBoundaryClass = isEligibleStandardCard ? 'xl:pr-[162px]' : '';
+    // B3 redesign (final): active highlight for the opt-in B3 source
+    // questions at xl -- the existing active border colour (#1D6340) and
+    // halo (#E3F0E8), drawn by a pointer-events-none ::before overlay 8px
+    // outside the question area (title, helper, input, switches and the
+    // reserved saving row), so selection never changes layout. Shown only
+    // while this question is activeQuestionId. Top offset: the Scope 1
+    // shell has no top padding (xl:pt-0), the Scope 2/3 shells keep 8px.
+    const b3DesktopActiveHighlightClass = b3DesktopLayout !== null && isActiveCard
+      ? [
+          'xl:before:pointer-events-none xl:before:absolute xl:before:-inset-x-2 xl:before:bottom-0 xl:before:rounded-[10px] xl:before:border xl:before:border-[#1D6340] xl:before:shadow-[0_0_0_3px_#E3F0E8]',
+          (compactShellClassName ?? '').includes('xl:pt-0') ? 'xl:before:-top-2' : 'xl:before:top-0',
+        ].join(' ')
+      : '';
 
     return (
       <li
@@ -14975,7 +15043,7 @@ export default function VsmeSectionClient() {
             ? (compactShellClassName ?? 'h-full flex flex-col p-2 transition-colors')
             : ['rounded-[10px]', 'border', cardPaddingClass, cardBorderShadowClass, cardBgTextClass].join(' '),
           isCompact ? (isNa ? 'text-slate-500' : 'text-gray-900') : '',
-        ].join(' ')}
+        ].join(' ') + (b3DesktopActiveHighlightClass ? ` ${b3DesktopActiveHighlightClass}` : '')}
         onClick={() => setActiveQuestionId(questionId)}
         onFocusCapture={() => setActiveQuestionId(questionId)}
       >
@@ -14992,16 +15060,23 @@ export default function VsmeSectionClient() {
                       <QuestionStatusIcon status={questionStatusForIcon} />
                     </span>
                   ) : null}
+                  {!showStatusIcon && b3DesktopLayout !== null && questionStatusForIcon ? (
+                    // B3 redesign: xl-only status icon, top-aligned with the
+                    // first title line (18px icon + 6px gap = 24px axis).
+                    <span className="mr-1.5 hidden xl:flex mt-[2px] w-[18px] shrink-0 items-center self-start">
+                      <QuestionStatusIcon status={questionStatusForIcon} />
+                    </span>
+                  ) : null}
                   {!hideProgressCounter ? (
-                    <span className={[numberTextClass, isActiveCard ? 'text-[#1D6340]' : 'text-[#566059]'].join(' ')}>{idx + 1}/{total}</span>
+                    <span className={[numberTextClass, isActiveCard ? 'text-[#1D6340]' : 'text-[#566059]', b3DesktopLayout !== null ? 'xl:hidden' : ''].filter(Boolean).join(' ')}>{idx + 1}/{total}</span>
                   ) : null}
                   {!hideQuestionTitle && (
-                    <span className={[questionTextClass, isNa ? 'text-slate-600' : 'text-[#19201C]'].join(' ')}>
+                    <span className={[questionTextClass, isNa ? 'text-slate-600' : 'text-[#19201C]', b3DesktopLayout !== null ? 'xl:text-[15px] xl:leading-[22px] xl:font-medium' : ''].filter(Boolean).join(' ')}>
                       {renderedQuestionText}
                     </span>
                   )}
                 </div>
-                <div className="flex items-center gap-2">
+                <div className={['flex items-center gap-2', b3DesktopLayout !== null ? 'xl:hidden' : ''].filter(Boolean).join(' ')}>
                   {questionOptionsMenu}
                   {!isSensitive && !naInInputRow ? answerStateToggle : null}
                 </div>
@@ -15037,7 +15112,7 @@ export default function VsmeSectionClient() {
             // resolves to fill the remaining space of its containing box,
             // so the original right edge is preserved with no separate
             // width calculation needed.
-            isEligibleStandardCard ? 'w-full xl:w-auto xl:ml-[24px]' : 'w-full',
+            (isEligibleStandardCard || b3DesktopLayout !== null) ? 'w-full xl:w-auto xl:ml-[24px]' : 'w-full',
             !isCompact && !hideTopRow
               ? (isEligibleStandardCard
                   ? 'border-t border-[#DFE5E1] pt-3 xl:pt-[10px] xl:mt-[10px]'
@@ -15067,7 +15142,7 @@ export default function VsmeSectionClient() {
             ) : null}
 
             {isSensitive && !isEligibleStandardCard ? (
-              <div className={[`${isCompact ? 'mt-2' : `${isB1CompanySizeCard ? 'mt-1' : 'mt-2'}`} text-xs font-medium text-amber-700`, contentBoundaryClass].join(' ')}>
+              <div className={[`${isCompact ? 'mt-2' : `${isB1CompanySizeCard ? 'mt-1' : 'mt-2'}`} text-xs font-medium text-amber-700`, contentBoundaryClass, b3DesktopLayout !== null ? 'xl:hidden' : ''].filter((c, i) => i < 2 || c).join(' ')}>
                 Omitted due to sensitive/confidential information
               </div>
             ) : null}
@@ -15080,10 +15155,26 @@ export default function VsmeSectionClient() {
 
             {isCompact ? (
               isNa ? (
+                b3DesktopLayout !== null ? (
+                  // B3 redesign: same message and N/A switch; at xl the
+                  // message takes the input's place and the switch group
+                  // (N/A + Omit) stays where it is for an answered value.
+                  <>
+                    <div className={[
+                      `${alignInputRow ? 'mt-auto' : 'mt-2 xl:mt-1.5'} flex items-center gap-3`,
+                      isB3DesktopColumn ? 'xl:flex-col xl:items-stretch xl:gap-0' : 'xl:gap-6',
+                    ].join(' ')}>
+                      <span className={['text-xs text-gray-700 font-medium flex-1 xl:min-h-9 xl:flex xl:items-center', isB3DesktopColumn ? 'xl:flex-none' : ''].filter(Boolean).join(' ')}>Marked as Not applicable (answer preserved)</span>
+                      {renderB3DesktopControls(naInInputRow && !isSensitive ? answerStateToggle : null)}
+                    </div>
+                    {b3DesktopSavingRowSpacer}
+                  </>
+                ) : (
                 <div className={`${alignInputRow ? 'mt-auto' : (isCompact ? 'mt-2' : `${isB1CompanySizeCard ? 'mt-1' : 'mt-2'}`)} flex items-center gap-3`}>
                   <span className="text-xs text-gray-700 font-medium flex-1">Marked as Not applicable (answer preserved)</span>
                   {naInInputRow && !isSensitive ? answerStateToggle : null}
                 </div>
+                )
               ) : !isSensitive ? (
                 <div className={isCompact ? 'mt-auto' : ''}>
             {isContinuityReadonlyField ? (
@@ -15203,8 +15294,12 @@ export default function VsmeSectionClient() {
                   {renderB8TurnoverDerivedInputs()}
                 </div>
               ) : (
-                <div className={`${inputBlockSpacingClass} flex items-center gap-4 ${naInInputRow ? 'flex-wrap' : ''}`.trim()}>
-                  <div className="min-w-0 flex flex-1 items-center gap-3">
+                <div className={[
+                  `${inputBlockSpacingClass} flex items-center gap-4 ${naInInputRow ? 'flex-wrap' : ''}`.trim(),
+                  b3DesktopLayout === 'row' ? 'xl:flex-nowrap xl:gap-6' : '',
+                  isB3DesktopColumn ? 'xl:flex-col xl:flex-nowrap xl:items-stretch xl:gap-0' : '',
+                ].filter(Boolean).join(' ')}>
+                  <div className={isB3DesktopColumn ? 'min-w-0 flex flex-1 items-center gap-3 xl:flex-none' : 'min-w-0 flex flex-1 items-center gap-3'}>
                     <FormattedNumberInput
                       value={a.value_numeric ?? ''}
                       onChange={(e) => {
@@ -15227,7 +15322,9 @@ export default function VsmeSectionClient() {
                     />
                     {displayUnit ? <span className={numericUnitClassName}>{displayUnit}</span> : null}
                   </div>
-                  {naInInputRow && !isSensitive ? <div className="shrink-0 flex items-center">{answerStateToggle}</div> : null}
+                  {b3DesktopLayout !== null
+                    ? renderB3DesktopControls(naInInputRow && !isSensitive ? answerStateToggle : null)
+                    : (naInInputRow && !isSensitive ? <div className="shrink-0 flex items-center">{answerStateToggle}</div> : null)}
                 </div>
               )
             )}
@@ -15314,6 +15411,25 @@ export default function VsmeSectionClient() {
               {!isSaving && !saveError && !recentlySaved ? <span className="invisible">Saved</span> : null}
             </div>
                 </div>
+              ) : b3DesktopLayout !== null ? (
+                // B3 redesign, Omitted (xl only; below xl this slot stays
+                // empty and the message above is shown instead). The
+                // existing Omitted message takes the input's place; the
+                // N/A switch stays visible but disabled (answerStateToggle
+                // already passes naDisabled={isReadOnly}) and Omit stays on.
+                <>
+                  <div className={[
+                    'hidden xl:flex',
+                    alignInputRow ? 'mt-auto' : 'mt-1.5',
+                    isB3DesktopColumn ? 'xl:flex-col xl:items-stretch' : 'items-center gap-6',
+                  ].join(' ')}>
+                    <div className={['min-w-0 flex-1 min-h-9 flex items-center text-xs font-medium text-amber-700', isB3DesktopColumn ? 'flex-none' : ''].filter(Boolean).join(' ')}>
+                      Omitted due to sensitive/confidential information
+                    </div>
+                    {renderB3DesktopControls(naInInputRow ? answerStateToggle : null)}
+                  </div>
+                  {b3DesktopSavingRowSpacer}
+                </>
               ) : null
             ) : (
               <div className={[
@@ -16071,7 +16187,7 @@ export default function VsmeSectionClient() {
                 );
               })()
             ) : isBSection && b1GroupedRenderModel?.hasMetadata && sectionRenderModel ? (
-              <div className={(normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2') ? 'mx-auto max-w-[640px] space-y-4' : (normalizedSectionCode === 'B11' ? 'mx-auto max-w-[640px] space-y-8' : 'space-y-8')}>
+              <div className={(normalizedSectionCode === 'B1' || normalizedSectionCode === 'B2') ? 'mx-auto max-w-[640px] space-y-4' : (normalizedSectionCode === 'B11' ? 'mx-auto max-w-[640px] space-y-8' : (normalizedSectionCode === 'B3' ? 'space-y-8 xl:space-y-2' : 'space-y-8'))}>
                 {(() => {
                   const renderGroup = (group: any, startIndex: number, total: number) => {
                     const isPairGroup = group.kind === 'pair';
@@ -16951,18 +17067,78 @@ export default function VsmeSectionClient() {
                         if (totalEnergyQuestion) {
                           runningIndex += 1;
                         }
+                        // B3 redesign: the Total energy consumption Omit switch, built
+                        // once from the existing props/callbacks (including the
+                        // Energy-specific "always confirm before enabling Omit"
+                        // flow, unchanged). Rendered top-right below xl (as before)
+                        // and inside the answer row at xl; the other placement is
+                        // display:none, so exactly one is focusable/exposed.
+                        const totalEnergyOmitControl = totalEnergyQuestionId ? (
+                          <AnswerStateActions
+                            allowOmit={getAnswerStatePolicy(totalEnergyQuestion).allowOmit}
+                            isOmitted={totalEnergySensitive}
+                            onToggleOmit={() => {
+                              if (!totalEnergySensitive) {
+                                setPendingSensitiveConfirmById((prev) => ({ ...prev, [totalEnergyQuestionId]: true }));
+                                return;
+                              }
+                              void toggleSensitive(totalEnergyQuestionId, !totalEnergySensitive);
+                            }}
+                            isMenuOpen={totalEnergyOptionsOpen && !showTotalEnergySensitiveConfirm}
+                            onToggleMenuOpen={() => {
+                              setOpenQuestionOptionsId((current) => {
+                                const nextOpen = current === totalEnergyQuestionId ? null : totalEnergyQuestionId;
+                                if (nextOpen !== totalEnergyQuestionId) {
+                                  setPendingSensitiveConfirmById((prev) => ({ ...prev, [totalEnergyQuestionId]: false }));
+                                }
+                                return nextOpen;
+                              });
+                            }}
+                            showNa={false}
+                            menuLabel="Question options"
+                          />
+                        ) : null;
+                        // Existing standalone N/A toggle (policy-disallowed -> disabled
+                        // with the existing tooltip), unchanged props.
+                        const renderTotalEnergyNaToggle = () => (
+                          <NaToggle
+                            allowed={getAnswerStatePolicy(totalEnergyQuestion).allowNa}
+                            checked={totalEnergyNa}
+                            disabled={totalEnergySensitive}
+                            onChange={(nextChecked) => {
+                              void toggleNA(totalEnergyQuestionId, nextChecked);
+                            }}
+                          />
+                        );
 
                         return (
-                          <div key={block.key} className="mx-auto max-w-[640px] space-y-4 rounded-[10px] shadow-[0_1px_2px_rgba(22,32,30,0.03)] border border-[#DFE5E1] bg-white p-4">
-                            <div className="px-1 pb-2 border-b border-[#DFE5E1]">
+                          <div
+                            key={block.key}
+                            // Phase 3B: the whole Energy card is the Guidance context of
+                            // the real TotalEnergyConsumption question (breakdown inputs
+                            // are calculation inputs, not separate questions). Same
+                            // mechanism as a standard QCard: data-question-id (alignment
+                            // target, background-click protection, first target when
+                            // nothing is selected) + setActiveQuestionId on click/focus.
+                            // Active border/halo at xl only; same 1px border, no shift.
+                            data-question-id={totalEnergyQuestionId || undefined}
+                            onClick={totalEnergyQuestionId ? () => setActiveQuestionId(totalEnergyQuestionId) : undefined}
+                            onFocusCapture={totalEnergyQuestionId ? () => setActiveQuestionId(totalEnergyQuestionId) : undefined}
+                            className={[
+                              'mx-auto max-w-[640px] space-y-4 rounded-[10px] shadow-[0_1px_2px_rgba(22,32,30,0.03)] border border-[#DFE5E1] bg-white p-4',
+                              totalEnergyQuestionId && activeQuestionId === totalEnergyQuestionId ? 'xl:border-[#1D6340] xl:shadow-[0_0_0_3px_#E3F0E8]' : '',
+                            ].filter(Boolean).join(' ')}
+                          >
+                            <div className="px-1 pb-2 border-b border-[#DFE5E1] xl:px-0">
                               <span className="text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Energy consumption</span>
                             </div>
-                            <div className="text-sm font-medium text-gray-800">What was your total energy consumption during the reporting year?</div>
-                            <div className="text-xs leading-5 text-gray-500">Include all energy used by your company during the reporting year (electricity, gas, district heating, fuels used on-site, etc.). If you have multiple sites, include all of them. If exact data are not available, a reasonable estimate based on utility bills or invoices is acceptable.</div>
-                            <div className="text-xs leading-5 text-gray-500">If you know the detailed energy breakdown, enter it here. Otherwise, you may provide only total energy consumption below.</div>
+                            <div className="text-sm font-medium text-gray-800 xl:ml-[24px] xl:mb-2">What was your total energy consumption during the reporting year?</div>
+                            <div className="text-xs leading-5 text-gray-500 xl:ml-[24px]">Include all energy used by your company during the reporting year (electricity, gas, district heating, fuels used on-site, etc.). If you have multiple sites, include all of them. If exact data are not available, a reasonable estimate based on utility bills or invoices is acceptable.</div>
+                            <div className="text-xs leading-5 text-gray-500 xl:ml-[24px]">If you know the detailed energy breakdown, enter it here. Otherwise, you may provide only total energy consumption below.</div>
                             <>
-                                <div className="pt-1">
-                                  <div className="text-sm font-medium text-gray-800">Energy consumption breakdown (MWh)</div>
+                                {/* B3 redesign (xl): breakdown on the 24px question axis. */}
+                                <div className="pt-1 xl:ml-[24px]">
+                                  <div className="text-sm font-medium text-gray-800 xl:font-semibold xl:text-[#19201C]">Energy consumption breakdown (MWh)</div>
                                   {isTotalOnlyMode ? (
                                     <div className="mt-2 text-xs text-slate-500">
                                       To edit detailed breakdown values, clear the total value first.
@@ -16975,10 +17151,19 @@ export default function VsmeSectionClient() {
                                     ].join(' ')}>
                                       <thead>
                                         <tr>
-                                          <th className="text-left w-[32%] px-3 py-2 border-b border-gray-200 text-gray-600">Source</th>
-                                          <th className="text-left w-[21%] px-3 py-2 border-b border-gray-200 text-gray-600">Renewable</th>
-                                          <th className="text-left w-[21%] px-3 py-2 border-b border-gray-200 text-gray-600">Non-renewable</th>
-                                          <th className="text-left w-[26%] px-3 py-2 border-b border-gray-200 text-gray-600">Total</th>
+                                          <th className="text-left w-[32%] px-3 py-2 border-b border-gray-200 text-gray-600 xl:text-[12px] xl:leading-4">Source</th>
+                                          <th className="text-left w-[21%] px-3 py-2 border-b border-gray-200 text-gray-600 xl:text-[12px] xl:leading-4 xl:text-right xl:pr-[21px]">Renewable</th>
+                                          <th className="text-left w-[21%] px-3 py-2 border-b border-gray-200 text-gray-600 xl:text-[12px] xl:leading-4 xl:whitespace-nowrap xl:text-right xl:pr-[21px]">Non-renewable</th>
+                                          <th className="text-left w-[26%] px-3 py-2 border-b border-gray-200 text-gray-600 xl:text-[12px] xl:leading-4">
+                                            {/* xl: mirrors the Total cells (value shell + separate
+                                                unit) so the heading's right edge matches the values;
+                                                the inert MWh copy only reserves the unit's width. */}
+                                            <span className="xl:hidden">Total</span>
+                                            <span className="hidden xl:flex xl:items-center xl:gap-2">
+                                              <span className="min-w-0 flex-1 border border-transparent px-2 text-right">Total</span>
+                                              <span aria-hidden="true" className={['invisible', b3EnergyUnitClassName].join(' ')}>MWh</span>
+                                            </span>
+                                          </th>
                                         </tr>
                                       </thead>
                                       <tbody>
@@ -17005,7 +17190,7 @@ export default function VsmeSectionClient() {
                                                   schedulePersistDetailRow(row.key);
                                                 }}
                                                 disabled={isBreakdownDisabled || row.isRowTotalMode}
-                                                className="w-full px-2 py-1 rounded border border-gray-300 bg-white text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-slate-50 disabled:text-slate-500"
+                                                className="w-full px-2 py-1 rounded border border-gray-300 bg-white text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-slate-50 disabled:text-slate-500 xl:text-right xl:tabular-nums"
                                                 placeholder=""
                                               />
                                             </td>
@@ -17029,15 +17214,15 @@ export default function VsmeSectionClient() {
                                                   schedulePersistDetailRow(row.key);
                                                 }}
                                                 disabled={isBreakdownDisabled || row.isRowTotalMode}
-                                                className="w-full px-2 py-1 rounded border border-gray-300 bg-white text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-slate-50 disabled:text-slate-500"
+                                                className="w-full px-2 py-1 rounded border border-gray-300 bg-white text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-slate-50 disabled:text-slate-500 xl:text-right xl:tabular-nums"
                                                 placeholder=""
                                               />
                                             </td>
                                             <td className="px-3 py-2 border-b border-gray-100">
                                               {row.isRowDetailMode ? (
                                                 renderTotalValueWithUnit(
-                                                  <span className="block w-full text-slate-700 font-medium">{row.rowTotal !== null ? formatNumericDisplay(row.rowTotal) : '—'}</span>,
-                                                  { shellClassName: 'bg-slate-50 text-slate-700' },
+                                                  <span className="block w-full text-slate-700 font-medium xl:font-normal xl:text-right xl:tabular-nums">{row.rowTotal !== null ? formatNumericDisplay(row.rowTotal) : '—'}</span>,
+                                                  { shellClassName: 'bg-slate-50 text-slate-700 xl:border-transparent xl:bg-[#F3F5F7]' },
                                                 )
                                               ) : (
                                                 <div className="space-y-1">
@@ -17065,7 +17250,7 @@ export default function VsmeSectionClient() {
                                                         void persistRowTotalBlur(row.key, e.target.value);
                                                       }}
                                                       disabled={isBreakdownDisabled}
-                                                      className="w-full min-w-0 bg-transparent text-gray-900 placeholder:text-slate-400 outline-none disabled:text-slate-500"
+                                                      className="w-full min-w-0 bg-transparent text-gray-900 placeholder:text-slate-400 outline-none disabled:text-slate-500 xl:text-right xl:tabular-nums"
                                                       placeholder=""
                                                     />,
                                                     { shellClassName: isBreakdownDisabled ? 'bg-slate-50 text-slate-500' : 'bg-white text-gray-900' },
@@ -17078,15 +17263,15 @@ export default function VsmeSectionClient() {
                                         <tr>
                                           <td className="px-3 py-2 border-t border-gray-200 font-semibold text-gray-900">Total</td>
                                           <td className="px-3 py-2 border-t border-gray-200">
-                                            <div className="w-full px-2 py-1 rounded border border-gray-300 bg-slate-50 text-slate-700 font-semibold">{renewableTotal !== null ? formatNumericDisplay(renewableTotal) : '—'}</div>
+                                            <div className="w-full px-2 py-1 rounded border border-gray-300 bg-slate-50 text-slate-700 font-semibold xl:border-transparent xl:bg-[#F3F5F7] xl:text-right xl:tabular-nums">{renewableTotal !== null ? formatNumericDisplay(renewableTotal) : '—'}</div>
                                           </td>
                                           <td className="px-3 py-2 border-t border-gray-200">
-                                            <div className="w-full px-2 py-1 rounded border border-gray-300 bg-slate-50 text-slate-700 font-semibold">{nonRenewableTotal !== null ? formatNumericDisplay(nonRenewableTotal) : '—'}</div>
+                                            <div className="w-full px-2 py-1 rounded border border-gray-300 bg-slate-50 text-slate-700 font-semibold xl:border-transparent xl:bg-[#F3F5F7] xl:text-right xl:tabular-nums">{nonRenewableTotal !== null ? formatNumericDisplay(nonRenewableTotal) : '—'}</div>
                                           </td>
                                           <td className="px-3 py-2 border-t border-gray-200">
                                             {renderTotalValueWithUnit(
-                                              <span className="block w-full text-slate-800 font-semibold">{overallTotal !== null ? formatNumericDisplay(overallTotal) : '—'}</span>,
-                                              { shellClassName: 'bg-slate-50 text-slate-800' },
+                                              <span className="block w-full text-slate-800 font-semibold xl:text-right xl:tabular-nums">{overallTotal !== null ? formatNumericDisplay(overallTotal) : '—'}</span>,
+                                              { shellClassName: 'bg-slate-50 text-slate-800 xl:border-transparent xl:bg-[#F3F5F7]' },
                                             )}
                                           </td>
                                         </tr>
@@ -17102,41 +17287,30 @@ export default function VsmeSectionClient() {
 
                                 {totalEnergyQuestion ? (
                                   <div className="mt-6 pt-4 border-t border-gray-100">
+                                    {/* B3 redesign (xl): status icon (18px + 6px gap = 24px
+                                        question axis), no visible numbering. Below xl unchanged. */}
                                     <div className="flex items-baseline gap-1.5">
-                                      <span className="shrink-0 text-xs font-medium text-gray-500">{totalEnergyIdx + 1}/{total}</span>
-                                      <span className="text-sm font-medium text-gray-800">Total energy consumption</span>
+                                      {totalEnergyQuestionId ? (
+                                        <span className="hidden xl:flex mt-[2px] w-[18px] shrink-0 items-center self-start">
+                                          <QuestionStatusIcon status={getQuestionStatus(totalEnergyAnswer)} />
+                                        </span>
+                                      ) : null}
+                                      <span className="shrink-0 text-xs font-medium text-gray-500 xl:hidden">{totalEnergyIdx + 1}/{total}</span>
+                                      <span className="text-sm font-medium text-gray-800 xl:text-[15px] xl:leading-[22px] xl:text-[#19201C]">Total energy consumption</span>
                                     </div>
-                                    <div className="mt-1">
-                                      <div className="relative rounded-md border border-slate-200 bg-slate-50 p-3 text-gray-900">
-                                        {totalEnergyQuestionId ? (
-                                          <div className="absolute top-3 right-3 z-20" data-question-options-root>
-                                            <AnswerStateActions
-                                              allowOmit={getAnswerStatePolicy(totalEnergyQuestion).allowOmit}
-                                              isOmitted={totalEnergySensitive}
-                                              onToggleOmit={() => {
-                                                if (!totalEnergySensitive) {
-                                                  setPendingSensitiveConfirmById((prev) => ({ ...prev, [totalEnergyQuestionId]: true }));
-                                                  return;
-                                                }
-                                                void toggleSensitive(totalEnergyQuestionId, !totalEnergySensitive);
-                                              }}
-                                              isMenuOpen={totalEnergyOptionsOpen && !showTotalEnergySensitiveConfirm}
-                                              onToggleMenuOpen={() => {
-                                                setOpenQuestionOptionsId((current) => {
-                                                  const nextOpen = current === totalEnergyQuestionId ? null : totalEnergyQuestionId;
-                                                  if (nextOpen !== totalEnergyQuestionId) {
-                                                    setPendingSensitiveConfirmById((prev) => ({ ...prev, [totalEnergyQuestionId]: false }));
-                                                  }
-                                                  return nextOpen;
-                                                });
-                                              }}
-                                              showNa={false}
-                                              menuLabel="Question options"
-                                            />
+                                    <div className="mt-1 xl:ml-[24px]">
+                                      {/* B3 redesign (xl): no inner bordered container. */}
+                                      <div className="relative rounded-md border border-slate-200 bg-slate-50 p-3 text-gray-900 xl:rounded-none xl:border-0 xl:bg-transparent xl:p-0">
+                                        {totalEnergyOmitControl ? (
+                                          <div className="absolute top-3 right-3 z-20 xl:hidden" data-question-options-root>
+                                            {totalEnergyOmitControl}
                                           </div>
                                         ) : null}
                                         {showTotalEnergySensitiveConfirm ? (
-                                          <div className="absolute top-11 right-0 z-30 w-[260px] rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
+                                          // Same popover, triggers and buttons; at xl it is
+                                          // anchored below the answer row instead of over the
+                                          // (now unpadded) label area.
+                                          <div className="absolute top-11 right-0 z-30 w-[260px] rounded-md border border-gray-200 bg-white p-3 shadow-lg xl:top-full xl:mt-2" data-question-options-root>
                                             <div className="text-xs text-gray-700">Marking this question as sensitive/confidential information will remove the current Not applicable status. Continue?</div>
                                             <div className="mt-2 flex items-center justify-end gap-2">
                                               <button
@@ -17156,7 +17330,7 @@ export default function VsmeSectionClient() {
                                             </div>
                                           </div>
                                         ) : null}
-                                      <div className={[isDetailDrivenMode ? 'pr-12' : 'mt-1.5 pr-12', 'min-h-[112px]'].join(' ')}>
+                                      <div className={[isDetailDrivenMode ? 'pr-12' : 'mt-1.5 pr-12', 'min-h-[112px]', 'xl:mt-2 xl:pr-0 xl:min-h-0'].join(' ')}>
                                         <div className="text-sm font-medium text-slate-700">
                                           {isDetailDrivenMode ? 'Computed from energy breakdown' : 'Manual total entry'}
                                         </div>
@@ -17166,19 +17340,37 @@ export default function VsmeSectionClient() {
                                             : 'Enter your total energy consumption if the detailed breakdown is not available.'}
                                         </div>
                                         {totalEnergySensitive ? (
-                                          <div className="mt-2 text-xs font-medium text-amber-700">Omitted due to sensitive/confidential information</div>
+                                          <div className="mt-2 text-xs font-medium text-amber-700 xl:hidden">Omitted due to sensitive/confidential information</div>
                                         ) : totalEnergyNa ? (
-                                          <div className="mt-2 text-xs text-slate-700 font-medium">Marked as Not applicable (answer preserved)</div>
+                                          <div className="mt-2 text-xs text-slate-700 font-medium xl:hidden">Marked as Not applicable (answer preserved)</div>
                                         ) : (
-                                          <div className="mt-2 flex items-center gap-3">
+                                          <div className="mt-2 flex items-center gap-3 xl:mt-2.5 xl:gap-6">
                                             <div className="min-w-0 flex-1 flex items-center">
                                               {(() => {
                                                 const rawUnit = String(totalEnergyQuestion?.unit ?? '').trim();
                                                 const unitLabel = rawUnit.toUpperCase() === 'MWH' ? 'MWh' : rawUnit;
                                                 if (isDetailDrivenMode) {
+                                                  // B3 redesign (xl): read-only calculated field --
+                                                  // same size/position as the manual input, the app's
+                                                  // read-only field tones and a calculator icon. Same
+                                                  // overallTotal value and formatting as before.
                                                   return renderTotalValueWithUnit(
-                                                    <span className="block w-full text-base font-semibold text-slate-800">{overallTotal !== null ? formatNumericDisplay(overallTotal) : '—'}</span>,
-                                                    { shellClassName: 'bg-white text-slate-800', unitLabel },
+                                                    <span className="flex w-full min-w-0 items-center gap-2">
+                                                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="hidden xl:block shrink-0 text-[#566059]">
+                                                        <rect width="16" height="20" x="4" y="2" rx="2" />
+                                                        <line x1="8" x2="16" y1="6" y2="6" />
+                                                        <line x1="16" x2="16" y1="14" y2="18" />
+                                                        <path d="M16 10h.01" />
+                                                        <path d="M12 10h.01" />
+                                                        <path d="M8 10h.01" />
+                                                        <path d="M12 14h.01" />
+                                                        <path d="M8 14h.01" />
+                                                        <path d="M12 18h.01" />
+                                                        <path d="M8 18h.01" />
+                                                      </svg>
+                                                      <span className="block w-full min-w-0 text-base font-semibold text-slate-800 xl:text-sm xl:font-medium">{overallTotal !== null ? formatNumericDisplay(overallTotal) : '—'}</span>
+                                                    </span>,
+                                                    { shellClassName: 'bg-white text-slate-800 xl:flex xl:h-9 xl:items-center xl:px-3 xl:py-0 xl:rounded-[6px] xl:border-[#E5E7EB] xl:bg-[#F3F5F7]', unitLabel },
                                                   );
                                                 }
                                                 return renderTotalValueWithUnit(
@@ -17193,23 +17385,44 @@ export default function VsmeSectionClient() {
                                                       }));
                                                     }}
                                                     onBlur={(e) => saveAnswer(totalEnergyQuestionId, totalEnergyQuestion?.answer_type ?? 'number', e.target.value)}
-                                                    className="h-8 flex-1 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
+                                                    className="h-8 flex-1 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] xl:h-9 xl:px-3 xl:border-[#86908A] xl:rounded-[6px]"
                                                     placeholder=""
                                                   />,
-                                                  { shellClassName: 'bg-transparent text-slate-800 border-0 p-0', unitLabel },
+                                                  { shellClassName: 'bg-transparent text-slate-800 border-0 p-0 xl:border-0 xl:px-0 xl:py-0', unitLabel },
                                                 );
                                               })()}
                                             </div>
-                                            <NaToggle
-                                              allowed={getAnswerStatePolicy(totalEnergyQuestion).allowNa}
-                                              checked={totalEnergyNa}
-                                              disabled={totalEnergySensitive}
-                                              onChange={(nextChecked) => {
-                                                void toggleNA(totalEnergyQuestionId, nextChecked);
-                                              }}
-                                            />
+                                            <div className="flex shrink-0 items-center gap-4">
+                                              {renderTotalEnergyNaToggle()}
+                                              {totalEnergyOmitControl ? (
+                                                <div className="hidden xl:flex items-center" data-question-options-root>
+                                                  {totalEnergyOmitControl}
+                                                </div>
+                                              ) : null}
+                                            </div>
                                           </div>
                                         )}
+                                        {(totalEnergySensitive || totalEnergyNa) ? (
+                                          // B3 redesign, xl only: the existing state message takes
+                                          // the field's place; the switches stay where they are
+                                          // (N/A disabled while Omitted, as before when shown).
+                                          <div className="hidden xl:flex mt-2.5 items-center gap-6">
+                                            <div className={totalEnergySensitive
+                                              ? 'min-w-0 flex-1 min-h-9 flex items-center text-xs font-medium text-amber-700'
+                                              : 'min-w-0 flex-1 min-h-9 flex items-center text-xs text-slate-700 font-medium'}
+                                            >
+                                              {totalEnergySensitive ? 'Omitted due to sensitive/confidential information' : 'Marked as Not applicable (answer preserved)'}
+                                            </div>
+                                            <div className="flex shrink-0 items-center gap-4">
+                                              {renderTotalEnergyNaToggle()}
+                                              {totalEnergyOmitControl ? (
+                                                <div className="flex items-center" data-question-options-root>
+                                                  {totalEnergyOmitControl}
+                                                </div>
+                                              ) : null}
+                                            </div>
+                                          </div>
+                                        ) : null}
                                       </div>
                                     </div>
                                   </div>
@@ -17293,31 +17506,169 @@ export default function VsmeSectionClient() {
                         const b3IntensityDisplayUnit = 'tCO2e per 1 unit of turnover';
                         const fmtIntensity = (v: number) => formatNumericDisplay(v);
 
+                        // B3 redesign, Phase 2 (xl only): desktop derived-GHG view
+                        // model. Pairs every derived total with its intensity by
+                        // semantic key -- never by array position. Totals keep the
+                        // render plan's visibility (only items in totalItems, i.e. the
+                        // visible plan questions); intensities keep the existing
+                        // b3IntensityModel eligibility (same questionId filter as
+                        // intensityBranches). All values/states come from
+                        // getB3DerivedPresentation; wording, classes, policy and
+                        // callbacks are the existing ones used by the lists below.
+                        type B3DerivedKey = 'location' | 'market' | 'location123' | 'market123';
+                        const b3DerivedTotalKeyByCode: Record<string, B3DerivedKey> = {
+                          TOTALGROSSLOCATIONBASEDSCOPE1ANDSCOPE2GHGEMISSIONS: 'location',
+                          TOTALGROSSMARKETBASEDSCOPE1ANDSCOPE2GHGEMISSIONS: 'market',
+                          TOTALGROSSLOCATIONBASEDGHGEMISSIONS: 'location123',
+                          TOTALGROSSMARKETBASEDGHGEMISSIONS: 'market123',
+                        };
+                        const b3TotalCodeByQuestionId = new Map<string, string>();
+                        for (const q of totalQuestions) {
+                          const qid = String(q?.question_id ?? '').trim();
+                          if (qid) b3TotalCodeByQuestionId.set(qid, String(q?.code ?? '').trim().toUpperCase());
+                        }
+                        const b3TotalItemByKey: Partial<Record<B3DerivedKey, (typeof totalItems)[number]>> = {};
+                        // Totals that do not map to exactly one known key are not
+                        // dropped: they are shown in a fallback group below.
+                        const b3UnmatchedTotalItems: Array<(typeof totalItems)[number]> = [];
+                        for (const item of totalItems) {
+                          const key = b3DerivedTotalKeyByCode[b3TotalCodeByQuestionId.get(item.questionId) ?? ''];
+                          if (key && !b3TotalItemByKey[key]) b3TotalItemByKey[key] = item;
+                          else b3UnmatchedTotalItems.push(item);
+                        }
+                        const buildB3DesktopMetric = (
+                          item: { questionId: string; title: string; value: number | null } | null | undefined,
+                          kind: 'total' | 'intensity',
+                        ): B3DerivedMetricView | null => {
+                          if (!item?.questionId) return null;
+                          const questionId = item.questionId;
+                          const presentation = getB3DerivedPresentation(item, answersById, b3EffectiveSyncState.status);
+                          const isNa = presentation.mode === 'na';
+                          const isSensitive = presentation.mode === 'omitted';
+                          const itemQuestion = allQuestions.find((q) => String(q?.question_id ?? '') === questionId);
+                          const itemAnswerStatePolicy = getAnswerStatePolicy(itemQuestion);
+                          const showConfirm = pendingSensitiveConfirmById[questionId] === true;
+                          const status: QuestionStatus | null =
+                            presentation.mode === 'value' ? 'answered'
+                              : presentation.mode === 'missing' ? 'missing'
+                                : presentation.mode === 'na' ? 'na'
+                                  : presentation.mode === 'omitted' ? 'omitted'
+                                    : null; // syncing: icon slot reserved, no (possibly stale) status
+                          const belowLines: Array<{ text: string; className: string }> =
+                            presentation.mode === 'omitted'
+                              ? [{ text: 'Omitted due to sensitive/confidential information', className: 'text-xs font-medium text-amber-700' }]
+                              : presentation.mode === 'na'
+                                ? [{ text: 'Marked as Not applicable (answer preserved)', className: 'text-xs text-gray-700 font-medium leading-relaxed' }]
+                                : presentation.mode === 'syncing'
+                                  ? [{ text: presentation.pending ? B3_SYNC_PENDING_CAPTION : B3_SYNC_FAILED_CAPTION, className: 'text-xs leading-relaxed text-amber-600' }]
+                                  : presentation.mode === 'missing'
+                                    ? (kind === 'total'
+                                      ? [{ text: B3_TOTAL_NOT_YET_CALCULATED_TEXT, className: 'text-xs leading-relaxed text-slate-500' }]
+                                      : [{ text: B3_INTENSITY_NOT_YET_CALCULATED_TEXT, className: 'text-xs text-amber-600 leading-relaxed' }])
+                                    : (kind === 'total'
+                                      ? []
+                                      : [
+                                        { text: `Unit: ${b3IntensityDisplayUnit}`, className: 'text-xs text-slate-500 leading-relaxed' },
+                                        { text: 'Computed as: GHG total ÷ Turnover (section B1).', className: 'mt-1 text-xs text-slate-500 leading-relaxed' },
+                                      ]);
+                          return {
+                            questionId,
+                            label: kind === 'total' ? 'Total emissions' : 'Emissions intensity',
+                            accessibleLabel: kind === 'total' ? formatB3ComputedLabel(item.title) : item.title,
+                            status,
+                            valueText: presentation.mode === 'value'
+                              ? (kind === 'total' ? formatNumericDisplay(presentation.value) : fmtIntensity(presentation.value))
+                              : (presentation.mode === 'missing' || presentation.mode === 'syncing') ? '—' : null,
+                            valueMuted: presentation.mode !== 'value',
+                            inlineUnit: kind === 'total' ? b3TotalDisplayUnit : null,
+                            belowLines,
+                            allowNa: itemAnswerStatePolicy.allowNa,
+                            allowOmit: itemAnswerStatePolicy.allowOmit,
+                            isNa,
+                            isOmitted: isSensitive,
+                            naDisabled: isSensitive,
+                            onToggleNa: (nextChecked) => { void toggleNA(questionId, nextChecked); },
+                            onToggleOmit: () => {
+                              if (!isSensitive && isNa) { setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true })); return; }
+                              void toggleSensitive(questionId, !isSensitive);
+                            },
+                            confirmPopover: showConfirm ? (
+                              <div className="absolute right-0 top-full z-30 mt-1 w-[260px] rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
+                                <div className="text-xs text-gray-700">Marking this question as sensitive/confidential will remove &apos;Not applicable&apos;. Continue?</div>
+                                <div className="mt-2 flex items-center justify-end gap-2">
+                                  <button type="button" onClick={() => void toggleSensitive(questionId, true, { clearNaOnMark: true })} className="rounded bg-gray-900 px-2 py-1 text-xs text-white hover:bg-gray-800">Confirm</button>
+                                  <button type="button" onClick={() => setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }))} className="rounded border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50">Cancel</button>
+                                </div>
+                              </div>
+                            ) : null,
+                          };
+                        };
+                        const buildB3DesktopSubCards = (locationKey: B3DerivedKey, marketKey: B3DerivedKey): B3DerivedSubCardView[] => (
+                          [
+                            { method: 'location' as const, heading: 'Location-based', total: buildB3DesktopMetric(b3TotalItemByKey[locationKey], 'total'), intensity: buildB3DesktopMetric(b3IntensityModel[locationKey], 'intensity') },
+                            { method: 'market' as const, heading: 'Market-based', total: buildB3DesktopMetric(b3TotalItemByKey[marketKey], 'total'), intensity: buildB3DesktopMetric(b3IntensityModel[marketKey], 'intensity') },
+                          ].filter((subCard) => subCard.total !== null || subCard.intensity !== null)
+                        );
+                        const b3DesktopDerivedGroups: B3DerivedGroupView[] = [
+                          { key: 'b3-derived-scope12', title: 'Scope 1 + 2 GHG emissions', subCards: buildB3DesktopSubCards('location', 'market') },
+                          { key: 'b3-derived-scope123', title: 'Scope 1 + 2 + 3 GHG emissions', subCards: buildB3DesktopSubCards('location123', 'market123') },
+                        ];
+                        // Fallback (not expected with the current catalogue): any
+                        // unmatched visible total is still shown, two per row,
+                        // under its own (existing) title instead of being dropped.
+                        for (let i = 0; i < b3UnmatchedTotalItems.length; i += 2) {
+                          const pair = b3UnmatchedTotalItems.slice(i, i + 2);
+                          b3DesktopDerivedGroups.push({
+                            key: `b3-derived-unmatched-${i}`,
+                            title: 'Total GHG emissions',
+                            subCards: pair.map((item, j) => ({
+                              method: j === 0 ? 'location' as const : 'market' as const,
+                              heading: formatB3ComputedLabel(item.title),
+                              total: buildB3DesktopMetric(item, 'total'),
+                              intensity: null,
+                            })),
+                          });
+                        }
+                        const visibleB3DesktopDerivedGroups = b3DesktopDerivedGroups.filter((group) => group.subCards.length > 0);
+                        const showB3DesktopDerived = visibleB3DesktopDerivedGroups.length > 0;
+                        // The existing below-xl lists and banner are hidden at xl only
+                        // when the desktop view replaces them.
+                        const b3LegacyDerivedXlClass = showB3DesktopDerived ? ' xl:hidden' : '';
+
                         return (
                           <div key={block.key} className="mx-auto max-w-[640px] space-y-4 rounded-[10px] shadow-[0_1px_2px_rgba(22,32,30,0.03)] border border-[#DFE5E1] bg-white p-4">
-                            <div className="px-1 pb-2 border-b border-[#DFE5E1]"><span className="text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Scope 1 and Scope 2 GHG emissions</span></div>
+                            <div className="px-1 pb-2 border-b border-[#DFE5E1] xl:px-0"><span className="text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]"><span className="xl:hidden">Scope 1 and Scope 2 GHG emissions</span><span className="hidden xl:inline">GHG emissions</span></span></div>
 
                             {scope1Question ? (
-                              <div className="pt-1">
+                              <div className="pt-1 xl:pt-0 xl:mb-0">
                                 {renderQuestionCard(scope1Question, sectionStart, total, 'compact', {
                                   naInInputRow: true,
                                   numericUnitClassName: 'text-xs text-gray-400 shrink-0',
+                                  b3DesktopLayout: 'row',
+                                  compactShellClassName: 'h-full flex flex-col p-2 xl:px-0 xl:pt-0 xl:pb-0 transition-colors',
                                 })}
                               </div>
                             ) : null}
 
                             {scope2Questions.length > 0 ? (
-                              <div className="mt-6 pt-4 border-t border-gray-100">
-                                <div className="text-sm font-medium text-gray-800">Scope 2 GHG emissions</div>
-                                <ul className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-2 items-stretch">
+                              <div className="mt-6 pt-4 border-t border-gray-100 xl:mt-0 xl:mb-0">
+                                <div className="text-sm font-medium text-gray-800 xl:font-semibold xl:text-[#19201C]">Scope 2 GHG emissions</div>
+                                {/* B3 redesign (xl): two equal columns separated by a subtle
+                                    1px vertical divider with 16px either side (column gap
+                                    33px; the divider is a pseudo-element of the second
+                                    column, so both columns have the same content width).
+                                    Below xl unchanged. */}
+                                <ul className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-2 items-stretch xl:gap-x-[33px]">
                                   {scope2Questions.map((q: any, idx: number) => {
                                     const questionId = String((q as any)?.question_id ?? '').trim();
                                     return (
-                                      <div key={`${questionId || idx}-scope2`} className="h-full">
+                                      <div key={`${questionId || idx}-scope2`} className={idx % 2 === 1 ? 'h-full xl:relative xl:before:absolute xl:before:inset-y-0 xl:before:-left-[17px] xl:before:w-px xl:before:bg-[#E3E3E3]' : 'h-full'}>
                                         {renderQuestionCard(q, sectionStart + (scope1Question ? 1 : 0) + idx, total, 'compact', {
                                           naInInputRow: true,
                                           numericUnitClassName: 'text-xs text-gray-400 shrink-0',
                                           alignInputRow: true,
+                                          b3DesktopLayout: 'column',
+                                          compactShellClassName: 'h-full flex flex-col p-2 xl:px-0 xl:pb-0 transition-colors',
                                         })}
                                       </div>
                                     );
@@ -17327,19 +17678,21 @@ export default function VsmeSectionClient() {
                             ) : null}
 
                             {scope3Question ? (
-                              <div className="mt-6 pt-4 border-t border-gray-100">
-                                <div className="text-sm font-medium text-gray-800">Scope 3 GHG emissions</div>
+                              <div className="mt-6 pt-4 border-t border-gray-100 xl:mt-0 xl:mb-0">
+                                <div className="text-sm font-medium text-gray-800 xl:font-semibold xl:text-[#19201C]">Scope 3 GHG emissions</div>
                                 <div className="mt-2">
                                   {renderQuestionCard(scope3Question, sectionStart + (scope1Question ? 1 : 0) + scope2Questions.length, total, 'compact', {
                                     naInInputRow: true,
                                     numericUnitClassName: 'text-xs text-gray-400 shrink-0',
+                                    b3DesktopLayout: 'row',
+                                    compactShellClassName: 'h-full flex flex-col p-2 xl:px-0 xl:pb-0 transition-colors',
                                   })}
                                 </div>
                               </div>
                             ) : null}
 
                             {b3EffectiveSyncState.status === 'failed' ? (
-                              <div className="mt-6 rounded-md border border-red-200 bg-red-50 p-3">
+                              <div className={`mt-6 rounded-md border border-red-200 bg-red-50 p-3${b3LegacyDerivedXlClass}`}>
                                 <div className="text-xs text-red-700">{B3_SYNC_BANNER_TEXT[b3EffectiveSyncState.reason ?? 'initial_load']}</div>
                                 <button
                                   type="button"
@@ -17351,8 +17704,35 @@ export default function VsmeSectionClient() {
                               </div>
                             ) : null}
 
+                            {/* B3 redesign, Phase 2 (xl only): the derived GHG groups.
+                                Below xl this block is display:none and the existing
+                                banner/lists render exactly as before; at xl those are
+                                display:none instead, so only one variant is ever
+                                focusable or exposed to assistive technology. */}
+                            {showB3DesktopDerived ? (
+                              <div className="hidden xl:block xl:mb-0 border-t border-gray-100 pt-4">
+                                {b3EffectiveSyncState.status === 'failed' ? (
+                                  <div className="mb-3 rounded-md border border-red-200 bg-red-50 p-3">
+                                    <div className="text-xs text-red-700">{B3_SYNC_BANNER_TEXT[b3EffectiveSyncState.reason ?? 'initial_load']}</div>
+                                    <button
+                                      type="button"
+                                      onClick={() => { if (reportId) void triggerB3Retry(reportId); }}
+                                      className="mt-1.5 rounded bg-red-600 px-2 py-1 text-xs font-medium text-white hover:bg-red-700"
+                                    >
+                                      Retry
+                                    </button>
+                                  </div>
+                                ) : null}
+                                {visibleB3DesktopDerivedGroups.map((group, groupIdx) => (
+                                  <div key={group.key} className={groupIdx > 0 ? 'mt-4 border-t border-gray-100 pt-4' : ''}>
+                                    <B3DerivedGroup group={group} indicatorLabel="Calculated values" activeQuestionId={activeQuestionId} onActivateQuestion={setActiveQuestionId} />
+                                  </div>
+                                ))}
+                              </div>
+                            ) : null}
+
                             {totalItems.length > 0 ? (
-                              <div className="mt-6 pt-4 border-t border-gray-100">
+                              <div className={`mt-6 pt-4 border-t border-gray-100 xl:mt-0${b3LegacyDerivedXlClass}`}>
                                 <div className="text-sm font-medium text-gray-800">Total GHG emissions</div>
                                 <ul className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-2 items-stretch">
                                   {totalItems.map((item, idx) => {
@@ -17453,7 +17833,7 @@ export default function VsmeSectionClient() {
                             ) : null}
 
                             {intensityBranches.length > 0 ? (
-                              <div className="mt-6 pt-4 border-t border-gray-100">
+                              <div className={`mt-6 pt-4 border-t border-gray-100${b3LegacyDerivedXlClass}`}>
                                 <div className="text-sm font-medium text-gray-800">GHG emissions intensity</div>
                                 <ul className="mt-2 grid grid-cols-1 md:grid-cols-2 gap-2 items-stretch">
                                   {intensityBranches.map((item, idx) => {
