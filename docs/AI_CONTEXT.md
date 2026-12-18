@@ -805,7 +805,7 @@ B3 Energy current behavior:
 - breakdown rows do not expose N/A / Omitted controls
 - breakdown rows are excluded from CTA completion
 - TotalEnergyConsumption is the completion-driving aggregate datapoint
-- TotalEnergyConsumption exposes Omitted but not N/A, according to its explicit answer_state_policy (allow_na=false, allow_omit=true)
+- TotalEnergyConsumption permits Omitted but not N/A according to its documented explicit answer_state_policy (allow_na=false, allow_omit=true). The N/A control is displayed disabled; its visibility does not permit the N/A state.
 
 ---
 

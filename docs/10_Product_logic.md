@@ -1524,6 +1524,10 @@ Retry resumes synchronization for the report (recompute, retrieval of the persis
 
 Retry does not replay or resend the user's original save.
 
+Desktop presentation:
+
+The desktop B3 UI groups each derived total with its corresponding intensity by scope and calculation method. This grouping is presentation-only: each underlying derived datapoint retains its independent question identity, Answer State Policy, persisted answer, synchronization behavior and completion eligibility. Visual specification: docs/13_ui_visual_pattern.md, Sections 15 and 23.
+
 20.6 B3 Derived Export Behavior
 
 Export uses:
@@ -1719,6 +1723,8 @@ For these datapoints:
 allow_na = false
 allow_omit = true
 
+Desktop B3 displays the N/A switch of a datapoint whose effective policy disallows N/A as visible but disabled (docs/13_ui_visual_pattern.md, Section 13). The visible disabled switch does not imply that N/A is permitted by policy; the effective policy remains authoritative and the control cannot set N/A.
+
 All other B3 fact datapoints currently use the implicit default:
 
 allow_na = true
@@ -1872,7 +1878,7 @@ for questions, the action is a visible Omit switch; for repeatable rows and tabl
 if N/A is already active, user must confirm replacing N/A with Omitted
 when Omitted is active:
 the normal answer input is hidden
-the N/A control cannot be used: on standard question cards an applicable N/A switch remains visible but disabled; compact and specialized layouts may hide it (visual details in docs/13_ui_visual_pattern.md, Section 5)
+the N/A control cannot be used: on standard question cards an applicable N/A switch remains visible but disabled; on desktop B3 the N/A switch also remains visible but disabled; compact and other specialized layouts may hide it (visual details in docs/13_ui_visual_pattern.md, Section 5)
 the question is displayed as readonly in normal answering flow
 inline feedback may explain that the answer was marked sensitive / confidential
 

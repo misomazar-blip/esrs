@@ -1338,6 +1338,46 @@ verify that TotalLocationBasedGreenhouseGasEmissionsIntensityValue and TotalMark
 do not interpret the visible card count as the completion denominator
 do not treat the B3 denominator of 11 observed in the verified scenario as a hardcoded constant
 
+6.22.1.2 B3 Energy edits cause unrelated answers to disappear
+
+Status: historical regression, corrected in commit 92db020. It is not an outstanding known defect.
+
+Symptoms:
+
+editing Energy breakdown inputs causes unrelated answers on the section page to disappear
+GHG source values, derived values and answer-state flags may temporarily disappear
+refreshing the page restores the persisted answers
+
+Verified root cause:
+
+The pre-fix clearAnswer() implementation replaced the in-memory answersById map with an object containing only the cleared question.
+
+Energy breakdown persistence called clearAnswer() for empty breakdown members, so the issue could occur during ordinary edits, not only when clearing values.
+
+The database delete remained scoped to the intended answer (report_id and question_id). The reported disappearance was caused by the incorrect client-side state update, not by deletion of the other database answers.
+
+Fix:
+
+Commit 92db020 preserves the previous answer map by spreading ...prev before updating the single cleared question entry.
+
+The persistence operation, CTA refresh and B3 recompute / synchronization contracts are unchanged.
+
+Diagnostic procedure:
+
+1. Inspect the UI before and after the Energy breakdown edit.
+
+2. Verify the relevant persisted rows and answer-state metadata using read-only inspection.
+
+3. Distinguish an incorrect local projection from actual persisted data loss.
+
+4. Inspect clearAnswer() and confirm that unrelated answer-map entries are preserved.
+
+5. Exercise ordinary partial breakdown entry, clearing, row totals, mode transitions and zero values without refreshing the page.
+
+6. Verify that unrelated GHG inputs, answer states, derived values and CTA presentation remain consistent.
+
+Do not invoke a write RPC merely to diagnose this issue.
+
 6.22.2 B7 derived total / branch mismatch
 
 Symptoms:

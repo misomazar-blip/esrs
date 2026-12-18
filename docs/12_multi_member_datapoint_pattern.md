@@ -320,7 +320,7 @@ Additional B3 Energy clarification:
 
 The breakdown table is unnumbered because it is a helper input structure.
 
-Question numbering and answer-state controls apply to the completion-driving TotalEnergyConsumption datapoint, not to each breakdown helper row.
+Question numbering and answer-state controls belong to the completion-driving TotalEnergyConsumption datapoint, not to the breakdown helper rows. Its visible question numbering is hidden at xl in the approved B3 desktop presentation; internal numbering and question identity remain unchanged.
 
 ---
 

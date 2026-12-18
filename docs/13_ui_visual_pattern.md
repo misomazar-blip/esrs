@@ -130,6 +130,7 @@ Scope:
 applies to standard QCards: full (non-compact) question cards rendered by the shared question-card renderer
 excludes compact cards (for example the B3 GHG source-input cards and compact grids), the B8 Employee Turnover Rate card, and specialized composite / table layouts (B2 policies table, B3 Energy and GHG cards, B4 pollutants card)
 section-specific containers that adopt the same axis are described in their own sections (18, 19, 19.1)
+desktop B3 (the Energy and GHG composite cards) uses its own approved composite-card layout at xl, described in Sections 22 and 23; the dimensions in this section do not apply to it
 
 Outer inset:
 
@@ -422,12 +423,12 @@ Each normal question has a top row:
 LEFT:
 
 Status icon where shown (Section 2.2.1)
-Question index where visible (e.g. 7/25; hidden on standard QCards at xl, kept on compact cards)
+Question index where visible (e.g. 7/25; hidden on standard QCards and B3 source and Energy total questions at xl; existing numbering remains unchanged in other layouts and below xl).
 Question title
 
 RIGHT:
 
-Omit switch on compact and derived layouts where allowed; standard QCards place answer-state controls in the answer-row controls column instead
+Omit switch on compact and derived layouts where allowed; standard QCards place answer-state controls in the answer-row controls column instead; desktop B3 at xl places them in its answer / value rows, never in the question header (see Current placement)
 
 Input-row utility area:
 
@@ -442,7 +443,7 @@ Policy resolution uses explicit-false semantics:
 
 - missing answer_state_policy → N/A is allowed
 - missing allow_na → N/A is allowed
-- allow_na = false → N/A control is not shown
+- allow_na = false → N/A control is not shown (desktop B3 exception at xl: the N/A switch is shown disabled; see Section 13)
 Must be visually lighter (color + font-weight)
 Must NOT dominate the header
 Header utility controls must feel compact, not like a primary CTA
@@ -451,11 +452,10 @@ Header must remain visually balanced even when right-side utilities are hidden i
 Current placement:
 
 standard QCards: question title in the header; input + unit and the stacked N/A / Omit switches in the answer row (controls column)
-compact cards (including B3 GHG source inputs): index + title + Omit switch in the header; input + unit + N/A switch in the input row
-B3 GHG derived sub-cards: label + Omit switch in the header; value + unit + N/A switch in the value row
-each control is shown only where the effective answer_state_policy allows it
-
-The B3 Omit switch placement and styling are documented as currently implemented (AS-IS) and remain subject to a planned visual refinement (see Section 23).
+compact cards (including the B3 GHG source inputs below xl): index + title + Omit switch in the header; input + unit + N/A switch in the input row
+B3 GHG derived sub-cards below xl (legacy responsive presentation): label + Omit switch in the header; value + unit + N/A switch in the value row
+desktop B3 at xl (Sections 22 and 23): no Omit switch in question headers; N/A precedes Omit; Scope 1, Scope 3 and the Energy total place N/A and Omit beside the input / value; the two Scope 2 source questions place them right-aligned below their respective inputs; the derived GHG metrics stack N/A above Omit to the right of the displayed value; a policy-disallowed N/A switch remains visible but disabled
+Each control is governed by its effective Answer State Policy. Disabled N/A presentation exceptions are described in Section 13.
 
 This keeps the question title clean and aligns the N/A decision with the value it affects.
 
@@ -470,8 +470,9 @@ When a question is in Omitted state:
 the normal input is hidden (on standard QCards the Omitted message takes the input side of the answer row)
 N/A control presentation depends on the layout:
 - standard QCards: an applicable N/A switch remains visible in the controls column but is disabled while Omitted is active
-- compact cards and inline rows: the N/A switch is not shown while Omitted is active
-- B3 GHG derived sub-cards: the value row, including its N/A switch, is replaced by the Omitted message
+- compact cards and inline rows: the N/A switch is not shown while Omitted is active (desktop B3 at xl excepted, see below)
+- B3 GHG derived sub-cards below xl: the value row, including its N/A switch, is replaced by the Omitted message
+- desktop B3 at xl (source questions, Energy total and derived metrics): the Omitted message takes the place of the input / value, the N/A switch remains visible but disabled and the controls keep their position
 - other specialized layouts follow their own rendering implementation
 the header remains stable
 the question title remains primary
@@ -485,7 +486,7 @@ this must not cause the title row to collapse into a different visual pattern
 
 For derived datapoints that support N/A / Omitted:
 
-in the current B3 derived sub-card implementation, the Omit switch is positioned in the header; this describes the AS-IS presentation and remains subject to the B3 visual refinement qualification in Section 23
+below xl, the legacy B3 derived sub-cards position the Omit switch in the header; at xl, the desktop B3 derived metrics stack N/A above Omit to the right of the displayed value (Section 23)
 N/A toggle belongs beside the displayed computed value row
 the value row should align visually with normal input rhythm
 
@@ -1151,12 +1152,13 @@ Policy resolution uses explicit-false semantics:
 - missing allow_na → N/A is allowed
 - missing allow_omit → Omitted is allowed
 - allow_omit = false → the Omit control is not shown
-- allow_na = false → the N/A switch is not shown (standalone table-level N/A toggles are shown disabled instead)
+- allow_na = false → the N/A switch is not shown (standalone table-level N/A toggles are shown disabled instead; for the desktop B3 exception see the B3 clarification below)
 
 Placement:
 
 standard QCards: reserved controls column of the answer row (Section 7); when neither control is allowed, the column stays reserved but empty
-compact cards and B3 GHG derived sub-cards: Omit switch in the header, N/A switch in the input/value row (B3 presentation is AS-IS; see Section 23)
+Compact cards (including B3 GHG source inputs below xl) and B3 GHG derived sub-cards below xl: Omit switch in the header, N/A switch in the input/value row.
+desktop B3 at xl: N/A followed by Omit in the answer / value row of each reportable datapoint (Section 5; Sections 22 and 23)
 B2 policies table: 150px answer-state column
 
 Row and table options menu (⋯):
@@ -1185,9 +1187,16 @@ Additional clarification:
 
 If a question or row is in Omitted state, its Omit switch or menu action remains available so Omitted can be removed.
 
-Additional B3 clarification:
+Additional B3 clarification (desktop B3 at xl):
 
-For B3 derived GHG totals and intensities, the Omit switch is currently placed in the sub-card header and the N/A switch beside the computed value (AS-IS; subject to planned visual refinement, see Section 23).
+Below xl, the legacy B3 presentation is unchanged: the B3 derived sub-cards place the Omit switch in the sub-card header and the N/A switch beside the computed value, and policy-disallowed N/A switches stay hidden (the standalone Energy total toggle is shown disabled, as above).
+
+At xl, every desktop B3 reportable datapoint (TotalEnergyConsumption, the four source GHG questions and the eight derived metrics) shows both the N/A and the Omit switch:
+
+when the effective policy disallows N/A, the N/A switch is visible but disabled, keeps the existing tooltip "This question cannot be marked as N/A." and cannot initiate an N/A mutation
+when Omitted is active, the input / value follows the existing Omitted presentation, the N/A switch remains visible but disabled, and Omit remains available so Omitted can be removed
+
+This is a presentation change only. The effective Answer State Policy remains authoritative; policy resolution, explicit-false semantics, state precedence, value preservation, confirmation rules and persistence behavior are unchanged.
 
 14. Omitted / Sensitive Visual Pattern
 
@@ -1196,7 +1205,7 @@ When a question is marked Omitted / sensitive:
 keep the same question card shell
 keep the same title hierarchy
 hide the normal input
-present the N/A control according to the layout (standard QCards: an applicable N/A switch stays visible but disabled; compact cards, inline rows and B3 GHG derived sub-cards: not shown; see Section 5)
+present the N/A control according to the layout (standard QCards: an applicable N/A switch stays visible but disabled; desktop B3 at xl: the N/A switch stays visible but disabled; compact cards, inline rows and, below xl, B3 GHG derived sub-cards: not shown; see Sections 5 and 13)
 show a calm readonly informational message
 avoid alarming or destructive visual treatment
 
@@ -1254,7 +1263,7 @@ Omit switch
 
 when product logic allows user override.
 
-Placement:
+Placement below xl (legacy responsive presentation; for xl see "Current B3 GHG derived implementation" below):
 
 sub-card header → derived label, Omit switch (derived sub-cards are unnumbered)
 computed value row → computed value, unit, N/A toggle
@@ -1264,12 +1273,29 @@ If a derived value cannot be calculated, the card should show a calm warning/hel
 
 Current B3 GHG derived implementation:
 
-each derived total and intensity renders as an unnumbered sub-card (rounded-md, border-gray-200, bg-gray-50, p-3)
-sub-card header: derived label on the left; the Omit control on the right where Answer State Policy allows it (current AS-IS presentation, subject to planned visual refinement; see Section 23)
+Desktop (xl):
+
+two groups: "Scope 1 + 2 GHG emissions" and "Scope 1 + 2 + 3 GHG emissions"
+each group contains a "Location-based" and a "Market-based" method sub-card
+each method sub-card contains that method's "Total emissions" and "Emissions intensity" metrics
+each metric retains its own actual question ID, status icon, authoritative persisted value, applicable display unit, Answer State Policy, N/A and Omit controls, helper / state message and Guidance context
+the shortened visible metric label does not replace the underlying question identity; the full question wording remains the metric's accessible name
+totals and intensities are paired by their semantic identity (scope group and calculation method), not by array position
+the visual pairing creates no new datapoints and no completion units
+visual details: Section 23
+
+Below xl (legacy responsive presentation):
+
+each derived total and intensity renders as an unnumbered sub-card (rounded-md, border-gray-200, bg-gray-50, p-3) in separate "Total GHG emissions" and "GHG emissions intensity" lists
+sub-card header: derived label on the left; the Omit control on the right where Answer State Policy allows it
 value row: the persisted value and its display unit on the left; the N/A switch on the right where Answer State Policy allows it
-values are display-only and come from authoritative persisted answer data; the UI never shows a client-calculated replacement value
+
+Both presentations:
+
+values are display-only and come from authoritative persisted answer data; the UI never shows a client-calculated replacement value; zero is a valid numeric value
 precedence of what is shown: Omitted message > N/A message > synchronization caption > persisted value or "—" with the not-computable helper
-while synchronization is pending or failed, the number is replaced by "—" and a caption explains the state (Section 23)
+while synchronization is pending or failed, the number is replaced by "—" and the existing synchronization caption explains the state; no stale numeric value is shown, and at xl no stale Answered status icon is shown (the icon position stays empty); explicit user-set N/A and Omitted states remain visible (Section 23)
+the presentation does not change the source calculation, persistence or synchronization contracts
 
 Functional rules for these values are defined in docs/03_rpc_contracts.md, docs/04_answer_contract.md and docs/01_ARCHITECTURE.md (3.8.1).
 
@@ -1505,6 +1531,17 @@ that messaging must remain utility-level and optional.
 
 22. B3 Energy Visual Pattern
 
+B3 desktop scope (applies to Sections 22 and 23):
+
+the approved B3 desktop redesign is the current implementation and applies at the xl breakpoint (1280 CSS px and above)
+below xl the existing B3 presentation is preserved (described in these sections as the legacy responsive presentation); the Energy card's click / focus Guidance selection (see Guidance below) also applies below xl, while its active visual styling is xl-only
+Guidance panel visibility remains governed by the existing 2xl breakpoint (Section 33.5)
+B3 continues to reuse the canonical neutral question-card visual language: neutral white outer composite cards with no structural left accent, and a compact 8px gap between the Energy and GHG cards at xl
+consistent axes at xl: an 18px status-icon column plus a 6px gap, and a 24px content axis for question titles, helper text and answer content
+no visible question numbering for the desktop B3 reportable questions at xl; internal numbering and question order are unchanged
+each reportable datapoint has its own status icon; the Energy breakdown helper inputs have none
+this specialized layout does not redefine standard QCards (Section 2.2.1) or other composite sections
+
 B3 Energy is a composite card.
 
 It contains:
@@ -1529,8 +1566,8 @@ must not visually look like a separate completion-driving question list
 The TotalEnergyConsumption block:
 
 uses the normal question-card rhythm
-shows canonical question numbering such as 1/8
-has the Omit switch in its header where allowed
+shows canonical question numbering such as 1/8 below xl (hidden at xl)
+below xl, has the Omit switch in its header where allowed and sits in an inner bordered sub-card (legacy responsive presentation); at xl see Desktop presentation below
 has an N/A switch aligned with the input/value row, rendered disabled when its policy disallows N/A (the documented policy is allow_na = false; see docs/10_Product_logic.md, Section 21)
 uses normal unit typography
 can be manual input when no breakdown exists
@@ -1542,6 +1579,44 @@ the readonly value must align with normal input rhythm
 helper copy may explain that it is computed from the breakdown
 the value must not look like a separate analytics KPI
 
+Desktop presentation (xl):
+
+Composite card:
+
+Energy remains one composite card; TotalEnergyConsumption remains its completion-driving disclosure
+the introductory question, its guidance paragraphs and the breakdown table use the 24px desktop content axis
+the breakdown is an optional calculation helper; no separate "Optional" badge is displayed
+
+Breakdown table:
+
+four columns: Source, Renewable, Non-renewable, Total; the MWh unit is displayed within the final (Total) column structure, beside the value
+compact 12/16px column headings; the numeric column headings (Renewable, Non-renewable, Total) are aligned to the right edge of their numeric values; Source stays left-aligned
+editable numeric inputs and calculated values are right-aligned, with tabular digits
+ordinary table numeric typography remains 14px; the aggregate Total row values are semibold
+calculated cells (row totals derived from the detailed breakdown and the aggregate Total row) use the neutral #F3F5F7 background and no visible input border
+editable cells keep their white input appearance; the disabled input presentation is unchanged
+the breakdown helper inputs have no question numbering, no status icons, no N/A or Omit controls and no independent completion contribution
+breakdown editability, calculation formulas and persistence are unchanged
+
+TotalEnergyConsumption:
+
+own status icon; visible numbering hidden at xl
+a separator replaces the previous inner bordered sub-card
+existing mode label ("Manual total entry" / "Computed from energy breakdown") and helper text
+the answer row keeps the same position in manual and calculated modes, with a matching 36px field height and a matching 14px numeric font size
+manual mode uses the existing editable input; calculated mode uses a #F3F5F7 read-only field with a neutral border and a calculator icon
+MWh uses the normal-weight secondary unit typography used for the other B3 units
+N/A and Omit are placed beside the field; N/A remains visibly disabled according to the effective policy (Section 13)
+the existing Energy-specific Omit confirmation is retained
+the mutually exclusive manual and breakdown-driven mode contract is unchanged
+
+Guidance:
+
+the entire Energy composite card is associated with the actual TotalEnergyConsumption question ID
+clicking or focusing its content selects that question, including interaction with the breakdown inputs; the breakdown helpers do not create independent Guidance contexts
+at xl, the whole Energy card shows the existing active styling (green #1D6340 border and #E3F0E8 halo) while TotalEnergyConsumption is the active question
+alignment rules: Section 33.5
+
 23. B3 GHG Visual Pattern
 
 B3 GHG is a composite card with normal source inputs and derived outputs.
@@ -1550,7 +1625,7 @@ Rules:
 
 The GHG card must use the same width and structural shell as the Energy card.
 
-Source-input cards (Scope 1, Scope 2, Scope 3) keep the standard compact numbering format, for example:
+Below xl, source-input cards (Scope 1, Scope 2, Scope 3) keep the standard compact numbering format (at xl the visible numbering is hidden; internal numbering and order are unchanged), for example:
 
 2/8
 3/8
@@ -1560,7 +1635,7 @@ Derived total and intensity sub-cards are unnumbered.
 
 Do not invent a separate numbering format for GHG.
 
-Current control placement (AS-IS):
+Control placement below xl (legacy responsive presentation; for xl see Desktop presentation below):
 
 For source input questions:
 
@@ -1577,16 +1652,12 @@ not-computable helper message below the value/helper zone
 
 Do not place N/A switches in the question title row for GHG rows when the input/value row is available.
 
-B3 Omit control visual qualification:
-
-The Omit switch placement and styling described in this section document the currently implemented presentation (AS-IS). They are not a final approved visual design: the B3 Omit control's visual treatment remains subject to a planned design refinement in a later development cycle. Until then, the current presentation is the documented reference, but it must not be treated as an immutable canonical requirement. Omitted semantics, Answer State Policy restrictions, persistence and synchronization contracts are unaffected by this qualification.
-
 Scope 3 follows the same source-input visual pattern as Scope 1:
 
 - standard compact question header
 - numeric input + unit in the value row
 - N/A switch in the value row where allowed by Answer State Policy
-- Omit switch in the header utility area where allowed (AS-IS, see above)
+- Omit switch in the header utility area where allowed (below xl; at xl beside N/A in the value row)
 - helper text below the header
 
 Scope 3 must not introduce a separate visual treatment.
@@ -1599,7 +1670,7 @@ Current Scope 3 helper copy:
 
 The derived Scope 1 + Scope 2 + Scope 3 totals no longer show a "Computed automatically from …" helper line. Derived totals show only their value, or the shared not-computable helper (Section 24) when no persisted value exists.
 
-Current card structure:
+Card structure below xl (legacy responsive presentation):
 
 card: max-width 640px, rounded-[10px], neutral border, p-4, title "Scope 1 and Scope 2 GHG emissions" with a header divider
 Scope 1: compact source-input card (visible n/N numbering retained), N/A in the input row
@@ -1610,7 +1681,55 @@ synchronization failure banner, when present (see below)
 "GHG emissions intensity": four derived intensity sub-cards (Scope 1 + Scope 2 and Scope 1 + Scope 2 + Scope 3, location- and market-based), same grid
 each group after Scope 1 is separated by mt-6 pt-4 and a light top border, with a text-sm font-medium group heading
 
-Derived sub-cards follow the B3 derived rules in Section 15 (display-only, unnumbered, Omit in the header, N/A in the value row).
+Below xl, derived sub-cards follow the B3 derived rules in Section 15 (display-only, unnumbered, Omit in the header, N/A in the value row).
+
+Desktop presentation (xl):
+
+the neutral outer card family is retained; the outer card heading is "GHG emissions" (below xl it remains "Scope 1 and Scope 2 GHG emissions")
+
+Source questions:
+
+Scope 1 is full width
+Scope 2 contains two equal-width columns, Location-based and Market-based, separated by a subtle vertical divider
+Scope 3 is full width
+the full original source-question wording and helper text remain
+each source question has its own status icon in the existing 18px visual family; visible question numbering is hidden
+Scope 1 and Scope 3 place N/A and Omit beside the input and unit
+Scope 2 places N/A and Omit right-aligned below each respective input; the inputs and control rows align across the two columns (title and helper rows may differ in height)
+N/A and Omit remain visible in the other answer states, with N/A disabled where required (policy-disallowed, or Omitted active; Section 13)
+
+Derived groups:
+
+hierarchy as described in Section 15: "Scope 1 + 2 GHG emissions" and "Scope 1 + 2 + 3 GHG emissions", each with a "Location-based" and a "Market-based" method sub-card containing "Total emissions" and "Emissions intensity"
+each group heading row has a "Calculated values" indicator with a calculator icon
+each method sub-card uses the #F3F5F7 neutral background, the existing neutral border and the rounded-md radius, a 15/22px semibold method heading with a divider below it, and a divider between Total emissions and Emissions intensity
+each metric uses an individual 16px status icon, a short visible metric label and a 16/22px semibold tabular numeric value, vertically centred relative to its stacked controls (N/A above Omit, existing compact control styling)
+a shared grid aligns corresponding metric rows across neighbouring method sub-cards
+cards keep natural, content-driven heights; heights may change when state messages change
+
+Units and helper text:
+
+derived totals show "tCO2e" beside the numeric value; the unit may wrap below the number if required
+long numbers are never wrapped at their grouping spaces; if necessary, the control stack moves below the value
+a successfully calculated intensity shows its unit on its own full-width row below the value / control row, "Unit: tCO2e per 1 unit of turnover", followed by the formula "Computed as: GHG total ÷ Turnover (section B1)." with a small spacing between them; the intensity unit is not repeated beside the numeric value
+the existing missing / not-computable, N/A, Omitted, pending and failed synchronization messages are preserved; they use the full available metric content width below the value / control row, without additional warning containers or icons, and keep their existing colours
+
+Status icons:
+
+calculated value (including zero) → Answered; missing / not computable → Missing; user-set N/A → Not applicable; user-set Omitted → Omitted
+during pending or failed synchronization, metrics without an explicit N/A or Omitted state keep their icon position empty, so no stale Answered checkmark is shown
+
+Synchronization:
+
+the existing synchronization contracts, failure reasons, banner wording and Retry behavior are preserved (see Synchronization presentation below)
+at xl the failure banner is displayed above the first derived group; below xl the existing equivalent presentation is preserved
+the redesign does not modify recomputation, synchronization, persisted answers or CTA progression
+
+Completion:
+
+rendering and completion are distinct: the current verified B3 scenario contains 13 visible reportable datapoints and 11 completion-eligible datapoints
+the two Scope 1 + 2 + 3 intensity datapoints remain rendered and persisted but excluded from current CTA completion
+these numbers describe the current verified scenario, not hardcoded UI requirements; CTA remains authoritative
 
 Display units: totals show "tCO2e"; intensities show "tCO2e per 1 unit of turnover".
 
@@ -1619,7 +1738,7 @@ The two Scope 1 + Scope 2 + Scope 3 intensity sub-cards are rendered and persist
 Synchronization presentation:
 
 pending: derived values show "—" with the caption "Synchronizing calculated values…" (text-xs, amber-600) below the value
-failed: derived values show "—" with the caption "Calculated values could not be synchronized." and a banner appears above "Total GHG emissions"
+failed: derived values show "—" with the caption "Calculated values could not be synchronized." and a banner appears above "Total GHG emissions" (below xl) or above the first derived group (at xl)
 the failure banner uses rounded-md, border-red-200, bg-red-50, p-3 and text-xs red-700 text, with a compact "Retry" button (bg-red-600, white text-xs)
 the banner text depends on the failure reason: the recompute and reconcile failure messages explicitly state that the answer has been saved; the CTA failure message states that calculated values were updated but report progress could not be refreshed, without repeating that acknowledgement; the load-safety-synchronization or Retry failure message (initial_load) does not claim a save. Successful persistence and successful synchronization remain distinct outcomes
 "Retry" resumes synchronization for the report; it does not resend the user's original change
@@ -2544,6 +2663,10 @@ Alignment:
 a spacer above the panel, in normal document flow, aligns the panel's top with a target in the centre column
 with an active question, the target is its B1 grouped container (Company Information, NACE, Sites, Subsidiaries) when it belongs to one, otherwise its own question card; in B2 the target is the active topic row, not the whole table
 with no active question, the target is the first question card or grouped container
+in B3, the targets are: Energy → the whole Energy composite card, associated with TotalEnergyConsumption; Scope 1 → the individual source question; Scope 2 → the selected Location-based or Market-based source question; Scope 3 → the individual source question; derived values → the header of the selected Total emissions or Emissions intensity metric (the method sub-card as a whole is not the active derived question)
+with no active question, the Energy card is the first B3 alignment target
+B3 selection uses the existing activeQuestionId mechanism and the actual question IDs; no new selection state, synthetic question identities or tab stops are introduced, and structural group headings do not acquire separate question IDs or Guidance contexts
+B3 active highlighting at xl uses the existing #1D6340 active border and #E3F0E8 halo and does not change layout dimensions: source questions highlight only their own question area, derived metrics only their own metric area, and the Energy card as a whole
 the offset is measured relative to the centre column's top, so it does not depend on scroll position
 alignment is recalculated when the active question, the active context root or section loading changes; it is never recalculated on scroll
 
