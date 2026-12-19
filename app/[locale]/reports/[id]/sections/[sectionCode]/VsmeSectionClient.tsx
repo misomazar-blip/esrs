@@ -20901,20 +20901,47 @@ export default function VsmeSectionClient() {
 
                       const b4MainCard = (
                         <div className="mx-auto max-w-[640px]">
-                          <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2">
-                          <div className="px-1 pb-2 border-b border-[#DFE5E1]">
+                          {/* B4 redesign (xl): `relative` anchors the table-level N/A
+                              switch, which at xl is positioned in the heading row (see
+                              below) -- the same single control, no duplicate. */}
+                          {/* B4 finalization: the whole pollutant card is the Guidance
+                              context of the real TypeOfPollutant question -- the table's
+                              own column question, available in this render context,
+                              not medium-specific and excluded from CTA completion, so
+                              selecting it implies no completion unit. Same mechanism as
+                              the B3 Energy card: data-question-id (alignment target at
+                              the card top, background-click protection, first target
+                              when nothing is selected) + setActiveQuestionId on click /
+                              keyboard focus, also while the table is N/A. Active border
+                              and halo at xl only; same 1px border, so no layout shift. */}
+                          <div
+                            data-question-id={typeOfPollutantQuestionId || undefined}
+                            onClick={typeOfPollutantQuestionId ? () => setActiveQuestionId(typeOfPollutantQuestionId) : undefined}
+                            onFocusCapture={typeOfPollutantQuestionId ? () => setActiveQuestionId(typeOfPollutantQuestionId) : undefined}
+                            className={[
+                              'relative space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2 xl:pt-3',
+                              typeOfPollutantQuestionId && activeQuestionId === typeOfPollutantQuestionId ? 'xl:border-[#1D6340] xl:shadow-[0_0_0_3px_#E3F0E8]' : '',
+                            ].filter(Boolean).join(' ')}
+                          >
+                          <div className="px-1 pb-2 border-b border-[#DFE5E1] xl:pb-[10px] xl:pl-2 xl:pr-40">
                             <div className="text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Pollutants emitted to air, water and soil</div>
                           </div>
 
-                          <div className="px-1 flex items-start justify-between gap-4">
-                            <p className="max-w-xl text-xs text-gray-500">
-                              Report pollutants only if your company is required by law or national regulation to report them to competent authorities, or if it already reports them voluntarily under an Environmental Management System. If your company does not report pollutant emissions, mark this disclosure as Not applicable.
+                          <div className="px-1 flex items-start justify-between gap-4 xl:pl-2">
+                            <p className="max-w-xl text-xs text-gray-500 xl:max-w-none">
+                              Complete this table if your company is required by law or national regulation to report pollutant emissions to competent authorities, or if it already reports them voluntarily under an Environmental Management System. Otherwise, mark this disclosure as Not applicable.
                             </p>
-                            <NaToggle
-                              allowed={disclosureNaAllowed}
-                              checked={disclosureNaActive}
-                              onChange={(nextChecked) => { void toggleB4DisclosureNa(nextChecked); }}
-                            />
+                            {/* Table-level (composite) N/A: existing policy, handler and
+                                tooltip. Below xl it stays beside the helper text; at xl
+                                it is lifted into the right end of the heading row, so the
+                                helper text uses the full content width. */}
+                            <div className="shrink-0 xl:absolute xl:right-4 xl:top-[11px]">
+                              <NaToggle
+                                allowed={disclosureNaAllowed}
+                                checked={disclosureNaActive}
+                                onChange={(nextChecked) => { void toggleB4DisclosureNa(nextChecked); }}
+                              />
+                            </div>
                           </div>
 
                           {!disclosureNaActive ? (
@@ -20923,14 +20950,23 @@ export default function VsmeSectionClient() {
                                 <table className="w-full table-fixed border-separate border-spacing-0 text-left text-xs text-gray-900">
                                   <colgroup>
                                     <col />
-                                    <col className="w-[120px]" />
+                                    <col className="w-[120px] xl:w-[128px]" />
                                     <col className="w-[160px]" />
-                                    <col className="w-[100px]" />
+                                    <col className="w-[100px] xl:w-[76px]" />
                                   </colgroup>
                                   <thead>
                                     <tr>
                                       <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Pollutant</th>
-                                      <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Amount</th>
+                                      <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">
+                                        {/* xl: mirrors the Amount cell (input + separate unit) so
+                                            the heading's right edge matches the right-aligned
+                                            values; the inert "t" only reserves the unit width. */}
+                                        <span className="xl:hidden">Amount</span>
+                                        <span className="hidden xl:flex xl:items-center xl:gap-1.5">
+                                          <span className="min-w-0 flex-1 pr-[13px] text-right">Amount</span>
+                                          <span aria-hidden="true" className="invisible text-xs">t</span>
+                                        </span>
+                                      </th>
                                       <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Medium of release</th>
                                       <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Actions</th>
                                     </tr>
@@ -20955,17 +20991,22 @@ export default function VsmeSectionClient() {
                                                 Omitted due to sensitive/confidential information
                                               </div>
                                             ) : (
-                                              <PollutantSearchSelect
-                                                id={`b4-pollutant-input-${row.id}`}
-                                                valueCode={row.pollutant}
-                                                onChangeCode={(nextCode) => {
-                                                  updateB4Row(row.id, { pollutant: nextCode });
-                                                  void saveB4Pollutant(row.id, nextCode);
-                                                }}
-                                                fallbackOptions={pollutantOptions}
-                                                excludedCodes={excludedPollutantCodes}
-                                                inputStyle={b4PollutantInputStyle}
-                                              />
+                                              // B4-scoped xl override of the lookup input's inline style
+                                              // (height / font / border / radius) -- the shared component
+                                              // itself is not changed.
+                                              <div className="xl:[&_input]:!h-9 xl:[&_input]:!rounded-[6px] xl:[&_input]:!border-[#86908A] xl:[&_input]:!text-[14px]">
+                                                <PollutantSearchSelect
+                                                  id={`b4-pollutant-input-${row.id}`}
+                                                  valueCode={row.pollutant}
+                                                  onChangeCode={(nextCode) => {
+                                                    updateB4Row(row.id, { pollutant: nextCode });
+                                                    void saveB4Pollutant(row.id, nextCode);
+                                                  }}
+                                                  fallbackOptions={pollutantOptions}
+                                                  excludedCodes={excludedPollutantCodes}
+                                                  inputStyle={b4PollutantInputStyle}
+                                                />
+                                              </div>
                                             )}
                                           </td>
                                           <td className="px-2 py-2 border-b border-gray-200">
@@ -20977,10 +21018,10 @@ export default function VsmeSectionClient() {
                                                   value={row.amount}
                                                   onChange={(e) => updateB4Row(row.id, { amount: e.target.value })}
                                                   onBlur={() => { void saveB4Amount(row.id); }}
-                                                  className="h-8 w-[88px] rounded border border-gray-300 px-2 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
+                                                  className="h-8 w-[88px] rounded border border-gray-300 px-2 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] xl:h-9 xl:w-full xl:min-w-0 xl:flex-1 xl:rounded-[6px] xl:border-[#86908A] xl:px-3 xl:text-[14px] xl:text-right xl:tabular-nums"
                                                   placeholder="0"
                                                 />
-                                                <span className="text-xs text-gray-500 whitespace-nowrap">t</span>
+                                                <span className="text-xs text-gray-500 whitespace-nowrap xl:text-gray-400">t</span>
                                               </div>
                                             )}
                                           </td>
@@ -20997,7 +21038,7 @@ export default function VsmeSectionClient() {
                                                   setB4Rows(nextRows);
                                                   void changeB4Medium(row.id, e.target.value as B4Medium);
                                                 }}
-                                                className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
+                                                className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] xl:h-9 xl:rounded-[6px] xl:border-[#86908A] xl:px-3 xl:text-[14px]"
                                               >
                                                 <option value="">Select medium</option>
                                                 <option value="Air">Air</option>
@@ -21014,9 +21055,20 @@ export default function VsmeSectionClient() {
                                                   onClick={() => {
                                                     void deleteB4Row(row.id);
                                                   }}
-                                                  className="rounded border border-red-200 px-1.5 py-1 text-[11px] font-medium text-red-600 hover:bg-red-50 whitespace-nowrap"
+                                                  aria-label="Delete row"
+                                                  title="Delete row"
+                                                  className="rounded border border-red-200 px-1.5 py-1 text-[11px] font-medium text-red-600 hover:bg-red-50 whitespace-nowrap xl:inline-flex xl:h-7 xl:w-7 xl:items-center xl:justify-center xl:rounded-md xl:border-transparent xl:p-0 xl:text-gray-500 xl:hover:text-red-600"
                                                 >
-                                                  Delete row
+                                                  {/* Same single button and handler at every breakpoint:
+                                                      text label below xl, compact trash icon at xl. */}
+                                                  <span className="xl:hidden">Delete row</span>
+                                                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="hidden xl:block">
+                                                    <path d="M3 6h18" />
+                                                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
+                                                    <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                                                    <line x1="10" x2="10" y1="11" y2="17" />
+                                                    <line x1="14" x2="14" y1="11" y2="17" />
+                                                  </svg>
                                                 </button>
                                               ) : null}
                                               <button
@@ -21024,7 +21076,7 @@ export default function VsmeSectionClient() {
                                                 onClick={() => {
                                                   setB4OpenRowOptionsId((current) => (current === row.id ? null : row.id));
                                                 }}
-                                                className="group inline-flex h-6 w-6 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
+                                                className="group inline-flex h-6 w-6 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700 xl:h-7 xl:w-7"
                                                 aria-label="Row options"
                                                 title="Row options"
                                               >
@@ -21053,14 +21105,18 @@ export default function VsmeSectionClient() {
                                 </table>
                               </div>
 
-                              <div className="px-1">
+                              <div className="px-1 xl:pl-2">
                                 <button
                                   type="button"
                                   onClick={() => {
                                     void createNewPollutant();
                                   }}
-                                  className="rounded border border-gray-300 px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                                  className="rounded border border-gray-300 px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50 xl:inline-flex xl:h-8 xl:items-center xl:gap-1.5 xl:rounded-md xl:px-3"
                                 >
+                                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="hidden xl:block">
+                                    <path d="M12 5v14" />
+                                    <path d="M5 12h14" />
+                                  </svg>
                                   Add pollutant
                                 </button>
                               </div>
@@ -21072,17 +21128,64 @@ export default function VsmeSectionClient() {
                         </div>
                       );
 
+                      // B4 metadata content is catalogue-driven: question_text -> visible
+                      // title, guidance_text -> inline helper, with exactly the standard
+                      // QCard null / empty handling (title: question_text ?? title ??
+                      // 'Untitled question'; helper shown only when the trimmed
+                      // guidance_text is non-empty). detailed_guidance_text is not used
+                      // inline -- it stays the Guidance panel's source (unchanged).
+                      const publicDisclosureTitle = publicDisclosureQuestion?.question_text ?? publicDisclosureQuestion?.title ?? 'Untitled question';
+                      const publicDisclosureGuidance = String(publicDisclosureQuestion?.guidance_text ?? '').trim();
+                      const publicReferenceTitle = publicReferenceQuestion?.question_text ?? publicReferenceQuestion?.title ?? 'Untitled question';
+                      const publicReferenceGuidance = String(publicReferenceQuestion?.guidance_text ?? '').trim();
+                      // B4 redesign (xl): Guidance for the two metadata questions. Each
+                      // question's own container carries its real question id as
+                      // data-question-id (Guidance alignment target, background-click
+                      // protection); click / keyboard focus resolves the closest one, so
+                      // interaction inside the URL child selects the child, not the
+                      // parent. Existing activeQuestionId mechanism only.
+                      const b4ActivateMetadataQuestion = (e: React.SyntheticEvent<HTMLElement>) => {
+                        const el = (e.target as HTMLElement).closest<HTMLElement>('[data-question-id]');
+                        const qid = el && e.currentTarget.contains(el) ? el.getAttribute('data-question-id') : null;
+                        if (qid) setActiveQuestionId(qid);
+                      };
+                      const isB4PublicDisclosureActive = Boolean(publicDisclosureQuestionId) && activeQuestionId === publicDisclosureQuestionId;
+                      const isB4PublicReferenceActive = Boolean(publicReferenceQuestionId) && activeQuestionId === publicReferenceQuestionId;
+                      // Active highlight (existing #1D6340 border + #E3F0E8 halo), xl only:
+                      // an explicitly placed, content-less, pointer-events-none grid item
+                      // over the question's own rows (negative margins), so it never
+                      // affects layout and never covers the other question.
+                      const b4MetadataActiveOverlayClass = 'pointer-events-none hidden xl:block xl:col-start-1 xl:col-end-4 xl:row-start-1 xl:row-end-6 -mx-2 -mb-1 rounded-lg border border-[#1D6340] shadow-[0_0_0_3px_#E3F0E8]';
                       const b4MetadataCard = publicDisclosureQuestion ? (
                         <div className="mx-auto mt-3 max-w-[640px]">
                           <ul className="list-none p-0 m-0">
                             <li key={publicDisclosureQuestionId} className="relative isolate">
-                              <div className="rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2" data-question-options-root>
-                                <div className="px-1">
-                                  <div className="flex items-start justify-between gap-3">
-                                    <div className="flex-1">
-                                      <div className="text-sm font-medium text-gray-900">Is this disclosure already publicly available?</div>
+                              <div className="rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2 xl:pt-3" data-question-options-root>
+                                {/* B4 redesign (xl): standard desktop QCard hierarchy without
+                                    duplicating any control -- the existing wrappers become
+                                    display:contents and their children are placed on a grid:
+                                    18px status icon + 24px axis | title, divider + helper,
+                                    answer | B1 standard-QCard reserved 150px controls column
+                                    (N/A row 3, Omit row 4; values as in renderQuestionCard:
+                                    10px divider spacing, mt-1 helper, xl:mt-2 answer row,
+                                    12px content/controls gap). Row 5 is a
+                                    flexible filler so a tall value never spreads the switch
+                                    stack; row 6 holds the URL child. Below xl unchanged. */}
+                                <div
+                                  data-question-id={publicDisclosureQuestionId || undefined}
+                                  onClick={b4ActivateMetadataQuestion}
+                                  onFocusCapture={b4ActivateMetadataQuestion}
+                                  className="px-1 xl:grid xl:grid-cols-[24px_minmax(0,1fr)_150px] xl:grid-rows-[auto_auto_auto_auto_1fr_auto] xl:px-0"
+                                >
+                                  <span className="hidden xl:col-start-1 xl:row-start-1 xl:mt-[2px] xl:flex xl:h-[18px] xl:w-[18px] xl:items-center">
+                                    <QuestionStatusIcon status={getQuestionStatus(publicDisclosureAnswer)} />
+                                  </span>
+                                  <div className="flex items-start justify-between gap-3 xl:contents">
+                                    <div className="flex-1 xl:col-start-2 xl:row-start-1">
+                                      <div className="text-sm font-medium text-gray-900 xl:text-[15px] xl:leading-[22px] xl:text-[#19201C]">{publicDisclosureTitle}</div>
                                     </div>
-                                    <div className="pt-0 relative flex flex-col gap-1 shrink-0">
+                                    <div className="pt-0 relative flex flex-col gap-1 shrink-0 xl:contents">
+                                      <div className="relative xl:col-start-3 xl:row-start-4 xl:mt-2 xl:justify-self-end">
                                       {pendingSensitiveConfirmById[publicDisclosureQuestionId] ? (
                                         <div className="absolute right-0 top-full z-50 mt-2 w-80 rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
                                           <div className="whitespace-normal text-xs text-gray-700">Marking this question as sensitive/confidential will remove 'Not applicable'. Continue?</div>
@@ -21127,17 +21230,36 @@ export default function VsmeSectionClient() {
                                         }}
                                         showNa={false}
                                       />
+                                      </div>
                                     </div>
                                   </div>
-                                  <div className="mt-1 text-xs leading-5 text-gray-500">Select &quot;Yes&quot; if this information is published externally, for example on your website, in an annual report, or in a sustainability/environmental report. If you did not report any pollutant emissions in the table above, mark this question as Not applicable.</div>
+                                  {publicDisclosureGuidance ? (
+                                    <div className="mt-1 text-xs leading-5 text-gray-500 xl:col-start-2 xl:col-end-4 xl:row-start-2 xl:mt-[10px] xl:border-t xl:border-[#DFE5E1] xl:pt-[14px] xl:pr-[24px]">{publicDisclosureGuidance}</div>
+                                  ) : (
+                                    // No inline helper: keep the B1-style title divider at xl.
+                                    <div aria-hidden="true" className="hidden xl:col-start-2 xl:col-end-4 xl:row-start-2 xl:mt-[10px] xl:block xl:border-t xl:border-[#DFE5E1] xl:pt-[10px]" />
+                                  )}
 
                                   {publicDisclosureIsOmitted ? (
-                                    <div className="mt-3 text-xs font-medium text-amber-700">
-                                      Omitted due to sensitive/confidential information
-                                    </div>
+                                    <>
+                                      <div className="mt-3 text-xs font-medium text-amber-700 xl:col-start-2 xl:row-start-3 xl:row-end-6 xl:mr-3 xl:mt-1 xl:self-center">
+                                        Omitted due to sensitive/confidential information
+                                      </div>
+                                      {/* xl only: N/A stays in its answer-row position, disabled
+                                          while Omitted (non-policy disable; a policy-disallowed
+                                          N/A keeps its existing disabled tooltip variant). */}
+                                      <div className="hidden xl:col-start-3 xl:row-start-3 xl:mt-1 xl:block xl:justify-self-end">
+                                        <NaToggle
+                                          allowed={getAnswerStatePolicy(publicDisclosureQuestion).allowNa}
+                                          checked={publicDisclosureIsNa}
+                                          disabled
+                                          onChange={() => {}}
+                                        />
+                                      </div>
+                                    </>
                                   ) : (
-                                    <div className="mt-3 flex items-center gap-2">
-                                      <div className="min-w-0 flex-1">
+                                    <div className="mt-3 flex items-center gap-2 xl:contents">
+                                      <div className={['min-w-0 flex-1 xl:col-start-2 xl:row-start-3 xl:row-end-6 xl:mr-3 xl:self-center', publicDisclosureIsNa ? 'xl:mt-1' : 'xl:mt-2'].join(' ')}>
                                         {publicDisclosureIsNa ? (
                                           <div className="text-xs text-gray-700 font-medium">
                                             Marked as Not applicable (answer preserved)
@@ -21166,7 +21288,7 @@ export default function VsmeSectionClient() {
                                                   void saveAnswer(publicDisclosureQuestionId, 'boolean', boolVal);
                                                 }
                                               }}
-                                              className="h-8 flex-1 rounded border border-gray-300 px-2.5 py-1 text-sm text-gray-900 bg-white focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
+                                              className="h-8 flex-1 rounded border border-gray-300 px-2.5 py-1 text-sm text-gray-900 bg-white focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] xl:h-9 xl:rounded-[6px] xl:border-[#86908A] xl:px-3 xl:text-[14px] xl:text-[#19201C]"
                                             >
                                               <option value="">— Select —</option>
                                               <option value="true">Yes</option>
@@ -21175,7 +21297,7 @@ export default function VsmeSectionClient() {
                                           </div>
                                         )}
                                       </div>
-                                      <div className="ml-4 shrink-0 self-center">
+                                      <div className={['ml-4 shrink-0 self-center xl:col-start-3 xl:row-start-3 xl:ml-0 xl:justify-self-end xl:self-start', publicDisclosureIsNa ? 'xl:mt-1' : 'xl:mt-2'].join(' ')}>
                                         <NaToggle
                                           allowed={getAnswerStatePolicy(publicDisclosureQuestion).allowNa}
                                           checked={publicDisclosureIsNa}
@@ -21188,12 +21310,19 @@ export default function VsmeSectionClient() {
                                   )}
 
                                   {publicDisclosureIsAnsweredTrue && !publicDisclosureIsNa && !publicDisclosureIsOmitted && publicReferenceQuestion ? (
-                                    <div className="mt-4 pt-4 border-t border-gray-200">
-                                      <div className="pl-2 flex items-start justify-between gap-3">
-                                        <div className="flex-1">
-                                          <div className="text-xs font-medium text-gray-700">{publicReferenceQuestion?.question_text || 'Please provide the relevant URL link or hyperlink of where this information is reported.'}</div>
+                                    <div
+                                      data-question-id={publicReferenceQuestionId || undefined}
+                                      className="mt-4 pt-4 border-t border-gray-200 xl:col-start-1 xl:col-end-4 xl:row-start-6 xl:grid xl:grid-cols-[24px_minmax(0,1fr)_150px] xl:grid-rows-[auto_auto_auto_auto_1fr] xl:border-t-0 xl:pl-2 xl:pt-0"
+                                    >
+                                      <span className="hidden xl:col-start-1 xl:row-start-1 xl:mt-[2px] xl:flex xl:h-[18px] xl:w-[18px] xl:items-center">
+                                        <QuestionStatusIcon status={getQuestionStatus(publicReferenceAnswer)} />
+                                      </span>
+                                      <div className="pl-2 flex items-start justify-between gap-3 xl:contents">
+                                        <div className="flex-1 xl:col-start-2 xl:row-start-1">
+                                          <div className="text-xs font-medium text-gray-700 xl:text-[15px] xl:leading-[22px] xl:text-[#19201C]">{publicReferenceTitle}</div>
                                         </div>
-                                        <div className="pt-0.5 relative shrink-0">
+                                        <div className="pt-0.5 relative shrink-0 xl:contents">
+                                          <div className="relative xl:col-start-3 xl:row-start-4 xl:mt-2 xl:justify-self-end">
                                           <AnswerStateActions
                                             allowOmit={getAnswerStatePolicy(publicReferenceQuestion).allowOmit}
                                             isOmitted={publicReferenceIsOmitted}
@@ -21238,17 +21367,33 @@ export default function VsmeSectionClient() {
                                               </div>
                                             </div>
                                           ) : null}
+                                          </div>
                                         </div>
                                       </div>
-                                      <div className="mt-1 pl-2 text-xs leading-5 text-gray-500">Add one or more links or references where this information is reported. Enter each link on a new line.</div>
+                                      {publicReferenceGuidance ? (
+                                        <div className="mt-1 pl-2 text-xs leading-5 text-gray-500 xl:col-start-2 xl:col-end-4 xl:row-start-2 xl:pl-0 xl:mt-[10px] xl:border-t xl:border-[#DFE5E1] xl:pt-[14px] xl:pr-[24px]">{publicReferenceGuidance}</div>
+                                      ) : (
+                                        // No inline helper: keep the B1-style title divider at xl.
+                                        <div aria-hidden="true" className="hidden xl:col-start-2 xl:col-end-4 xl:row-start-2 xl:mt-[10px] xl:block xl:border-t xl:border-[#DFE5E1] xl:pt-[10px]" />
+                                      )}
 
                                       {publicReferenceIsOmitted ? (
-                                        <div className="mt-2 pl-2 text-xs font-medium text-amber-700">
-                                          Omitted due to sensitive/confidential information
-                                        </div>
+                                        <>
+                                          <div className="mt-2 pl-2 text-xs font-medium text-amber-700 xl:col-start-2 xl:row-start-3 xl:row-end-6 xl:mr-3 xl:mt-1 xl:self-center xl:pl-0">
+                                            Omitted due to sensitive/confidential information
+                                          </div>
+                                          <div className="hidden xl:col-start-3 xl:row-start-3 xl:mt-1 xl:block xl:justify-self-end">
+                                            <NaToggle
+                                              allowed={getAnswerStatePolicy(publicReferenceQuestion).allowNa}
+                                              checked={publicReferenceIsNa}
+                                              disabled
+                                              onChange={() => {}}
+                                            />
+                                          </div>
+                                        </>
                                       ) : (
-                                        <div className="mt-2 pl-2 flex items-center gap-2">
-                                          <div className="flex-1 min-w-0">
+                                        <div className="mt-2 pl-2 flex items-center gap-2 xl:contents">
+                                          <div className={['flex-1 min-w-0 xl:col-start-2 xl:row-start-3 xl:row-end-6 xl:mr-3', publicReferenceIsNa ? 'xl:mt-1' : 'xl:mt-2'].join(' ')}>
                                             {publicReferenceIsNa ? (
                                               <div className="text-xs font-medium text-gray-700">
                                                 Marked as Not applicable (answer preserved)
@@ -21268,12 +21413,12 @@ export default function VsmeSectionClient() {
                                                 onBlur={(e) => {
                                                   void saveAnswer(publicReferenceQuestionId, 'text', e.target.value);
                                                 }}
-                                                className="w-full min-h-[88px] px-2.5 py-2 text-sm text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400 resize-y focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
+                                                className="w-full min-h-[88px] px-2.5 py-2 text-sm text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400 resize-y focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] xl:rounded-[6px] xl:border-[#86908A] xl:min-h-[96px] xl:px-2.5 xl:py-2 xl:text-[14px] xl:leading-[20px] xl:text-[#19201C]"
                                                 placeholder="https://example.com&#10;https://another-link.com"
                                               />
                                             )}
                                           </div>
-                                          <div className="ml-4 shrink-0 self-center">
+                                          <div className={['ml-4 shrink-0 self-center xl:col-start-3 xl:row-start-3 xl:ml-0 xl:justify-self-end xl:self-start', publicReferenceIsNa ? 'xl:mt-1' : 'xl:mt-2'].join(' ')}>
                                             <NaToggle
                                               allowed={getAnswerStatePolicy(publicReferenceQuestion).allowNa}
                                               checked={publicReferenceIsNa}
@@ -21284,8 +21429,10 @@ export default function VsmeSectionClient() {
                                           </div>
                                         </div>
                                       )}
+                                      {isB4PublicReferenceActive ? <div aria-hidden="true" className={`${b4MetadataActiveOverlayClass} -mt-2`} /> : null}
                                     </div>
                                   ) : null}
+                                  {isB4PublicDisclosureActive ? <div aria-hidden="true" className={`${b4MetadataActiveOverlayClass} -mt-2`} /> : null}
                                 </div>
                               </div>
                             </li>
