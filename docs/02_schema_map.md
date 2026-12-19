@@ -880,7 +880,7 @@ Scope 3-dependent derived totals remain governed by the B3 derived recompute con
 
 Under the current CTA contract, GrossScope3GreenhouseGasEmissions, TotalGrossLocationBasedGHGEmissions and TotalGrossMarketBasedGHGEmissions are completion-eligible.
 
-The two Scope 1 + Scope 2 + Scope 3 intensity datapoints (TotalLocationBasedGreenhouseGasEmissionsIntensityValue, TotalMarketBasedGreenhouseGasEmissionsIntensityValue) are computed, rendered and persisted, but remain excluded from CTA completion (see `03_rpc_contracts.md`).
+The two Scope 1 + Scope 2 + Scope 3 intensity datapoints (TotalLocationBasedGreenhouseGasEmissionsIntensityValue, TotalMarketBasedGreenhouseGasEmissionsIntensityValue) are computed, rendered and persisted, and follow normal CTA completion semantics; their former completion exclusion was removed by `database/enable_b3_total_ghg_intensity_completion.sql` (see `03_rpc_contracts.md`).
 
 ---
 
@@ -999,7 +999,7 @@ Current counted-scope behavior excludes:
 - datapoints where `datapoint_kind = 'xbrl_technical'`
 - INACTIVE datapoints
 
-These general exclusions are not exhaustive. Datapoint-specific CTA exclusions and projections (for example B3 Energy breakdown inputs, the two Scope 1 + Scope 2 + Scope 3 intensities, B7 raw inputs, and the B4 / B8 projections) are defined authoritatively in `03_rpc_contracts.md`.
+These general exclusions are not exhaustive. Datapoint-specific CTA exclusions and projections (for example B3 Energy breakdown inputs, B7 raw inputs, and the B4 / B8 projections) are defined authoritatively in `03_rpc_contracts.md`.
 
 Returned completion fields per section include:
 

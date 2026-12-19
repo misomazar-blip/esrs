@@ -1069,13 +1069,10 @@ Current B3 completion exclusions include:
   - EnergyConsumptionFromElectricity
   - EnergyConsumptionFromSelfGeneratedElectricity
   - EnergyConsumptionFromFuels
-- the two Scope 1 + Scope 2 + Scope 3 intensity datapoints:
-  - TotalLocationBasedGreenhouseGasEmissionsIntensityValue
-  - TotalMarketBasedGreenhouseGasEmissionsIntensityValue
 
 TotalEnergyConsumption must remain completion-active.
 
-The two Scope 1 + Scope 2 + Scope 3 intensities are rendered and persisted, but their completion exclusion has not yet been lifted.
+The two Scope 1 + Scope 2 + Scope 3 intensities (TotalLocationBasedGreenhouseGasEmissionsIntensityValue, TotalMarketBasedGreenhouseGasEmissionsIntensityValue) participate in normal completion; their former exclusion was removed by database/enable_b3_total_ghg_intensity_completion.sql.
 
 GrossScope3GreenhouseGasEmissions, TotalGrossLocationBasedGHGEmissions and TotalGrossMarketBasedGHGEmissions are no longer excluded by the former temporary Scope 3 exclusion and participate in normal completion.
 

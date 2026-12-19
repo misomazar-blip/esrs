@@ -1395,6 +1395,15 @@ This is currently treated as acceptable UI synchronization debt rather than comp
 
 Manual QA confirmed that B4 counters can still require refresh before reflecting the latest persisted repeatable-row state.
 This limitation is not resolved by the B3 derived synchronization implementation, which applies only to B3.
+User QA after the B4 desktop redesign (commit 9272f7a) again confirmed that adding a new medium can require a refresh before completion counters reflect the change. The redesign did not change this behavior.
+
+Open B4 audit topics (not approved fixes; nothing below has been implemented):
+
+1. Mixed Answered and Omitted rows (confirmed code finding, runtime behavior and product interpretation open): the current committed CTA SQL aggregates answer state by question_id and gives Omitted precedence, so a medium with one Omitted row and other answered rows may be classified as Omitted.
+2. Fully publicly available pollutant information (open product decision): whether reference-only reporting should satisfy B4 completion without a populated table. No completion change has been approved or implemented.
+3. Parent Yes with URL child N/A (user-observed behavior): user QA observed this combination with B4 showing 100% completion. The desired policy and completion interpretation require review.
+4. Legacy grouped B4 rendering path (confirmed code finding): this path was not redesigned. Its URL field uses a hardcoded label ("Public report link or reference") and a comma-separated helper, a single-line input, and different activation and control presentation. These conflict with the active path and the updated catalogue wording.
+5. Hardcoded content audit (planned): historical hardcoded question / helper content and catalogue overrides remain in parts of the application. A separate read-only report-wide audit is planned; it is not part of this documentation update.
 
 Additional clarification:
 
@@ -1739,33 +1748,37 @@ B3 derived rendering deliberately does not use value_number as a fallback.
 
 The general legacy numeric storage problem is not resolved. No migration is proposed here.
 
-45) B3 total-GHG intensity completion exclusions
+45) B3 total-GHG intensity completion exclusions (historical — resolved by commit 6e2237e)
+
+Resolution: database/enable_b3_total_ghg_intensity_completion.sql removed the two intensity completion exclusions from get_vsme_ctas_for_report_v2. Both intensities now follow normal completion semantics; the verified scenario changed from 11 to 13 completion-eligible B3 datapoints, and B3 13/13 was subsequently observed in the application. The completion denominator must still not be hardcoded. The historical description below is retained for context.
 
 The two Scope 1 + Scope 2 + Scope 3 intensities:
 
 - TotalLocationBasedGreenhouseGasEmissionsIntensityValue
 - TotalMarketBasedGreenhouseGasEmissionsIntensityValue
 
-are computed, rendered and persisted, but remain explicitly excluded from the current CTA completion projection.
+were computed, rendered and persisted, but were explicitly excluded from the CTA completion projection before commit 6e2237e.
 
-The verified B3 scenario currently produces 11 completion datapoints.
+The previously verified B3 scenario produced 11 completion datapoints.
 
-Enabling the two intensities in completion is a separate planned change; the intended 11-to-13 scenario is not yet implemented.
+At that historical stage, enabling the two intensities in completion was a separate planned change; the intended 11-to-13 scenario had not yet been implemented.
 
-This is a temporary implementation-stage limitation, not a missing intensity calculation feature.
+This was a temporary implementation-stage limitation, not a missing intensity calculation feature.
 
 The completion denominator must not be hardcoded in the UI.
 
-46) Stale CTA RPC function description
+46) Stale CTA RPC function description (historical — resolved by commit 6e2237e)
+
+Resolution: database/enable_b3_total_ghg_intensity_completion.sql replaced the function comment and removed the obsolete total-GHG intensity clause. The historical migration file was not edited. The live function comment was not separately re-read after deployment, so no independent live verification of that metadata is claimed. The historical description below is retained for context.
 
 database/fix_b3_scope3_completion.sql contains a historical change explanation and a COMMENT ON FUNCTION for get_vsme_ctas_for_report_v2 describing the two total-GHG intensity datapoints as lacking render/persistence implementation.
 
 This explanation is obsolete following the subsequent intensity RPC and application implementation commits.
 
-The actual completion exclusion remains intentional and unchanged (see item 45).
+Before the migration, the actual completion exclusion remained intentional and unchanged (see item 45); it was subsequently removed by commit 6e2237e.
 
-The current live database function comment has not been independently re-read during this documentation audit.
+At the time of that documentation audit, the live database function comment had not been independently re-read.
 
-Any future live metadata correction requires separate approval. Historical SQL migration files must not be edited for this purpose.
+At that stage, any live metadata correction required separate approval; the correction was subsequently made by the approved migration. Historical SQL migration files must not be edited for this purpose.
 
 END OF DOCUMENT

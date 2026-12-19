@@ -925,7 +925,7 @@ Possible reasons:
 
 datapoint_kind = xbrl_technical
 datapoint currently INACTIVE
-datapoint explicitly excluded by the CTA v2 contract (for example B3 Energy breakdown inputs or the two Scope 1 + Scope 2 + Scope 3 intensities; see 03_rpc_contracts.md, get_vsme_ctas_for_report_v2)
+datapoint explicitly excluded by the CTA v2 contract (for example B3 Energy breakdown inputs; see 03_rpc_contracts.md, get_vsme_ctas_for_report_v2)
 
 Do not “fix” this by forcing UI counters from render rows.
 
@@ -1334,9 +1334,10 @@ Completion diagnostic note:
 
 check the authoritative get_vsme_ctas_for_report_v2 output for B3
 verify that GrossScope3GreenhouseGasEmissions, TotalGrossLocationBasedGHGEmissions and TotalGrossMarketBasedGHGEmissions are completion-eligible
-verify that TotalLocationBasedGreenhouseGasEmissionsIntensityValue and TotalMarketBasedGreenhouseGasEmissionsIntensityValue remain excluded
+verify that TotalLocationBasedGreenhouseGasEmissionsIntensityValue and TotalMarketBasedGreenhouseGasEmissionsIntensityValue are completion-eligible and follow their effective answer state (their former exclusion was removed by database/enable_b3_total_ghg_intensity_completion.sql)
+verify that the B3 Energy breakdown helper inputs remain excluded and TotalEnergyConsumption remains completion-active
 do not interpret the visible card count as the completion denominator
-do not treat the B3 denominator of 11 observed in the verified scenario as a hardcoded constant
+do not treat the 13 completion-eligible B3 datapoints observed in the verified scenario as a hardcoded constant
 
 6.22.1.2 B3 Energy edits cause unrelated answers to disappear
 

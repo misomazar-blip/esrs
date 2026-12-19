@@ -1382,12 +1382,7 @@ These B3 Energy datapoints are excluded from completion because they are optiona
 
 TotalEnergyConsumption remains completion-active.
 
-B3 Scope 1 + Scope 2 + Scope 3 intensity datapoints (b3_unsupported_total_ghg_intensity_exclusions):
-
-TotalLocationBasedGreenhouseGasEmissionsIntensityValue
-TotalMarketBasedGreenhouseGasEmissionsIntensityValue
-
-These two intensities are computed and persisted by recompute_b3_derived_values; the UI renders the persisted results after authoritative reconciliation. Their completion exclusion has not yet been lifted; get_vsme_ctas_for_report_v2 remains the completion authority.
+B3 Scope 1 + Scope 2 + Scope 3 intensity datapoints (TotalLocationBasedGreenhouseGasEmissionsIntensityValue, TotalMarketBasedGreenhouseGasEmissionsIntensityValue) are no longer excluded: the former b3_unsupported_total_ghg_intensity_exclusions CTE and its in_scope_questions filter were removed by database/enable_b3_total_ghg_intensity_completion.sql. They are computed and persisted by recompute_b3_derived_values, rendered from the persisted results, and follow normal completion rules (scope, activation and effective answer state). get_vsme_ctas_for_report_v2 remains the completion authority.
 
 GrossScope3GreenhouseGasEmissions, TotalGrossLocationBasedGHGEmissions and TotalGrossMarketBasedGHGEmissions are no longer excluded by the former temporary Scope 3 exclusion and follow normal completion semantics.
 

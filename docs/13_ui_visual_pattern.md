@@ -455,6 +455,7 @@ standard QCards: question title in the header; input + unit and the stacked N/A 
 compact cards (including the B3 GHG source inputs below xl): index + title + Omit switch in the header; input + unit + N/A switch in the input row
 B3 GHG derived sub-cards below xl (legacy responsive presentation): label + Omit switch in the header; value + unit + N/A switch in the value row
 desktop B3 at xl (Sections 22 and 23): no Omit switch in question headers; N/A precedes Omit; Scope 1, Scope 3 and the Energy total place N/A and Omit beside the input / value; the two Scope 2 source questions place them right-aligned below their respective inputs; the derived GHG metrics stack N/A above Omit to the right of the displayed value; a policy-disallowed N/A switch remains visible but disabled
+B4 desktop metadata questions at xl (PubliclyAvailableDisclosure and its URL child): standard QCard hierarchy with N/A above Omit in the reserved controls column, no Omit switch in the header (Section 23.1)
 Each control is governed by its effective Answer State Policy. Disabled N/A presentation exceptions are described in Section 13.
 
 This keeps the question title clean and aligns the N/A decision with the value it affects.
@@ -1160,6 +1161,7 @@ standard QCards: reserved controls column of the answer row (Section 7); when ne
 Compact cards (including B3 GHG source inputs below xl) and B3 GHG derived sub-cards below xl: Omit switch in the header, N/A switch in the input/value row.
 desktop B3 at xl: N/A followed by Omit in the answer / value row of each reportable datapoint (Section 5; Sections 22 and 23)
 B2 policies table: 150px answer-state column
+B4 (active path, Section 23.1): a table-level N/A switch for the pollutant table (on the right of the title row at xl), row-level Omit in each pollutant row's options menu, and stacked N/A / Omit switches in the reserved controls column of the two metadata questions at xl
 
 Row and table options menu (⋯):
 
@@ -1727,13 +1729,11 @@ the redesign does not modify recomputation, synchronization, persisted answers o
 
 Completion:
 
-rendering and completion are distinct: the current verified B3 scenario contains 13 visible reportable datapoints and 11 completion-eligible datapoints
-the two Scope 1 + 2 + 3 intensity datapoints remain rendered and persisted but excluded from current CTA completion
+rendering and completion are distinct: the current verified B3 scenario contains 13 visible reportable datapoints and 13 completion-eligible datapoints
+the two Scope 1 + 2 + 3 intensity datapoints are rendered, persisted and completion-eligible (their former exclusion was removed by database/enable_b3_total_ghg_intensity_completion.sql)
 these numbers describe the current verified scenario, not hardcoded UI requirements; CTA remains authoritative
 
 Display units: totals show "tCO2e"; intensities show "tCO2e per 1 unit of turnover".
-
-The two Scope 1 + Scope 2 + Scope 3 intensity sub-cards are rendered and persisted but do not currently contribute to CTA completion (docs/03_rpc_contracts.md). Their presence in the card must not be read as completion participation.
 
 Synchronization presentation:
 
@@ -1745,6 +1745,50 @@ the banner text depends on the failure reason: the recompute and reconcile failu
 a user-set N/A or Omitted state on a derived target stays visible during pending or failed synchronization
 
 Synchronization, storage, recompute and completion rules are defined in docs/01_ARCHITECTURE.md (3.8.1), docs/03_rpc_contracts.md and docs/10_Product_logic.md (20.5).
+
+23.1 B4 Pollutants and Public Disclosure Metadata
+
+Scope: the active (non-grouped) B4 rendering path, the one that renders the repeatable pollutant table with row options and the combined public-disclosure metadata card. The legacy grouped B4 path (used only when B4 question-group metadata exists) was not redesigned; see docs/09_known_limits.md, item 33. The visual refinements apply at xl (1280 CSS px and above); below xl the existing responsive presentation is retained. The approved content changes (table helper wording and catalogue-driven metadata text) apply at all breakpoints.
+
+Pollutant table (xl):
+
+neutral composite card, maximum width 640px, with the B2 table alignment: 12px card padding and an 8px table-content inset, so the title, the structural helper, the first-column content and the Add pollutant action share one axis
+the table-level Not applicable switch sits on the right of the title row (existing policy, handler and disabled tooltip); the structural helper below the divider uses the full content width
+no separate table status icon and no synthetic reporting question
+existing columns: Pollutant, Amount, Medium of release, Actions
+the Amount heading and the numeric values are right-aligned, with tabular digits; the unit ("t") is displayed separately beside the amount in the secondary unit typography
+desktop controls use 36px input heights, 14px input text and the 6px radius of the standard desktop input family
+row deletion is a compact neutral trash icon with a destructive (red) hover treatment instead of the visible "Delete row" label; the accessible name and tooltip "Delete row" are retained, deletion stays a single direct action and the existing availability rule is unchanged
+the existing three-dot row options remain available beside it; Omit stays a row-level action in that menu
+Add pollutant remains a utility-tier action, with a leading plus icon
+
+Public disclosure metadata (xl):
+
+PubliclyAvailableDisclosure and its conditional URL child (URLOrLinkToThePubliclyAvailableDisclosure) share one neutral outer card; the child has no separate outer card
+both follow the standard B1 QCard typography and hierarchy: individual 18px status icons, a 24px question-content axis, a title divider, the inline helper, and the reserved 150px answer-state controls column
+Not applicable sits above Omit, following the effective Answer State Policy; N/A is disabled while the question is Omitted
+the URL child is indented by 8px; inputs and controls of parent and child share one right edge
+existing select (parent) and multiline textarea (child) semantics are unchanged
+the child is visible only when the effective parent answer activates it; activation and answer preservation are unchanged
+
+Content ownership (active B4 metadata path only):
+
+question_text supplies the visible title and guidance_text the inline helper, with the standard QCard null / empty handling
+detailed_guidance_text remains the Guidance-panel source; there is no fallback between inline and detailed guidance
+the composite table heading and its structural helper remain renderer-owned
+catalogue wording: database/update_b4_public_disclosure_content.sql (docs/10_Product_logic.md, 25.4.6)
+this does not generalize to the legacy B4 path or to other reporting sections
+
+Guidance and active highlighting:
+
+the whole pollutant table selects the real TypeOfPollutant question, which is present in the render dataset and excluded from CTA completion (AmountOfEmissionsTable exists in the catalogue but was not returned by the verified live render RPC)
+clicking or focusing the table activates its Guidance context, including while table-level N/A is selected; Guidance aligns with the table's top, and the pollutant card is the first B4 alignment target when nothing is selected
+the Guidance panel displays the TypeOfPollutant catalogue question title, not a synthetic table title; detailed guidance was NULL in the verified catalogue data
+each metadata question selects its own real question identity and Guidance alignment target; parent and URL child are highlighted independently
+at xl, active highlighting uses the existing green border (#1D6340) and halo (#E3F0E8), without intentional layout shift; existing background-click and Escape deselection are preserved
+no synthetic question IDs and no additional selection state
+
+The redesign does not change calculation, persistence, answer-state policy, activation or completion.
 
 24. Derived Warning / Not-Computable Pattern
 
@@ -2666,6 +2710,7 @@ with no active question, the target is the first question card or grouped contai
 in B3, the targets are: Energy → the whole Energy composite card, associated with TotalEnergyConsumption; Scope 1 → the individual source question; Scope 2 → the selected Location-based or Market-based source question; Scope 3 → the individual source question; derived values → the header of the selected Total emissions or Emissions intensity metric (the method sub-card as a whole is not the active derived question)
 with no active question, the Energy card is the first B3 alignment target
 B3 selection uses the existing activeQuestionId mechanism and the actual question IDs; no new selection state, synthetic question identities or tab stops are introduced, and structural group headings do not acquire separate question IDs or Guidance contexts
+in B4 (active path, Section 23.1), the targets are: the pollutant table → the whole pollutant card, associated with the real TypeOfPollutant question; PubliclyAvailableDisclosure and its URL child → each question's own area, highlighted independently; with no active question, the pollutant card is the first B4 alignment target
 B3 active highlighting at xl uses the existing #1D6340 active border and #E3F0E8 halo and does not change layout dimensions: source questions highlight only their own question area, derived metrics only their own metric area, and the Energy card as a whole
 the offset is measured relative to the centre column's top, so it does not depend on scroll position
 alignment is recalculated when the active question, the active context root or section loading changes; it is never recalculated on scroll

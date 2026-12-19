@@ -1423,12 +1423,12 @@ Current completion implementation:
 
 GrossScope3GreenhouseGasEmissions, TotalGrossLocationBasedGHGEmissions and TotalGrossMarketBasedGHGEmissions are no longer excluded by the former temporary Scope 3 exclusion.
 
-The two Scope 1 + Scope 2 + Scope 3 intensity datapoints remain excluded from CTA completion:
+The two Scope 1 + Scope 2 + Scope 3 intensity datapoints also participate in normal completion semantics (scope, activation and effective answer state):
 
 TotalLocationBasedGreenhouseGasEmissionsIntensityValue
 TotalMarketBasedGreenhouseGasEmissionsIntensityValue
 
-They are computed (TotalGrossLocationBasedGHGEmissions / Turnover and TotalGrossMarketBasedGHGEmissions / Turnover), rendered and persisted, but their completion exclusion has not yet been lifted.
+They are computed (TotalGrossLocationBasedGHGEmissions / Turnover and TotalGrossMarketBasedGHGEmissions / Turnover), rendered and persisted as before. Their former CTA completion exclusion was removed by database/enable_b3_total_ghg_intensity_completion.sql (commit 6e2237e), which changed only get_vsme_ctas_for_report_v2; derived recomputation, persistence, rendering, activation, answer-state policy and the other CTA exclusions are unchanged. The B3 Energy breakdown helper inputs remain excluded and TotalEnergyConsumption remains completion-active.
 
 ### 10.2 B8 Workforce semantics
 

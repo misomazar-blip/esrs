@@ -1749,12 +1749,12 @@ Current completion eligibility:
 
 GrossScope3GreenhouseGasEmissions, TotalGrossLocationBasedGHGEmissions and TotalGrossMarketBasedGHGEmissions are completion-eligible; they are no longer excluded by the former temporary Scope 3 exclusion.
 
-The two Scope 1 + Scope 2 + Scope 3 intensity datapoints are not yet completion-eligible and remain excluded from CTA completion:
+The two Scope 1 + Scope 2 + Scope 3 intensity datapoints are completion-eligible and follow normal completion semantics according to scope, activation and effective answer state:
 
 TotalLocationBasedGreenhouseGasEmissionsIntensityValue
 TotalMarketBasedGreenhouseGasEmissionsIntensityValue
 
-They are computed, rendered and persisted, but their completion exclusion has not yet been lifted.
+They are computed, rendered and persisted; their former completion exclusion was removed by database/enable_b3_total_ghg_intensity_completion.sql.
 
 B3 Energy breakdown calculation inputs remain intentionally excluded from CTA completion:
 
@@ -2317,6 +2317,16 @@ Result:
 
 If the effective parent answer does not activate the URL, the URL is INACTIVE and excluded from completion.
 
+Approved content interpretation (informed by VSME B4, paragraph 32; EFRAG does not explicitly define the Yes / No answer mapping for partial publication):
+
+PubliclyAvailableDisclosure may be answered Yes when some or all of the required pollutant emissions information is publicly available
+the user then provides the relevant references and reports the remaining required information in the pollutant table
+the URL child retains its existing conditional activation
+
+The catalogue content migration database/update_b4_public_disclosure_content.sql changed question and helper wording only; it did not change activation, policy or completion. Visual and content-ownership details: docs/13_ui_visual_pattern.md, Section 23.1.
+
+The documented CTA projection rules above are unchanged. Whether reference-only reporting (all required information already publicly available, no populated table) should satisfy B4 completion remains an open product decision.
+
 25.4.7 Current UX Nuance
 
 B4 repeatable pollutant table may temporarily require refresh/revalidation before sticky-header and section counters visually reconcile with authoritative CTA RPC totals.
@@ -2324,6 +2334,8 @@ B4 repeatable pollutant table may temporarily require refresh/revalidation befor
 Authoritative RPC state remains correct.
 
 This is currently treated as acceptable UI synchronization debt rather than completion-authority inconsistency.
+
+Manual QA after the B4 desktop redesign again observed that counters may require a page refresh after a new medium is added. The redesign did not change or resolve this synchronization behavior.
 
 25.5 B5 Biodiversity-Sensitive Sites Product Pattern
 
