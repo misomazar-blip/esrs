@@ -1553,6 +1553,17 @@ short guidance copy
 unnumbered breakdown helper table
 completion-driving TotalEnergyConsumption sub-card
 
+Content ownership (grouped B3 Energy rendering path, all breakpoints):
+
+the introductory question title is supplied by the existing TotalEnergyConsumption catalogue metadata (question_text, with the existing title metadata alias used only when question_text is null or undefined)
+guidance_text supplies the inline helper independently of detailed_guidance_text
+leading and trailing whitespace is trimmed for presentation only; content is rendered as plain text, without HTML interpretation or English-specific text transformations
+empty or unavailable title and helper values are not rendered; the composite card and its existing functionality remain available, without duplicate hardcoded datapoint-specific content as a fallback
+detailed_guidance_text remains the Guidance-panel content source; no fallback between inline and detailed guidance is introduced
+the Energy consumption card heading, breakdown explanation, table headers, energy source labels, total-row label and interaction-specific instructions remain renderer-owned structural UI content
+the non-grouped B3 rendering path continues to use its existing standard catalogue-driven question rendering
+this content-source change does not modify layout, responsive behavior, calculations, persistence, answer-state policy, activation or completion
+
 Rules:
 
 The Energy card must use the same width and structural shell as canonical group cards.

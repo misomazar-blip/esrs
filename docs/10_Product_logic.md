@@ -1528,6 +1528,20 @@ Desktop presentation:
 
 The desktop B3 UI groups each derived total with its corresponding intensity by scope and calculation method. This grouping is presentation-only: each underlying derived datapoint retains its independent question identity, Answer State Policy, persisted answer, synchronization behavior and completion eligibility. Visual specification: docs/13_ui_visual_pattern.md, Sections 15 and 23.
 
+Derived GHG catalogue content:
+
+The already-applied catalogue content update recorded in database/update_b3_derived_ghg_guidance_text.sql aligns six guidance_text values with the existing automatic calculation behavior.
+
+The two Scope 1 + Scope 2 emissions totals now use the same automatic-calculation guidance as the existing Scope 1 + Scope 2 + Scope 3 emissions totals.
+
+The four derived GHG intensity guidance texts explain that the corresponding total GHG emissions are divided by the turnover reported in Section B1.
+
+Four obsolete intensity example_answer values were cleared because these are automatically calculated datapoints and the previous examples described alternative calculation bases or an unverified turnover scaling.
+
+This is a catalogue content correction only. Existing question titles, detailed guidance, translations, units, calculation rules, persistence, synchronization, Answer State Policy, activation, completion and export behavior remain unchanged.
+
+This update does not introduce new visible inline helper elements in the specialized derived GHG cards.
+
 20.6 B3 Derived Export Behavior
 
 Export uses:
