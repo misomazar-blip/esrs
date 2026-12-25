@@ -17040,6 +17040,14 @@ export default function VsmeSectionClient() {
                         const hasRowTotalModeActive = rowValues.some((row) => row.isRowTotalMode);
 
                         const totalEnergyQuestionId = String(totalEnergyQuestion?.question_id ?? '').trim();
+                        // Energy question content is catalogue-driven (TotalEnergyConsumption):
+                        // question_text -> visible title, guidance_text -> inline helper. Values
+                        // are trimmed only to drop stored leading/trailing line breaks; internal
+                        // line breaks collapse in normal flow as plain text. Each element renders
+                        // only when its value is non-empty -- no hardcoded fallback, and no
+                        // fallback to detailed_guidance_text (Guidance panel source, unchanged).
+                        const totalEnergyQuestionTitle = String(totalEnergyQuestion?.question_text ?? totalEnergyQuestion?.title ?? '').trim();
+                        const totalEnergyGuidance = String(totalEnergyQuestion?.guidance_text ?? '').trim();
                         const totalEnergyAnswer = totalEnergyQuestionId ? (answersById[totalEnergyQuestionId] ?? {}) : {};
                         const totalEnergyNa = totalEnergyAnswer.na === true;
                         const totalEnergySensitive = totalEnergyAnswer.omitted_sensitive === true;
@@ -17132,8 +17140,12 @@ export default function VsmeSectionClient() {
                             <div className="px-1 pb-2 border-b border-[#DFE5E1] xl:px-0">
                               <span className="text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Energy consumption</span>
                             </div>
-                            <div className="text-sm font-medium text-gray-800 xl:ml-[24px] xl:mb-2">What was your total energy consumption during the reporting year?</div>
-                            <div className="text-xs leading-5 text-gray-500 xl:ml-[24px]">Include all energy used by your company during the reporting year (electricity, gas, district heating, fuels used on-site, etc.). If you have multiple sites, include all of them. If exact data are not available, a reasonable estimate based on utility bills or invoices is acceptable.</div>
+                            {totalEnergyQuestionTitle ? (
+                              <div className="text-sm font-medium text-gray-800 xl:ml-[24px] xl:mb-2">{totalEnergyQuestionTitle}</div>
+                            ) : null}
+                            {totalEnergyGuidance ? (
+                              <div className="text-xs leading-5 text-gray-500 xl:ml-[24px]">{totalEnergyGuidance}</div>
+                            ) : null}
                             <div className="text-xs leading-5 text-gray-500 xl:ml-[24px]">If you know the detailed energy breakdown, enter it here. Otherwise, you may provide only total energy consumption below.</div>
                             <>
                                 {/* B3 redesign (xl): breakdown on the 24px question axis. */}
