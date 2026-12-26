@@ -14655,6 +14655,10 @@ export default function VsmeSectionClient() {
           void toggleSensitive(questionId, !isSensitive);
         }}
         showMenu={canOpenQuestionOptions && !hideQuestionOptionsMenu}
+        // Policy-disabled N/A (allow_na = false, Omit shown): eligible standard
+        // full-mode cards show N/A inert above Omit. Continuity read-only and
+        // inline UI-only fields keep their existing presentation.
+        showPolicyDisabledNa={isEligibleStandardCard && !isContinuityReadonlyField && !isInlineUiOnly}
       />
     );
 

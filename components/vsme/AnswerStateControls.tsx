@@ -251,6 +251,14 @@ export type AnswerStateActionsProps = {
   /** Show/hide the NA toggle entirely (independent of policy). Default true. */
   showNa?: boolean;
   /**
+   * Opt-in (default false): when N/A is disallowed by policy but the Omit
+   * toggle is rendered, show the N/A toggle in NaToggle's existing
+   * policy-disabled variant (inert, aria-disabled, existing tooltip)
+   * instead of omitting it. Never overrides an explicit showNa={false}, and
+   * never renders a lone disabled N/A when Omit is not shown.
+   */
+  showPolicyDisabledNa?: boolean;
+  /**
    * Show/hide the Omit toggle entirely (independent of policy). Default true.
    * Named showMenu for backward compatibility with the 12 call sites
    * migrated in Phase 0A/0B, which already pass this prop to mean "the
@@ -289,9 +297,10 @@ export function AnswerStateActions({
   omitDisabled,
   showNa = true,
   showMenu = true,
+  showPolicyDisabledNa = false,
 }: AnswerStateActionsProps) {
-  const renderNa = showNa && allowNa;
   const renderOmit = showMenu && allowOmit;
+  const renderNa = showNa && (allowNa || (showPolicyDisabledNa && renderOmit));
 
   if (!renderNa && !renderOmit) return null;
 
