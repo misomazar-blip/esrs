@@ -437,13 +437,16 @@ N/A toggle should align with the input/value row where practical.
 Rules:
 
 N/A is utility, not primary content
-N/A control is shown only when N/A is allowed by the question's effective answer_state_policy.
+The question's effective answer_state_policy determines whether the user may select N/A, not necessarily whether the N/A control is visible.
+Eligible standard full-mode QCards display a policy-disabled N/A switch when N/A is prohibited but the Omit switch is rendered; N/A remains above Omit in the existing answer-row controls column, at all breakpoints (visibility matrix and implementation boundary: Section 13).
+Explicit structural visibility exclusions remain authoritative.
+Compact cards, inline rows and specialized renderers retain their existing presentation rules unless independently documented otherwise.
 
 Policy resolution uses explicit-false semantics:
 
 - missing answer_state_policy → N/A is allowed
 - missing allow_na → N/A is allowed
-- allow_na = false → N/A control is not shown (desktop B3 exception at xl: the N/A switch is shown disabled; see Section 13)
+- allow_na = false → N/A cannot be selected; on eligible standard full-mode QCards that render Omit, the N/A switch is shown disabled; other layouts follow their own rules (desktop B3 exception at xl: the N/A switch is shown disabled; see Section 13)
 Must be visually lighter (color + font-weight)
 Must NOT dominate the header
 Header utility controls must feel compact, not like a primary CTA
@@ -470,7 +473,7 @@ When a question is in Omitted state:
 
 the normal input is hidden (on standard QCards the Omitted message takes the input side of the answer row)
 N/A control presentation depends on the layout:
-- standard QCards: an applicable N/A switch remains visible in the controls column but is disabled while Omitted is active
+- standard QCards: a visible N/A switch in the controls column (policy-enabled, or policy-disabled under the rule above) remains visible but non-interactive while Omitted is active
 - compact cards and inline rows: the N/A switch is not shown while Omitted is active (desktop B3 at xl excepted, see below)
 - B3 GHG derived sub-cards below xl: the value row, including its N/A switch, is replaced by the Omitted message
 - desktop B3 at xl (source questions, Energy total and derived metrics): the Omitted message takes the place of the input / value, the N/A switch remains visible but disabled and the controls keep their position
@@ -1144,7 +1147,7 @@ using the same warning/helper text family for derived not-computable states
 Question-level answer-state actions are visible switches, not a menu:
 
 "Not applicable" and "Omit" switches, stacked where both are shown, sharing one right edge
-each switch is rendered only when allowed by the question's effective answer_state_policy; a question may expose N/A only, Omit only, both, or neither
+the question's effective answer_state_policy determines whether each answer state may be selected; a question may allow N/A only, Omit only, both, or neither. Whether a disallowed control is hidden or shown disabled depends on the layout (standard QCard visibility below)
 standalone table-level N/A toggles (for example Subsidiaries, B4, the B3 Energy total) are rendered disabled, with the tooltip "This question cannot be marked as N/A.", when N/A is not allowed
 
 Policy resolution uses explicit-false semantics:
@@ -1153,7 +1156,25 @@ Policy resolution uses explicit-false semantics:
 - missing allow_na → N/A is allowed
 - missing allow_omit → Omitted is allowed
 - allow_omit = false → the Omit control is not shown
-- allow_na = false → the N/A switch is not shown (standalone table-level N/A toggles are shown disabled instead; for the desktop B3 exception see the B3 clarification below)
+- allow_na = false → N/A cannot be selected; eligible standard full-mode QCards show the N/A switch disabled when Omit is rendered (see below), standalone table-level N/A toggles are shown disabled, and other layouts hide it unless documented otherwise (for the desktop B3 exception see the B3 clarification below)
+
+Standard QCard visibility (eligible standard full-mode QCards):
+
+- allow_na = true, allow_omit = true → N/A visible, Omit visible
+- allow_na = false, allow_omit = true → N/A disabled, Omit visible
+- allow_na = true, allow_omit = false → N/A visible, Omit hidden
+- allow_na = false, allow_omit = false → N/A hidden, Omit hidden
+
+this matrix describes normal visibility and availability before state-dependent restrictions (for example while Omitted is active, Section 14)
+an explicit showNa = false continues to hide N/A
+if Omit is structurally hidden, the rule does not introduce a standalone disabled N/A
+when both policy actions are prohibited, neither control is rendered under the standard QCard rule
+the existing 150px desktop controls column remains reserved (Section 7)
+the policy-disabled N/A switch reuses NaToggle's existing disabled styling, accessibility behavior and tooltip "This question cannot be marked as N/A."; it cannot initiate an N/A mutation or save operation
+existing N/A / Omit mutual-exclusion and confirmation rules remain unchanged
+the rule applies at all breakpoints
+
+Implementation boundary: AnswerStateActions exposes an optional showPolicyDisabledNa presentation prop, defaulting to false. Only the eligible standard full-mode QCard control stack opts in, excluding continuity read-only and inline UI-only fields. Existing custom, compact, inline and repeatable renderers do not inherit this change automatically. The standalone table-level N/A and desktop B3 presentation rules remain independent.
 
 Placement:
 
@@ -1162,6 +1183,7 @@ Compact cards (including B3 GHG source inputs below xl) and B3 GHG derived sub-c
 desktop B3 at xl: N/A followed by Omit in the answer / value row of each reportable datapoint (Section 5; Sections 22 and 23)
 B2 policies table: 150px answer-state column
 B4 (active path, Section 23.1): a table-level N/A switch for the pollutant table (on the right of the title row at xl), row-level Omit in each pollutant row's options menu, and stacked N/A / Omit switches in the reserved controls column of the two metadata questions at xl
+B5 (active grouped path, Section 25): one table-level N/A switch for the Biodiversity-Sensitive Sites table (on the right of the table heading at xl), not one per row; row-level Omit in each biodiversity row's options menu
 
 Row and table options menu (⋯):
 
@@ -1207,7 +1229,7 @@ When a question is marked Omitted / sensitive:
 keep the same question card shell
 keep the same title hierarchy
 hide the normal input
-present the N/A control according to the layout (standard QCards: an applicable N/A switch stays visible but disabled; desktop B3 at xl: the N/A switch stays visible but disabled; compact cards, inline rows and, below xl, B3 GHG derived sub-cards: not shown; see Sections 5 and 13)
+present the N/A control according to the layout (eligible standard QCards: a rendered N/A switch, including a policy-disabled one, stays visible but disabled, subject to the structural exceptions in Sections 5 and 13; desktop B3 at xl: the N/A switch stays visible but disabled; compact cards, inline rows and, below xl, B3 GHG derived sub-cards: not shown; see Sections 5 and 13)
 show a calm readonly informational message
 avoid alarming or destructive visual treatment
 
@@ -1869,6 +1891,8 @@ The goal is:
 
 B5 must feel like part of the same reporting system, not a separate biodiversity tool.
 
+Desktop implementation scope: the current desktop presentation documented in Sections 25.1, 25.2, 25.7 and 25.9 applies at xl and above in the active grouped B5 renderer. Below xl the existing table presentation remains. The existing legacy B5 rendering path is preserved. Guidance activation (Section 33.5) is not restricted to xl; active card highlighting is xl-only.
+
 25.1 Canonical Wrapper Usage
 
 The B5 biodiversity flow must use the shared neutral card shell (neutral border, no left accent; see Sections 2.1 and 4).
@@ -1881,6 +1905,14 @@ The biodiversity flow must not introduce:
 - table-specific outer wrapper systems
 
 The table lives inside the canonical form-layer wrapper.
+
+Current desktop implementation (xl, active grouped path):
+
+shared neutral shell, maximum width 640px
+padding: 12px horizontal, 12px top, 8px bottom
+title "Biodiversity-Sensitive Sites": 15px / 22px, medium weight, followed by a thin neutral divider
+one table-level N/A toggle at the right of the heading row; the heading reserves space so title and toggle do not overlap
+the helper text sits below the heading and spans the content width
 
 25.2 Biodiversity Row Pattern
 
@@ -1904,6 +1936,21 @@ Recommended visual interpretation:
 light bordered row block
 compact spacing
 clear row grouping without visual heaviness
+
+Scope clarification: the recommended row-block interpretation above states the design intent. The current active grouped implementation presents biodiversity rows as rows of a lightweight table inside the canonical card, aligned with the active B4 table while remaining visually lighter (Section 25.8).
+
+Current desktop table (xl):
+
+columns: Site, Area (ha), Relation, Actions
+widths: Area 112px, Relation 256px, Actions 76px; Site receives the remaining width
+standard 36px-high desktop inputs and selects with a 6px control radius and the existing shared border and focus styling
+numeric Area values and their heading are right-aligned
+
+Current desktop row actions (xl):
+
+Delete is a neutral 28px trash-icon button with the existing red-hover treatment; it is shown only when more than one row exists
+row options use the existing 28px desktop trigger; row-level Omit behavior is unchanged
+no new per-row answer-state or completion model is introduced
 
 25.3 B1-linked Site Selector Pattern
 
@@ -1971,6 +2018,8 @@ Rules:
 The grouped block must feel informational and structured,
 not like a dense spreadsheet.
 
+The B5 desktop table redesign retains this grouped-card pattern and does not change Land use metadata ownership, title normalization, guidance preprocessing or optional-disclosure behavior.
+
 25.6 Decorative Placeholder Pattern
 
 B5 grouped disclosure blocks currently use decorative placeholders instead of strong disclosure numbering semantics.
@@ -2014,6 +2063,13 @@ When a row/datapoint becomes Omitted:
 
 Where allowed by the effective answer_state_policy, N/A and Omitted controls remain utility-tier interactions.
 
+Current implementation (active grouped path):
+
+one table-level N/A toggle, not one N/A toggle per row
+table-level N/A is disabled when an omitted row exists; the existing tooltip and preserved-answer semantics remain
+Omitted rows retain their existing message and row options
+no new aggregate status icon is introduced
+
 25.8 B5 Density Principle
 
 B5 should feel visually lighter than B4.
@@ -2049,6 +2105,12 @@ Remove-row action:
 
 Add/remove interactions across repeatable flows should feel like one unified interaction family.
 
+Current desktop implementation (xl):
+
+Add site remains the existing secondary utility action, with a 32px height and a leading plus icon
+the existing B1 site availability, uniqueness, draft-row and disabled rules remain unchanged
+remove-row uses the compact trash-icon treatment described in Section 25.2, following the active B4 table utility action; this refines the utility-level intent above, and below xl the existing text button remains
+
 25.10 B5 Consistency Rule
 
 B5 must reuse the same:
@@ -2070,6 +2132,26 @@ already established in:
 
 B5 may introduce custom layout composition,
 but it must not introduce a parallel visual language.
+
+25A. B6 Water Visual Pattern
+
+B6 Water uses grouped presentation:
+
+Water withdrawal grouped block
+Water consumption & discharge grouped block
+
+Each block uses the shared neutral group shell and contains standard full-mode QCards. The questions keep the standard QCard status, input, unit and Guidance behavior, with the standard answer-state controls in the answer-row controls column (Sections 5, 7 and 13).
+
+Under the verified current catalogue policy:
+
+- AmountOfWaterWithdrawnAtSitesLocatedInAreasOfHighWaterStress
+- TotalAmountOfWaterWithdrawnFromAllSites
+
+display a disabled N/A switch above the existing Omit switch. Water consumption and discharge retain their existing enabled N/A controls.
+
+This follows the shared standard QCard visibility rule (Section 13); there is no B6-specific policy override or separate completion model.
+
+The grouping is presentation-only.
 
 26. B7 Relevant Materials Visual Pattern
 
@@ -2722,9 +2804,12 @@ in B3, the targets are: Energy → the whole Energy composite card, associated w
 with no active question, the Energy card is the first B3 alignment target
 B3 selection uses the existing activeQuestionId mechanism and the actual question IDs; no new selection state, synthetic question identities or tab stops are introduced, and structural group headings do not acquire separate question IDs or Guidance contexts
 in B4 (active path, Section 23.1), the targets are: the pollutant table → the whole pollutant card, associated with the real TypeOfPollutant question; PubliclyAvailableDisclosure and its URL child → each question's own area, highlighted independently; with no active question, the pollutant card is the first B4 alignment target
+in B5 (active grouped path, Section 25): the entire Biodiversity-Sensitive Sites card is the target, using the real question ID resolved for AreaOfSiteInBiodiversitySensitiveArea; no synthetic question identity, extra datapoint or new selection state is created; click and keyboard focus activate the existing activeQuestionId mechanism, including while table-level N/A is active; with no active question, the biodiversity card is the first B5 alignment target; if the real question ID is unavailable, the card still renders without the Guidance activation target
+B5 active highlighting at xl uses the existing #1D6340 border and #E3F0E8 halo on the whole card, without layout shift
 B3 active highlighting at xl uses the existing #1D6340 active border and #E3F0E8 halo and does not change layout dimensions: source questions highlight only their own question area, derived metrics only their own metric area, and the Energy card as a whole
 the offset is measured relative to the centre column's top, so it does not depend on scroll position
 alignment is recalculated when the active question, the active context root or section loading changes; it is never recalculated on scroll
+the alignment effect also depends on b5Loading, so it remeasures when the independently loaded B5 table mounts, in both the empty-selection and active-question modes; no timers, polling or scroll listeners are introduced
 
 Sticky behavior:
 

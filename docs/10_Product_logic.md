@@ -1892,9 +1892,13 @@ for questions, the action is a visible Omit switch; for repeatable rows and tabl
 if N/A is already active, user must confirm replacing N/A with Omitted
 when Omitted is active:
 the normal answer input is hidden
-the N/A control cannot be used: on standard question cards an applicable N/A switch remains visible but disabled; on desktop B3 the N/A switch also remains visible but disabled; compact and other specialized layouts may hide it (visual details in docs/13_ui_visual_pattern.md, Section 5)
+the N/A control cannot be used: on standard question cards a visible N/A switch (policy-enabled or policy-disabled) remains visible but disabled; on desktop B3 the N/A switch also remains visible but disabled; compact and other specialized layouts may hide it (visual details in docs/13_ui_visual_pattern.md, Section 5)
 the question is displayed as readonly in normal answering flow
 inline feedback may explain that the answer was marked sensitive / confidential
+
+Standard question card N/A visibility:
+
+Where a standard full-mode question card renders Omit but its effective policy prohibits N/A, the N/A switch may be visible in a disabled state. It does not permit the N/A answer state and cannot initiate an N/A mutation. When both policy actions are prohibited, neither control is introduced under this standard presentation rule. The detailed visibility matrix and structural exceptions are defined in docs/13_ui_visual_pattern.md, Section 13.
 
 Behavioral rules:
 
@@ -2369,6 +2373,14 @@ These datapoints are intentionally projected into a custom table UX rather than 
 All other B5 fact datapoints continue through normal generic rendering flow.
 
 This avoids section-specific allowlist rendering for ordinary facts.
+
+Guidance integration:
+
+The active grouped B5 table uses the real AreaOfSiteInBiodiversitySensitiveArea question as its Guidance context.
+
+This is a presentation-only selection mechanism. It does not turn the table into a new datapoint, merge its three underlying datapoints or alter the specialized CTA completion projection.
+
+Visual and alignment contracts: docs/13_ui_visual_pattern.md, Sections 25 and 33.5.
 
 25.5.1 B1-linked Site Selection
 
