@@ -6649,7 +6649,14 @@ export default function VsmeSectionClient() {
     // scroll listeners -- it reuses the exact loading flag that already
     // gates when that content renders (see the `{loading ? ... : ...}`
     // branch below).
-  }, [activeQuestionId, activeContextRoot, loading]);
+    // `b5Loading` is a dependency for the same reason: the B5 Biodiversity-
+    // Sensitive Sites card (the first B5 Guidance alignment target) is gated
+    // by its own independent loader and can mount after `loading` has already
+    // flipped, so this re-measures once that table mounts -- in Mode A (first
+    // target) and in Mode B (positions shifted by the mounting card). It only
+    // changes inside B5 (its loader returns early elsewhere), so other
+    // sections are unaffected.
+  }, [activeQuestionId, activeContextRoot, loading, b5Loading]);
 
   // Guidance panel internal scrolling: stable height-cap measurement.
   // Deliberately independent of the panel's own viewport-relative top (and
@@ -19245,43 +19252,75 @@ export default function VsmeSectionClient() {
                       }
                     };
 
+                    // B5 redesign (xl): the whole Biodiversity-Sensitive Sites card is the
+                    // Guidance context of the real AreaOfSiteInBiodiversitySensitiveArea
+                    // question, resolved from this render context (never a synthetic id).
+                    // Same mechanism as the B3 Energy and active B4 pollutant cards:
+                    // data-question-id (alignment target, background-click protection,
+                    // first target when nothing is selected) + setActiveQuestionId on
+                    // click / keyboard focus, also while the table is N/A. Active border
+                    // and halo at xl only; same 1px border, so no layout shift.
+                    const b5AreaQuestionId = String(b5QuestionIdByDatapoint.AREAOFSITEINBIODIVERSITYSENSITIVEAREA ?? '').trim();
+
                     const b5TableBlock = b5Loading ? (
                       <div className="mx-auto max-w-[640px] p-4 text-center text-sm text-gray-500">Loading B5 data...</div>
                     ) : (
-                      <div className="mx-auto max-w-[640px] mt-4 mb-6 rounded-[10px] shadow-[0_1px_2px_rgba(22,32,30,0.03)] border border-[#DFE5E1] bg-white p-4">
-                        <div className="mb-3">
-                          <h3 className="text-sm font-semibold text-gray-900">Biodiversity-Sensitive Sites</h3>
+                      <div
+                        data-question-id={b5AreaQuestionId || undefined}
+                        onClick={b5AreaQuestionId ? () => setActiveQuestionId(b5AreaQuestionId) : undefined}
+                        onFocusCapture={b5AreaQuestionId ? () => setActiveQuestionId(b5AreaQuestionId) : undefined}
+                        className={[
+                          'relative mx-auto max-w-[640px] mt-4 mb-6 rounded-[10px] shadow-[0_1px_2px_rgba(22,32,30,0.03)] border border-[#DFE5E1] bg-white p-4 xl:px-3 xl:pt-3 xl:pb-2',
+                          b5AreaQuestionId && activeQuestionId === b5AreaQuestionId ? 'xl:border-[#1D6340] xl:shadow-[0_0_0_3px_#E3F0E8]' : '',
+                        ].filter(Boolean).join(' ')}
+                      >
+                        {/* B5 redesign (xl): B3/B4 heading typography with a thin divider;
+                            the right padding reserves the heading space used by the
+                            table-level N/A switch lifted into this row (see below). */}
+                        <div className="mb-3 xl:mb-1.5 xl:border-b xl:border-[#DFE5E1] xl:pb-[10px] xl:pl-2 xl:pr-40">
+                          <h3 className="text-sm font-semibold text-gray-900 xl:text-[15px] xl:leading-[22px] xl:font-medium xl:text-[#19201C]">Biodiversity-Sensitive Sites</h3>
                         </div>
-                        <div className="px-1 flex items-start justify-between gap-4">
-                          <p className="max-w-xl text-xs text-gray-500">
+                        <div className="px-1 flex items-start justify-between gap-4 xl:pl-2">
+                          <p className="max-w-xl text-xs text-gray-500 xl:max-w-none">
                             Report sites located in or near biodiversity-sensitive areas. Select a site from the sites reported in B1, then enter the area and relation.
                           </p>
-                          <NaToggle
-                            allowed={b5TableNaAllowed}
-                            checked={b5TableNaActive}
-                            disabled={b5HasOmittedRow}
-                            disabledTitle="Clear omitted state before marking this disclosure as N/A"
-                            onChange={(nextChecked) => {
-                              if (b5HasOmittedRow) return;
-                              void toggleB5TableNa(nextChecked);
-                            }}
-                          />
+                          {/* Table-level (composite) N/A: existing policy, omitted-row
+                              restriction, tooltip and handler. Below xl it stays beside the
+                              helper text; at xl it is lifted into the right end of the
+                              heading row (active B4 pattern) -- the same single control. */}
+                          <div className="shrink-0 xl:absolute xl:right-4 xl:top-[11px]">
+                            <NaToggle
+                              allowed={b5TableNaAllowed}
+                              checked={b5TableNaActive}
+                              disabled={b5HasOmittedRow}
+                              disabledTitle="Clear omitted state before marking this disclosure as N/A"
+                              onChange={(nextChecked) => {
+                                if (b5HasOmittedRow) return;
+                                void toggleB5TableNa(nextChecked);
+                              }}
+                            />
+                          </div>
                         </div>
 
                         {!b5TableNaActive ? (
                           <>
-                            <div className="overflow-x-auto md:overflow-visible">
+                            <div className="overflow-x-auto md:overflow-visible xl:mt-1.5">
                               <table className="w-full table-fixed border-separate border-spacing-0 text-left text-xs text-gray-900">
+                                {/* xl column budget (inner width 614px = 640 card - 2px border -
+                                    24px padding): Area 112 + Relation 256 (fits the longest
+                                    relation option at 14px) + Actions 76 (B4 reference); Site
+                                    takes the remaining width. Below xl the original widths. */}
                                 <colgroup>
-                                  <col className="w-[180px]" />
-                                  <col className="w-[130px]" />
-                                  <col className="w-[210px]" />
-                                  <col className="w-[100px]" />
+                                  <col className="w-[180px] xl:w-auto" />
+                                  <col className="w-[130px] xl:w-[112px]" />
+                                  <col className="w-[210px] xl:w-[256px]" />
+                                  <col className="w-[100px] xl:w-[76px]" />
                                 </colgroup>
                                 <thead>
                                   <tr>
                                     <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Site</th>
-                                    <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Area (ha)</th>
+                                    {/* xl: right-aligned to the values' right edge (input px-3 + border). */}
+                                    <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200 xl:text-right xl:pr-[21px]">Area (ha)</th>
                                     <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Relation</th>
                                     <th className="px-2 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Actions</th>
                                   </tr>
@@ -19323,7 +19362,7 @@ export default function VsmeSectionClient() {
                                               void saveB5Row(row, { linkedSiteInstanceId: nextId, linkedSiteLabel: nextLabel ?? null });
                                             }}
                                             disabled={row.isOmitted || b5LinkedSiteOptions.length === 0 || rowHasNoAvailableSites}
-                                            className="w-full px-2 py-1 border border-gray-300 rounded text-xs focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-gray-50 disabled:text-gray-500"
+                                            className="w-full px-2 py-1 border border-gray-300 rounded text-xs focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-gray-50 disabled:text-gray-500 xl:h-9 xl:rounded-[6px] xl:border-[#86908A] xl:bg-white xl:px-3 xl:text-[14px] xl:disabled:bg-gray-50"
                                           >
                                             <option value="">{rowHasNoAvailableSites ? 'No available sites' : 'Select site'}</option>
                                             {rowSiteOptions.map((opt) => (
@@ -19343,7 +19382,7 @@ export default function VsmeSectionClient() {
                                               void saveB5Row(row, { area: newArea });
                                             }}
                                             disabled={row.isOmitted}
-                                            className="w-full px-2 py-1 border border-gray-300 rounded text-xs focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-gray-50 disabled:text-gray-500"
+                                            className="w-full px-2 py-1 border border-gray-300 rounded text-xs focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-gray-50 disabled:text-gray-500 xl:h-9 xl:rounded-[6px] xl:border-[#86908A] xl:px-3 xl:text-[14px] xl:text-right xl:tabular-nums"
                                           />
                                           </td>
                                           <td className="px-2 py-2 border-b border-gray-200">
@@ -19355,7 +19394,7 @@ export default function VsmeSectionClient() {
                                               void saveB5Row(row, { relationChoice: newChoice || null });
                                             }}
                                             disabled={row.isOmitted}
-                                            className="w-full px-2 py-1 border border-gray-300 rounded text-xs focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-gray-50 disabled:text-gray-500"
+                                            className="w-full px-2 py-1 border border-gray-300 rounded text-xs focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-gray-50 disabled:text-gray-500 xl:h-9 xl:rounded-[6px] xl:border-[#86908A] xl:bg-white xl:px-3 xl:text-[14px] xl:disabled:bg-gray-50"
                                           >
                                             <option value="">Select...</option>
                                             <option value="in">In biodiversity-sensitive area</option>
@@ -19365,16 +19404,28 @@ export default function VsmeSectionClient() {
                                         </>
                                       )}
                                       <td className="px-2 py-2 border-b border-gray-200">
-                                        <div className="relative flex items-center gap-1 justify-end" data-b5-row-options-root>
+                                        <div className="relative flex items-center gap-1 justify-end xl:gap-2 xl:whitespace-nowrap" data-b5-row-options-root>
                                           {b5Rows.length > 1 ? (
                                             <button
                                               type="button"
                                               onClick={() => {
                                                 void deleteB5Row(row.id);
                                               }}
-                                              className="rounded border border-red-200 px-1.5 py-1 text-[11px] font-medium text-red-600 hover:bg-red-50 whitespace-nowrap"
+                                              aria-label="Delete row"
+                                              title="Delete row"
+                                              className="rounded border border-red-200 px-1.5 py-1 text-[11px] font-medium text-red-600 hover:bg-red-50 whitespace-nowrap xl:inline-flex xl:h-7 xl:w-7 xl:items-center xl:justify-center xl:rounded-md xl:border-transparent xl:p-0 xl:text-gray-500 xl:hover:text-red-600"
                                             >
-                                              Delete
+                                              {/* Same single button, handler and visibility rule at every
+                                                  breakpoint: text label below xl, compact trash icon at
+                                                  xl (active B4 pattern). */}
+                                              <span className="xl:hidden">Delete</span>
+                                              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="hidden xl:block">
+                                                <path d="M3 6h18" />
+                                                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
+                                                <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                                                <line x1="10" x2="10" y1="11" y2="17" />
+                                                <line x1="14" x2="14" y1="11" y2="17" />
+                                              </svg>
                                             </button>
                                           ) : null}
                                           <button
@@ -19382,8 +19433,9 @@ export default function VsmeSectionClient() {
                                             onClick={() => {
                                               setB5OpenRowMenuId((current) => (current === row.id ? null : row.id));
                                             }}
-                                            className="group inline-flex h-6 w-6 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
+                                            className="group inline-flex h-6 w-6 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700 xl:h-7 xl:w-7"
                                             aria-label="Row options"
+                                            title="Row options"
                                           >
                                             <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
                                               <span className="h-1 w-1 rounded-full bg-current" />
@@ -19416,7 +19468,7 @@ export default function VsmeSectionClient() {
                                 </tbody>
                               </table>
                             </div>
-                            <div className="mt-3 px-1">
+                            <div className="mt-3 px-1 xl:mt-1.5 xl:pl-2">
                               <button
                                 type="button"
                                 onClick={() => {
@@ -19424,12 +19476,18 @@ export default function VsmeSectionClient() {
                                 }}
                                 disabled={b5DisableAddSite}
                                 className={[
-                                  'rounded border px-2 py-1 text-xs font-medium',
+                                  'rounded border px-2 py-1 text-xs font-medium xl:inline-flex xl:h-8 xl:items-center xl:gap-1.5 xl:rounded-md xl:px-3',
                                   b5DisableAddSite
                                     ? 'border-gray-200 text-gray-400 cursor-not-allowed bg-gray-50'
                                     : 'border-gray-300 text-gray-700 hover:bg-gray-50',
                                 ].join(' ')}
                               >
+                                {/* B5 redesign (xl): B4 utility-tier Add action with a leading
+                                    plus icon; same handler, disabled rule and helper text. */}
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="hidden xl:block">
+                                  <path d="M12 5v14" />
+                                  <path d="M5 12h14" />
+                                </svg>
                                 Add site
                               </button>
                               <div className="mt-1 text-[11px] text-gray-500">{b5AddSiteHelperText}</div>
