@@ -62,11 +62,21 @@ function formatWasteTypeDisplayValue(code: string, label: string): string {
     .map((segment) => segment.trim())
     .filter((segment) => segment.length > 0);
 
+  // Lookup-backed labels carry the code as their first segment
+  // ("02 01 01 - Non-Hazardous - Sludges ..." with code "02 01 01"). Drop that
+  // leading code segment so the code is appended only once below; labels that
+  // do not start with their own code are formatted as before.
+  const codeKey = normalizedCode.replace(/\s+/g, "").toUpperCase();
+  if (segments.length >= 2 && codeKey && segments[0].replace(/\s+/g, "").toUpperCase() === codeKey) {
+    segments.shift();
+    if (segments.length === 1) return `${segments[0]} · ${normalizedCode}`;
+  }
+
   if (segments.length >= 2) {
     const hazardStatus = segments[0];
     const description = segments.slice(1).join(" - ");
     if (description) {
-      return `${description} · ${hazardStatus} · ${normalizedCode}`;
+      return `${hazardStatus} · ${description} · ${normalizedCode}`;
     }
   }
 
