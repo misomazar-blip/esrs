@@ -12647,37 +12647,49 @@ export default function VsmeSectionClient() {
           </div>
         </div>
 
-        <div className="mx-auto w-full max-w-[1100px] px-3 sm:px-4">
-          <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2 overflow-visible">
-            <div className="px-1 pb-2 border-b border-[#DFE5E1]">
+        {/* B7 Phase 3 (xl): same card width, shell, heading and helper pattern as
+            the Waste generated card above; below xl unchanged. */}
+        <div className="mx-auto w-full max-w-[1100px] px-3 sm:px-4 xl:max-w-[640px] xl:px-0">
+          <div className="relative space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2 overflow-visible xl:pt-3">
+            <div className="px-1 pb-2 border-b border-[#DFE5E1] xl:pb-[10px] xl:pl-2 xl:pr-40">
               <div className="text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Annual mass-flow of relevant materials</div>
             </div>
-            <div className="px-1 flex items-start justify-between gap-4">
-              <p className="flex-1 min-w-0 text-[11px] leading-5 text-gray-500">Complete this table if your business operates in a sector with significant material use (for example manufacturing, construction, packaging or similar activities). List the key materials used during the year and provide either a mass (kg/t) or volume (m3) value for each material. If this is not relevant to your business, mark the table as Not applicable. Totals are calculated automatically.</p>
-              <NaToggle
-                allowed={b7MaterialsTableNaAllowed}
-                checked={b7MaterialsTableNaActive}
-                disabled={b7MaterialHasOmittedRow}
-                onChange={(nextChecked) => { void toggleB7MaterialsTableNa(nextChecked); }}
-              />
+            <div className="px-1 flex items-start justify-between gap-4 xl:block xl:pl-2 xl:pt-3">
+              <p className="flex-1 min-w-0 text-[11px] leading-5 text-gray-500 xl:text-xs xl:leading-5 xl:text-gray-600">Complete this table if your business operates in a sector with significant material use (for example manufacturing, construction, packaging or similar activities). List the key materials used during the year and provide either a mass (kg/t) or volume (m3) value for each material. If this is not relevant to your business, mark the table as Not applicable. Totals are calculated automatically.</p>
+              {/* Table-level N/A: same single control, policy, disabled rule and
+                  handler. Below xl beside the helper; at xl lifted into the right
+                  end of the heading row (Waste generated / B4 pattern). */}
+              <div className="shrink-0 xl:absolute xl:right-4 xl:top-[11px]">
+                <NaToggle
+                  allowed={b7MaterialsTableNaAllowed}
+                  checked={b7MaterialsTableNaActive}
+                  disabled={b7MaterialHasOmittedRow}
+                  onChange={(nextChecked) => { void toggleB7MaterialsTableNa(nextChecked); }}
+                />
+              </div>
             </div>
 
             <div className="overflow-x-auto overflow-y-visible md:overflow-visible">
-              <table className="w-full table-auto border-separate border-spacing-0 text-left text-xs text-gray-900">
+              {/* B7 Phase 3 (xl): single-line records in the 640px card. Every
+                  cell drops its left padding and keeps 8px on the right, so each
+                  heading shares its field's left edge: row-number gutter 20px
+                  (+8) | name: remaining width | Unit 88px (+8) | Amount 140px (+8)
+                  | actions 64px (Waste generated row-action footprint). */}
+              <table className="w-full table-auto border-separate border-spacing-0 text-left text-xs text-gray-900 xl:table-fixed">
                 <colgroup>
-                  <col className="w-[60px]" />
+                  <col className="w-[60px] xl:w-[28px]" />
                   <col />
-                  <col className="w-[120px]" />
-                  <col className="w-[140px]" />
-                  <col className="w-[130px]" />
+                  <col className="w-[120px] xl:w-[96px]" />
+                  <col className="w-[140px] xl:w-[148px]" />
+                  <col className="w-[130px] xl:w-[64px]" />
                 </colgroup>
                 <thead>
                   <tr>
-                    <th className="whitespace-nowrap px-3 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200">Row ID</th>
-                    <th className="px-3 py-2 text-xs font-semibold leading-snug text-gray-700 border-b border-gray-200">Name of key material</th>
-                    <th className="px-3 py-2 text-xs font-semibold leading-snug text-gray-700 border-b border-gray-200">Unit</th>
-                    <th className="px-3 py-2 text-xs font-semibold leading-snug text-gray-700 border-b border-gray-200">Amount</th>
-                    <th className="px-1 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200" aria-label="Row actions" />
+                    <th className="whitespace-nowrap px-3 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200 xl:pl-0 xl:pr-2"><span className="xl:sr-only">Row ID</span></th>
+                    <th className="px-3 py-2 text-xs font-semibold leading-snug text-gray-700 border-b border-gray-200 xl:pl-0 xl:pr-2 xl:whitespace-nowrap">Name of key material</th>
+                    <th className="px-3 py-2 text-xs font-semibold leading-snug text-gray-700 border-b border-gray-200 xl:pl-0 xl:pr-2">Unit</th>
+                    <th className="px-3 py-2 text-xs font-semibold leading-snug text-gray-700 border-b border-gray-200 xl:pl-0 xl:pr-2">Amount</th>
+                    <th className="px-1 py-2 text-xs font-semibold text-gray-700 border-b border-gray-200 xl:px-0" aria-label="Row actions" />
                   </tr>
                 </thead>
                 {b7MaterialsTableNaActive ? (
@@ -12701,16 +12713,16 @@ export default function VsmeSectionClient() {
                           row.isOmitted ? 'bg-amber-50/40' : 'hover:bg-gray-50',
                         ].join(' ')}
                       >
-                        <td className="px-3 py-2 border-b border-gray-200 text-xs font-medium text-gray-700">{rowIndex + 1}</td>
+                        <td className="px-3 py-2 border-b border-gray-200 text-xs font-medium text-gray-700 xl:py-3 xl:pl-0 xl:pr-2">{rowIndex + 1}</td>
                         {row.isOmitted ? (
-                          <td colSpan={3} className="px-3 py-2 border-b border-gray-200">
+                          <td colSpan={3} className="px-3 py-2 border-b border-gray-200 xl:py-3 xl:pl-0 xl:pr-2">
                             <div className="h-8 flex items-center rounded border border-amber-200 bg-amber-50 px-2.5 text-xs font-medium text-amber-700">
                               Omitted due to sensitive/confidential information
                             </div>
                           </td>
                         ) : (
                           <>
-                            <td className="px-3 py-2 border-b border-gray-200">
+                            <td className="px-3 py-2 border-b border-gray-200 xl:py-3 xl:pl-0 xl:pr-2">
                               <input
                                 type="text"
                                 value={row.materialName}
@@ -12722,7 +12734,7 @@ export default function VsmeSectionClient() {
                                 placeholder="Material name"
                               />
                             </td>
-                            <td className="px-3 py-2 border-b border-gray-200">
+                            <td className="px-3 py-2 border-b border-gray-200 xl:py-3 xl:pl-0 xl:pr-2">
                               <select
                                 value={row.unit}
                                 onChange={(e) => {
@@ -12761,7 +12773,7 @@ export default function VsmeSectionClient() {
                                 <option value="m3">m3</option>
                               </select>
                             </td>
-                            <td className="px-3 py-2 border-b border-gray-200">
+                            <td className="px-3 py-2 border-b border-gray-200 xl:py-3 xl:pl-0 xl:pr-2">
                               <div className="relative group">
                                 <FormattedNumberInput
                                   inputMode="decimal"
@@ -12773,7 +12785,7 @@ export default function VsmeSectionClient() {
                                   onBlur={(e) => {
                                     void persistB7MaterialAmount(row.rowId, e.target.value, row.unit, rowIndex);
                                   }}
-                                  className="h-8 w-[140px] max-w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-gray-50 disabled:text-gray-400"
+                                  className="h-8 w-[140px] max-w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 xl:w-full focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-gray-50 disabled:text-gray-400"
                                   placeholder="0"
                                 />
                                 {!row.unit ? (
@@ -12785,16 +12797,28 @@ export default function VsmeSectionClient() {
                             </td>
                           </>
                         )}
-                        <td className="px-2 py-2 border-b border-gray-200">
-                          <div className="relative flex items-center gap-1 justify-end" data-b7-material-row-options-root>
+                        <td className="px-2 py-2 border-b border-gray-200 xl:px-0 xl:py-3">
+                          <div className="relative flex items-center gap-1 justify-end xl:gap-2" data-b7-material-row-options-root>
                             {b7MaterialDraftRows.length > 1 ? (
                               <button
                                 type="button"
                                 onClick={() => { void removeB7MaterialDraftRow(row.rowId); }}
                                 disabled={b7MaterialDeletingRowId === row.rowId}
-                                className="cursor-pointer whitespace-nowrap rounded border border-red-200 px-1.5 py-1 text-xs font-medium leading-none text-red-600 transition-colors duration-150 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+                                aria-label="Delete row"
+                                title="Delete row"
+                                className="cursor-pointer whitespace-nowrap rounded border border-red-200 px-1.5 py-1 text-xs font-medium leading-none text-red-600 transition-colors duration-150 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50 xl:inline-flex xl:h-7 xl:w-7 xl:items-center xl:justify-center xl:rounded-md xl:border-transparent xl:p-0 xl:text-gray-500 xl:hover:text-red-600"
                               >
-                                Delete row
+                                {/* Same single button, handler, visibility rule and
+                                    disabled state: text below xl, Waste generated
+                                    trash icon at xl. */}
+                                <span className="xl:hidden">Delete row</span>
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="hidden xl:block">
+                                  <path d="M3 6h18" />
+                                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
+                                  <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                                  <line x1="10" x2="10" y1="11" y2="17" />
+                                  <line x1="14" x2="14" y1="11" y2="17" />
+                                </svg>
                               </button>
                             ) : null}
                             <button
@@ -12804,8 +12828,9 @@ export default function VsmeSectionClient() {
                                 setB7OpenMaterialRowMenuId((current) => (current === row.rowId ? null : row.rowId));
                               }}
                               disabled={b7MaterialDeletingRowId === row.rowId}
-                              className="group inline-flex h-6 w-6 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700 disabled:cursor-not-allowed disabled:opacity-50"
+                              className="group inline-flex h-6 w-6 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700 disabled:cursor-not-allowed disabled:opacity-50 xl:h-7 xl:w-7"
                               aria-label="Row options"
+                              title="Row options"
                             >
                               <span className="flex h-4 w-4 items-center justify-center gap-[2px]" aria-hidden="true">
                                 <span className="h-1 w-1 rounded-full bg-current" />
@@ -12839,43 +12864,56 @@ export default function VsmeSectionClient() {
                   type="button"
                   onClick={() => { void addB7MaterialDraftRow(); }}
                   disabled={b7MaterialsTableNaActive || b7MaterialDeletingRowId !== null}
-                  className="cursor-pointer rounded border border-gray-300 bg-white px-2 py-1 text-xs font-medium text-gray-600 transition-colors duration-150 hover:border-gray-400 hover:bg-gray-50 disabled:cursor-not-allowed disabled:border-gray-200 disabled:bg-gray-100 disabled:text-gray-400"
+                  className="cursor-pointer rounded border border-gray-300 bg-white px-2 py-1 text-xs font-medium text-gray-600 transition-colors duration-150 hover:border-gray-400 hover:bg-gray-50 disabled:cursor-not-allowed disabled:border-gray-200 disabled:bg-gray-100 disabled:text-gray-400 xl:inline-flex xl:h-8 xl:items-center xl:gap-1.5 xl:rounded-md xl:px-3"
                 >
+                  {/* xl: Waste generated Add row style with a leading plus icon;
+                      same handler and disabled rule. */}
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="hidden xl:block">
+                    <path d="M12 5v14" />
+                    <path d="M5 12h14" />
+                  </svg>
                   Add row
                 </button>
               </div>
             ) : null}
 
-            <div className="rounded border border-gray-200 bg-gray-50/70 px-3 py-2">
+            <div className="rounded border border-gray-200 bg-gray-50/70 px-3 py-2 xl:bg-[#F3F5F7]">
               {b7MaterialsTableNaActive ? (
                 <p className="mt-2 text-xs leading-relaxed text-slate-500">
                   Material totals are marked as Not applicable because the table is marked as Not applicable.
                 </p>
               ) : (
-                <div className="mt-2 grid gap-3 md:grid-cols-2">
-                  <div className="mx-auto w-full max-w-[340px] space-y-1.5">
-                    <div className="text-[11px] font-bold uppercase tracking-wide text-gray-600">Total mass</div>
+                // B7 Phase 3 (xl): Waste generated summary matrix pattern from the
+                // same DOM -- empty first heading cell | Total mass | Total volume
+                // (row 1, divider below), "Total materials used" once (row 2). The
+                // groups and rows become display:contents; the Volume label is
+                // shown at xl only when the Mass branch is Omitted. An Omitted
+                // message replaces only its own branch cell. Below xl unchanged.
+                <div className="mt-2 grid gap-3 md:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_136px_136px] xl:items-center xl:gap-x-4 xl:gap-y-1.5">
+                  <div aria-hidden="true" className="hidden xl:col-span-3 xl:col-start-1 xl:row-start-1 xl:block xl:self-end xl:border-b xl:border-gray-200" />
+                  <div className="mx-auto w-full max-w-[340px] space-y-1.5 xl:contents xl:space-y-0">
+                    <div className="text-[11px] font-bold uppercase tracking-wide text-gray-600 xl:text-[12px] xl:leading-4 xl:font-semibold xl:normal-case xl:tracking-normal xl:col-start-2 xl:row-start-1 xl:pb-1.5">Total mass</div>
                     {b7MaterialMassDerivedOmitted ? (
-                      <div className="rounded border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs font-medium text-amber-700">
+                      <div className="rounded border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs font-medium text-amber-700 xl:col-start-2 xl:row-start-2">
                         Omitted due to sensitive/confidential information
                       </div>
                     ) : (
-                      <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 border-t border-gray-200 pt-1.5 text-xs text-gray-800">
-                        <span className="font-semibold">Total materials used</span>
-                        <span className="text-right tabular-nums font-semibold text-gray-900">{getB7MaterialDerivedDisplayValue(B7_MATERIAL_TOTAL_MASS_DATAPOINT_ID)} t</span>
+                      <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 border-t border-gray-200 pt-1.5 text-xs text-gray-800 xl:contents">
+                        <span className="font-semibold xl:col-start-1 xl:row-start-2 xl:text-[12px] xl:leading-4">Total materials used</span>
+                        <span className="text-right tabular-nums font-semibold text-gray-900 xl:col-start-2 xl:row-start-2 xl:flex xl:h-7 xl:items-baseline xl:whitespace-nowrap xl:pt-1 xl:text-left xl:text-[14px] xl:leading-5">{getB7MaterialDerivedDisplayValue(B7_MATERIAL_TOTAL_MASS_DATAPOINT_ID)} <span className="xl:ml-1 xl:text-[12px] xl:leading-4 xl:font-normal xl:text-gray-500">t</span></span>
                       </div>
                     )}
                   </div>
-                  <div className="mx-auto w-full max-w-[340px] space-y-1.5">
-                    <div className="text-[11px] font-bold uppercase tracking-wide text-gray-600">Total volume</div>
+                  <div className="mx-auto w-full max-w-[340px] space-y-1.5 xl:contents xl:space-y-0">
+                    <div className="text-[11px] font-bold uppercase tracking-wide text-gray-600 xl:text-[12px] xl:leading-4 xl:font-semibold xl:normal-case xl:tracking-normal xl:col-start-3 xl:row-start-1 xl:pb-1.5">Total volume</div>
                     {b7MaterialVolumeDerivedOmitted ? (
-                      <div className="rounded border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs font-medium text-amber-700">
+                      <div className="rounded border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs font-medium text-amber-700 xl:col-start-3 xl:row-start-2">
                         Omitted due to sensitive/confidential information
                       </div>
                     ) : (
-                      <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 border-t border-gray-200 pt-1.5 text-xs text-gray-800">
-                        <span className="font-semibold">Total materials used</span>
-                        <span className="text-right tabular-nums font-semibold text-gray-900">{getB7MaterialDerivedDisplayValue(B7_MATERIAL_TOTAL_VOLUME_DATAPOINT_ID)} m3</span>
+                      <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 border-t border-gray-200 pt-1.5 text-xs text-gray-800 xl:contents">
+                        <span className={['font-semibold', b7MaterialMassDerivedOmitted ? 'xl:col-start-1 xl:row-start-2 xl:text-[12px] xl:leading-4' : 'xl:hidden'].join(' ')}>Total materials used</span>
+                        <span className="text-right tabular-nums font-semibold text-gray-900 xl:col-start-3 xl:row-start-2 xl:flex xl:h-7 xl:items-baseline xl:whitespace-nowrap xl:pt-1 xl:text-left xl:text-[14px] xl:leading-5">{getB7MaterialDerivedDisplayValue(B7_MATERIAL_TOTAL_VOLUME_DATAPOINT_ID)} <span className="xl:ml-1 xl:text-[12px] xl:leading-4 xl:font-normal xl:text-gray-500">m3</span></span>
                       </div>
                     )}
                   </div>
