@@ -2,10 +2,22 @@
 
 import type { FocusEvent, InputHTMLAttributes } from "react";
 import { useState } from "react";
-import { formatNumericInputDisplay } from "@/lib/formatNumericDisplay";
+import { formatLosslessNumericInputDisplay, formatNumericInputDisplay } from "@/lib/formatNumericDisplay";
 
 type FormattedNumberInputProps = Omit<InputHTMLAttributes<HTMLInputElement>, "type" | "value"> & {
   value: string | number | null | undefined;
+  /**
+   * Opt-in: pass false to show the raw value while blurred (for example an
+   * invalid draft that must not look like a valid number). Defaults to true,
+   * the existing behaviour.
+   */
+  formatWhenBlurred?: boolean;
+  /**
+   * Opt-in, temporary migration flag: use the lossless blurred formatter
+   * (no rounding). Only for fields whose persistence already uses the shared
+   * numeric parser. Defaults to false, the existing formatter.
+   */
+  losslessDisplay?: boolean;
 };
 
 export default function FormattedNumberInput({
@@ -13,11 +25,14 @@ export default function FormattedNumberInput({
   onFocus,
   onBlur,
   inputMode,
+  formatWhenBlurred = true,
+  losslessDisplay = false,
   ...rest
 }: FormattedNumberInputProps) {
   const [focused, setFocused] = useState(false);
   const rawValue = value === null || value === undefined ? "" : String(value);
-  const displayValue = focused ? rawValue : formatNumericInputDisplay(rawValue);
+  const formatBlurred = losslessDisplay ? formatLosslessNumericInputDisplay : formatNumericInputDisplay;
+  const displayValue = focused || !formatWhenBlurred ? rawValue : formatBlurred(rawValue);
 
   return (
     <input

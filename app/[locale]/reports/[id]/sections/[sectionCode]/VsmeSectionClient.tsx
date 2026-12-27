@@ -11,6 +11,7 @@ import NaceSearchSelect from '@/components/NaceSearchSelect';
 import PollutantSearchSelect from '@/components/PollutantSearchSelect';
 import FormattedNumberInput from '@/components/FormattedNumberInput';
 import { formatNumericDisplay } from '@/lib/formatNumericDisplay';
+import { parseNumericInput } from '@/lib/parseNumericInput';
 import type { VsmeQuestion } from '@/types/vsme';
 import { VSME_SECTION_META } from '@/config/vsmeSections';
 import { getAnswerStatePolicy } from '@/lib/vsme/answerStatePolicy';
@@ -1001,6 +1002,71 @@ type B4PollutantRow = {
   previousMedium?: B4Medium;
   isOmitted?: boolean;
   instanceId: string | null;
+  // Amount text exactly as hydrated from the persisted numeric value
+  // (String(value_numeric), which may use exponent notation such as "1e-7").
+  // An untouched persisted value is trusted data, not re-validated as input.
+  hydratedAmountText?: string;
+};
+
+// Numeric Input P2A (B4 amounts): field-level feedback messages.
+const B4_AMOUNT_INVALID_MESSAGE = 'Enter a valid number, for example 1 234,56.';
+const B4_AMOUNT_PRECISION_MESSAGE = 'This number has more digits than can be saved exactly.';
+const B4_AMOUNT_SAVE_FAILED_MESSAGE = 'The amount could not be saved. Please try again.';
+
+// Normalizes a plain or exponent-notation decimal string ("1.50", "1e-7",
+// "1.5e+21") to sign + integer + significant fraction, for exact comparison.
+const normalizeB4DecimalString = (input: string): string => {
+  const exponentMatch = /^(-?)(\d+)(?:\.(\d+))?e([+-]\d+)$/.exec(input);
+  let text = input;
+  if (exponentMatch) {
+    const [, sign, integerDigits, fractionDigits = '', exponentText] = exponentMatch;
+    const digits = `${integerDigits}${fractionDigits}`;
+    const point = integerDigits.length + Number(exponentText);
+    text = point <= 0
+      ? `${sign}0.${'0'.repeat(-point)}${digits}`
+      : point >= digits.length
+        ? `${sign}${digits}${'0'.repeat(point - digits.length)}`
+        : `${sign}${digits.slice(0, point)}.${digits.slice(point)}`;
+  }
+  const negative = text.startsWith('-');
+  const [integerPart = '', fractionPart = ''] = (negative ? text.slice(1) : text).split('.');
+  const integer = integerPart.replace(/^0+(?=\d)/, '') || '0';
+  const fraction = fractionPart.replace(/0+$/, '');
+  if (integer === '0' && fraction === '') return '0';
+  return `${negative ? '-' : ''}${integer}${fraction ? `.${fraction}` : ''}`;
+};
+
+// The B4 save RPC receives p_value_numeric as a JSON number, serialized with
+// the same shortest round-trip form as String(value). Returns the number only
+// when that serialization reproduces exactly the canonical decimal value;
+// otherwise null (the value must be rejected, never silently changed).
+const toExactB4TransportNumber = (canonical: string): number | null => {
+  const value = Number(canonical);
+  if (!Number.isFinite(value)) return null;
+  return normalizeB4DecimalString(String(value)) === normalizeB4DecimalString(canonical) ? value : null;
+};
+
+type B4AmountCommit =
+  | { kind: 'empty' }
+  | { kind: 'value'; value: number }
+  | { kind: 'invalid'; message: string };
+
+// Resolves a B4 amount draft for persistence with the shared parser. Must run
+// before any instance creation, clear or write. Negative values keep the
+// pre-existing (unrestricted) behaviour: no B4 negative policy is defined.
+const resolveB4AmountCommit = (row: B4PollutantRow): B4AmountCommit => {
+  const raw = String(row.amount ?? '');
+  const parsed = parseNumericInput(raw, { allowNegative: true });
+  if (parsed.kind === 'empty') return { kind: 'empty' };
+  if (parsed.kind === 'valid') {
+    const value = toExactB4TransportNumber(parsed.canonical);
+    return value === null ? { kind: 'invalid', message: B4_AMOUNT_PRECISION_MESSAGE } : { kind: 'value', value };
+  }
+  if (row.hydratedAmountText !== undefined && raw === row.hydratedAmountText) {
+    const value = Number(raw);
+    if (Number.isFinite(value)) return { kind: 'value', value };
+  }
+  return { kind: 'invalid', message: B4_AMOUNT_INVALID_MESSAGE };
 };
 
 type B5SiteRow = {
@@ -4383,6 +4449,12 @@ export default function VsmeSectionClient() {
     }, 1800);
   }, []);
 
+  // Numeric Input P2A: field-level B4 amount feedback (validation or failed
+  // save), in the shared errorById map, as the B8 Country rows do.
+  const setB4AmountError = useCallback((rowId: string, message: string | null) => {
+    setErrorById((prev) => ({ ...prev, [`b4amount:${rowId}`]: message }));
+  }, []);
+
   useEffect(() => {
     setSubsidiaryRowCount(1);
     setSubsidiaryUiAnswersByKey({});
@@ -4663,6 +4735,7 @@ export default function VsmeSectionClient() {
             previousMedium: medium,
             isOmitted,
             instanceId,
+            hydratedAmountText: amount,
           };
         });
 
@@ -20311,30 +20384,39 @@ export default function VsmeSectionClient() {
                     // Save amount for a repeatable row's medium
                     const saveB4Amount = async (rowId: string) => {
                       const row = b4Rows.find((r) => r.id === rowId);
-                      if (!row || !row.medium) return;
+                      if (!row) return;
+                      // Numeric Input P2A: validate before any instance creation or write.
+                      const commit = resolveB4AmountCommit(row);
+                      if (commit.kind === 'invalid') {
+                        setB4AmountError(rowId, commit.message);
+                        return;
+                      }
+                      setB4AmountError(rowId, null);
+                      if (!row.medium) return;
                       const targetQuestion = amountQuestionByMedium[row.medium as Exclude<B4Medium, ''>];
                       if (!targetQuestion) return;
                       const questionId = String(targetQuestion.question_id ?? '').trim();
                       if (!questionId) return;
-                      const amountValue = String(row.amount ?? '').trim();
-                      if (!row.instanceId && !amountValue) return;
+                      if (!row.instanceId && commit.kind === 'empty') return;
                       try {
                         const instanceId = row.instanceId ?? await ensureB4InstanceId(rowId);
                         if (!instanceId) return;
-                        await supabase.rpc('save_repeatable_b4_pollutant_answer', {
+                        const { error: saveError } = await supabase.rpc('save_repeatable_b4_pollutant_answer', {
                           p_report_id: reportId,
                           p_question_id: questionId,
                           p_repeatable_instance_id: instanceId,
                           p_value_text: null,
-                          p_value_numeric: amountValue ? parseFloat(amountValue) : null,
+                          p_value_numeric: commit.kind === 'value' ? commit.value : null,
                           p_value_integer: null,
                           p_value_date: null,
                           p_value_boolean: null,
                           p_set_na: false,
                           p_set_omitted: false,
-                          p_clear: !amountValue,
+                          p_clear: commit.kind === 'empty',
                         });
+                        if (saveError) throw saveError;
                       } catch (err) {
+                        setB4AmountError(rowId, B4_AMOUNT_SAVE_FAILED_MESSAGE);
                         console.error('Error saving B4 amount:', err);
                       }
                     };
@@ -20347,25 +20429,35 @@ export default function VsmeSectionClient() {
                       if (!targetQuestion) return;
                       const questionId = String(targetQuestion.question_id ?? '').trim();
                       if (!questionId) return;
-                      const amountValue = String(row.amount ?? '').trim();
-                      if (!row.instanceId && !amountValue) return;
+                      // Numeric Input P2A: validate before writing to the new medium;
+                      // invalid input writes nothing and the selection reverts.
+                      const commit = resolveB4AmountCommit(row);
+                      if (commit.kind === 'invalid') {
+                        updateB4Row(rowId, { medium: row.medium });
+                        setB4AmountError(rowId, commit.message);
+                        return;
+                      }
+                      setB4AmountError(rowId, null);
+                      if (!row.instanceId && commit.kind === 'empty') return;
                       try {
                         const instanceId = row.instanceId ?? await ensureB4InstanceId(rowId);
                         if (!instanceId) return;
-                        await supabase.rpc('save_repeatable_b4_pollutant_answer', {
+                        const { error: saveError } = await supabase.rpc('save_repeatable_b4_pollutant_answer', {
                           p_report_id: reportId,
                           p_question_id: questionId,
                           p_repeatable_instance_id: instanceId,
                           p_value_text: null,
-                          p_value_numeric: amountValue ? parseFloat(amountValue) : null,
+                          p_value_numeric: commit.kind === 'value' ? commit.value : null,
                           p_value_integer: null,
                           p_value_date: null,
                           p_value_boolean: null,
                           p_set_na: false,
                           p_set_omitted: false,
-                          p_clear: !amountValue,
+                          p_clear: commit.kind === 'empty',
                         });
+                        if (saveError) throw saveError;
                       } catch (err) {
+                        setB4AmountError(rowId, B4_AMOUNT_SAVE_FAILED_MESSAGE);
                         console.error('Error changing B4 medium:', err);
                       }
                     };
@@ -20462,11 +20554,19 @@ export default function VsmeSectionClient() {
                                               value={row.amount}
                                               onChange={(e) => updateB4Row(row.id, { amount: e.target.value })}
                                               onBlur={() => { void saveB4Amount(row.id); }}
+                                              // Numeric Input P2A: invalid / unsaved draft stays as typed.
+                                              formatWhenBlurred={!errorById[`b4amount:${row.id}`]}
+                                              losslessDisplay
+                                              aria-invalid={errorById[`b4amount:${row.id}`] ? true : undefined}
+                                              aria-describedby={errorById[`b4amount:${row.id}`] ? `b4-amount-error-${row.id}` : undefined}
                                               className="h-8 w-full rounded border border-gray-300 px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
                                               placeholder="0"
                                             />
                                             <span className="text-xs text-gray-500 whitespace-nowrap">t</span>
                                           </div>
+                                          {errorById[`b4amount:${row.id}`] ? (
+                                            <div id={`b4-amount-error-${row.id}`} role="alert" className="mt-1 text-[11px] text-red-600">{errorById[`b4amount:${row.id}`]}</div>
+                                          ) : null}
                                         </td>
                                         <td className="px-2 py-2 border-b border-gray-200">
                                           <select
@@ -20820,31 +20920,41 @@ export default function VsmeSectionClient() {
 
                       const saveB4Amount = async (rowId: string) => {
                         const row = b4Rows.find((r) => r.id === rowId);
-                        if (!row || !row.medium) return;
+                        if (!row) return;
+                        // Numeric Input P2A: validate before any instance creation or
+                        // write; an invalid draft is kept and shown with feedback.
+                        const commit = resolveB4AmountCommit(row);
+                        if (commit.kind === 'invalid') {
+                          setB4AmountError(rowId, commit.message);
+                          return;
+                        }
+                        setB4AmountError(rowId, null);
+                        if (!row.medium) return;
                         const targetQuestion = amountQuestionByMedium[row.medium as Exclude<B4Medium, ''>];
                         if (!targetQuestion) return;
                         const questionId = String(targetQuestion.question_id ?? '').trim();
                         if (!questionId) return;
-                        const amountValue = String(row.amount ?? '').trim();
-                        if (!row.instanceId && !amountValue) return;
+                        if (!row.instanceId && commit.kind === 'empty') return;
                         try {
                           const instanceId = row.instanceId ?? await ensureB4InstanceId(rowId);
                           if (!instanceId) return;
-                          await supabase.rpc('save_repeatable_b4_pollutant_answer', {
+                          const { error: saveError } = await supabase.rpc('save_repeatable_b4_pollutant_answer', {
                             p_report_id: reportId,
                             p_question_id: questionId,
                             p_repeatable_instance_id: instanceId,
                             p_value_text: null,
-                            p_value_numeric: amountValue ? parseFloat(amountValue) : null,
+                            p_value_numeric: commit.kind === 'value' ? commit.value : null,
                             p_value_integer: null,
                             p_value_date: null,
                             p_value_boolean: null,
                             p_set_na: false,
                             p_set_omitted: false,
-                            p_clear: !amountValue,
+                            p_clear: commit.kind === 'empty',
                           });
+                          if (saveError) throw saveError;
                           markB4RowSaved(rowId);
                         } catch (err) {
+                          setB4AmountError(rowId, B4_AMOUNT_SAVE_FAILED_MESSAGE);
                           if (process.env.NODE_ENV !== 'production') {
                             console.error('Error saving B4 amount:', err);
                           }
@@ -20859,8 +20969,17 @@ export default function VsmeSectionClient() {
                         if (!targetQuestion) return;
                         const nextQuestionId = String(targetQuestion.question_id ?? '').trim();
                         if (!nextQuestionId) return;
-                        const amountValue = String(row.amount ?? '').trim();
-                        if (!row.instanceId && !amountValue) {
+                        // Numeric Input P2A: validate the amount before any medium
+                        // migration. Invalid: no clear, no write, no tracking update;
+                        // the selection reverts to the preserved medium.
+                        const commit = resolveB4AmountCommit(row);
+                        if (commit.kind === 'invalid') {
+                          updateB4Row(rowId, { medium: previousMedium });
+                          setB4AmountError(rowId, commit.message);
+                          return;
+                        }
+                        setB4AmountError(rowId, null);
+                        if (!row.instanceId && commit.kind === 'empty') {
                           updateB4Row(rowId, { previousMedium: newMedium });
                           return;
                         }
@@ -20872,7 +20991,7 @@ export default function VsmeSectionClient() {
                             const previousQuestion = amountQuestionByMedium[previousMedium as Exclude<B4Medium, ''>];
                             const previousQuestionId = String(previousQuestion?.question_id ?? '').trim();
                             if (previousQuestionId) {
-                              await supabase.rpc('save_repeatable_b4_pollutant_answer', {
+                              const { error: clearError } = await supabase.rpc('save_repeatable_b4_pollutant_answer', {
                                 p_report_id: reportId,
                                 p_question_id: previousQuestionId,
                                 p_repeatable_instance_id: instanceId,
@@ -20885,16 +21004,22 @@ export default function VsmeSectionClient() {
                                 p_set_omitted: false,
                                 p_clear: true,
                               });
+                              if (clearError) {
+                                // Previous medium still holds its answer: keep the
+                                // selection and tracking consistent with it.
+                                updateB4Row(rowId, { medium: previousMedium });
+                                throw clearError;
+                              }
                             }
                           }
 
-                          if (amountValue) {
-                            await supabase.rpc('save_repeatable_b4_pollutant_answer', {
+                          if (commit.kind === 'value') {
+                            const { error: saveError } = await supabase.rpc('save_repeatable_b4_pollutant_answer', {
                               p_report_id: reportId,
                               p_question_id: nextQuestionId,
                               p_repeatable_instance_id: instanceId,
                               p_value_text: null,
-                              p_value_numeric: parseFloat(amountValue),
+                              p_value_numeric: commit.value,
                               p_value_integer: null,
                               p_value_date: null,
                               p_value_boolean: null,
@@ -20902,11 +21027,19 @@ export default function VsmeSectionClient() {
                               p_set_omitted: false,
                               p_clear: false,
                             });
+                            if (saveError) {
+                              // The previous medium was already cleared (no
+                              // transaction): track the new medium so a retry on
+                              // amount blur saves there; never mark as saved.
+                              updateB4Row(rowId, { previousMedium: newMedium });
+                              throw saveError;
+                            }
                           }
 
                           updateB4Row(rowId, { previousMedium: newMedium });
                           markB4RowSaved(rowId);
                         } catch (err) {
+                          setB4AmountError(rowId, B4_AMOUNT_SAVE_FAILED_MESSAGE);
                           console.error('Error changing B4 medium:', err);
                         }
                       };
@@ -21212,16 +21345,27 @@ export default function VsmeSectionClient() {
                                             {row.isOmitted ? (
                                               <div className="h-8 flex items-center text-xs text-amber-700">—</div>
                                             ) : (
-                                              <div className="flex items-center gap-1.5">
-                                                <FormattedNumberInput
-                                                  value={row.amount}
-                                                  onChange={(e) => updateB4Row(row.id, { amount: e.target.value })}
-                                                  onBlur={() => { void saveB4Amount(row.id); }}
-                                                  className="h-8 w-[88px] rounded border border-gray-300 px-2 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] xl:h-9 xl:w-full xl:min-w-0 xl:flex-1 xl:rounded-[6px] xl:border-[#86908A] xl:px-3 xl:text-[14px] xl:text-right xl:tabular-nums"
-                                                  placeholder="0"
-                                                />
-                                                <span className="text-xs text-gray-500 whitespace-nowrap xl:text-gray-400">t</span>
-                                              </div>
+                                              <>
+                                                <div className="flex items-center gap-1.5">
+                                                  <FormattedNumberInput
+                                                    value={row.amount}
+                                                    onChange={(e) => updateB4Row(row.id, { amount: e.target.value })}
+                                                    onBlur={() => { void saveB4Amount(row.id); }}
+                                                    // Numeric Input P2A: an invalid / unsaved draft stays visibly
+                                                    // as typed after blur instead of being shown as a valid number.
+                                                    formatWhenBlurred={!errorById[`b4amount:${row.id}`]}
+                                                    losslessDisplay
+                                                    aria-invalid={errorById[`b4amount:${row.id}`] ? true : undefined}
+                                                    aria-describedby={errorById[`b4amount:${row.id}`] ? `b4-amount-error-${row.id}` : undefined}
+                                                    className="h-8 w-[88px] rounded border border-gray-300 px-2 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] xl:h-9 xl:w-full xl:min-w-0 xl:flex-1 xl:rounded-[6px] xl:border-[#86908A] xl:px-3 xl:text-[14px] xl:text-right xl:tabular-nums"
+                                                    placeholder="0"
+                                                  />
+                                                  <span className="text-xs text-gray-500 whitespace-nowrap xl:text-gray-400">t</span>
+                                                </div>
+                                                {errorById[`b4amount:${row.id}`] ? (
+                                                  <div id={`b4-amount-error-${row.id}`} role="alert" className="mt-1 text-[11px] text-red-600">{errorById[`b4amount:${row.id}`]}</div>
+                                                ) : null}
+                                              </>
                                             )}
                                           </td>
                                           <td className="px-2 py-2 border-b border-gray-200">
