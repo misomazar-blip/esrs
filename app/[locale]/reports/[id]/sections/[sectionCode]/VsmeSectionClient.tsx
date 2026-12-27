@@ -12570,55 +12570,73 @@ export default function VsmeSectionClient() {
               </div>
             ) : null}
 
-            <div className="rounded border border-gray-200 bg-gray-50/70 px-3 py-2">
+            <div className="rounded border border-gray-200 bg-gray-50/70 px-3 py-2 xl:bg-[#F3F5F7]">
               {b7TableNaActive ? (
                 <p className="mt-2 text-xs leading-relaxed text-slate-500">
                   Waste totals are marked as Not applicable because the Waste generated table is marked as Not applicable.
                 </p>
               ) : (
-                <div className="mt-2 grid gap-3 md:grid-cols-2">
-                  <div className="mx-auto w-full max-w-[340px] space-y-1.5">
-                    <div className="text-[11px] font-bold uppercase tracking-wide text-gray-600">Total mass</div>
+                // B7 Phase 2A (xl): one three-column matrix -- labels | Total mass |
+                // Total volume -- from the same DOM (no second render path). The
+                // branch groups and their rows become display:contents and every
+                // cell is placed explicitly (row 1 headers, rows 2-3 Hazardous /
+                // Non-hazardous, row 4 divider, row 5 Total). The Volume group's
+                // duplicate labels are hidden at xl unless the Mass branch is
+                // Omitted (then they supply the label column). An Omitted message
+                // occupies only its own branch column, replacing its values exactly
+                // as before. Below xl the original two-group layout is unchanged.
+                <div className="mt-2 grid gap-3 md:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_136px_136px] xl:items-center xl:gap-x-4 xl:gap-y-1.5">
+                  {/* xl: structural first-column heading (not a datapoint title) and
+                      a full-width divider at the bottom of the heading row, matching
+                      the divider above the Total row; the headings' 6px bottom
+                      padding is the only added vertical space. */}
+                  <div className="hidden xl:col-start-1 xl:row-start-1 xl:block xl:pb-1.5 xl:text-[12px] xl:leading-4 xl:font-semibold xl:text-gray-600">Waste category</div>
+                  <div aria-hidden="true" className="hidden xl:col-span-3 xl:col-start-1 xl:row-start-1 xl:block xl:self-end xl:border-b xl:border-gray-200" />
+                  {!(b7MassDerivedOmitted && b7VolumeDerivedOmitted) ? (
+                    <div aria-hidden="true" className="hidden xl:col-span-3 xl:col-start-1 xl:row-start-4 xl:block xl:border-t xl:border-gray-200" />
+                  ) : null}
+                  <div className="mx-auto w-full max-w-[340px] space-y-1.5 xl:contents xl:space-y-0">
+                    <div className="text-[11px] font-bold uppercase tracking-wide text-gray-600 xl:text-[12px] xl:leading-4 xl:font-semibold xl:normal-case xl:tracking-normal xl:col-start-2 xl:row-start-1 xl:pb-1.5">Total mass</div>
                     {b7MassDerivedOmitted ? (
-                      <div className="rounded border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs font-medium text-amber-700">
+                      <div className="rounded border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs font-medium text-amber-700 xl:col-start-2 xl:row-span-4 xl:row-start-2 xl:self-stretch">
                         Omitted due to sensitive/confidential information
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 text-xs text-gray-700">
-                          <span>Hazardous waste generated</span>
-                          <span className="text-right tabular-nums font-medium text-gray-900">{getB7DerivedDisplayValue(B7_TOTAL_HAZARDOUS_MASS_DATAPOINT_ID)} t</span>
+                        <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 text-xs text-gray-700 xl:contents">
+                          <span className="xl:col-start-1 xl:row-start-2 xl:text-[12px] xl:leading-4">Hazardous waste generated</span>
+                          <span className="text-right tabular-nums font-medium text-gray-900 xl:col-start-2 xl:row-start-2 xl:flex xl:h-7 xl:items-baseline xl:whitespace-nowrap xl:pt-1 xl:text-left xl:text-[14px] xl:leading-5">{getB7DerivedDisplayValue(B7_TOTAL_HAZARDOUS_MASS_DATAPOINT_ID)} <span className="xl:ml-1 xl:text-[12px] xl:leading-4 xl:font-normal xl:text-gray-500">t</span></span>
                         </div>
-                        <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 text-xs text-gray-700">
-                          <span>Non-hazardous waste generated</span>
-                          <span className="text-right tabular-nums font-medium text-gray-900">{getB7DerivedDisplayValue(B7_TOTAL_NONHAZARDOUS_MASS_DATAPOINT_ID)} t</span>
+                        <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 text-xs text-gray-700 xl:contents">
+                          <span className="xl:col-start-1 xl:row-start-3 xl:text-[12px] xl:leading-4">Non-hazardous waste generated</span>
+                          <span className="text-right tabular-nums font-medium text-gray-900 xl:col-start-2 xl:row-start-3 xl:flex xl:h-7 xl:items-baseline xl:whitespace-nowrap xl:pt-1 xl:text-left xl:text-[14px] xl:leading-5">{getB7DerivedDisplayValue(B7_TOTAL_NONHAZARDOUS_MASS_DATAPOINT_ID)} <span className="xl:ml-1 xl:text-[12px] xl:leading-4 xl:font-normal xl:text-gray-500">t</span></span>
                         </div>
-                        <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 border-t border-gray-200 pt-1.5 text-xs text-gray-800">
-                          <span className="font-semibold">Total waste generated</span>
-                          <span className="text-right tabular-nums font-semibold text-gray-900">{getB7DerivedDisplayValue(B7_TOTAL_MASS_DATAPOINT_ID)} t</span>
+                        <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 border-t border-gray-200 pt-1.5 text-xs text-gray-800 xl:contents">
+                          <span className="font-semibold xl:col-start-1 xl:row-start-5 xl:text-[12px] xl:leading-4">Total waste generated</span>
+                          <span className="text-right tabular-nums font-semibold text-gray-900 xl:col-start-2 xl:row-start-5 xl:flex xl:h-7 xl:items-baseline xl:whitespace-nowrap xl:pt-1 xl:text-left xl:text-[14px] xl:leading-5">{getB7DerivedDisplayValue(B7_TOTAL_MASS_DATAPOINT_ID)} <span className="xl:ml-1 xl:text-[12px] xl:leading-4 xl:font-normal xl:text-gray-500">t</span></span>
                         </div>
                       </>
                     )}
                   </div>
-                  <div className="mx-auto w-full max-w-[340px] space-y-1.5">
-                    <div className="text-[11px] font-bold uppercase tracking-wide text-gray-600">Total volume</div>
+                  <div className="mx-auto w-full max-w-[340px] space-y-1.5 xl:contents xl:space-y-0">
+                    <div className="text-[11px] font-bold uppercase tracking-wide text-gray-600 xl:text-[12px] xl:leading-4 xl:font-semibold xl:normal-case xl:tracking-normal xl:col-start-3 xl:row-start-1 xl:pb-1.5">Total volume</div>
                     {b7VolumeDerivedOmitted ? (
-                      <div className="rounded border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs font-medium text-amber-700">
+                      <div className="rounded border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs font-medium text-amber-700 xl:col-start-3 xl:row-span-4 xl:row-start-2 xl:self-stretch">
                         Omitted due to sensitive/confidential information
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 text-xs text-gray-700">
-                          <span>Hazardous waste generated</span>
-                          <span className="text-right tabular-nums font-medium text-gray-900">{getB7DerivedDisplayValue(B7_TOTAL_HAZARDOUS_VOLUME_DATAPOINT_ID)} m3</span>
+                        <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 text-xs text-gray-700 xl:contents">
+                          <span className={b7MassDerivedOmitted ? 'xl:col-start-1 xl:row-start-2 xl:text-[12px] xl:leading-4' : 'xl:hidden'}>Hazardous waste generated</span>
+                          <span className="text-right tabular-nums font-medium text-gray-900 xl:col-start-3 xl:row-start-2 xl:flex xl:h-7 xl:items-baseline xl:whitespace-nowrap xl:pt-1 xl:text-left xl:text-[14px] xl:leading-5">{getB7DerivedDisplayValue(B7_TOTAL_HAZARDOUS_VOLUME_DATAPOINT_ID)} <span className="xl:ml-1 xl:text-[12px] xl:leading-4 xl:font-normal xl:text-gray-500">m3</span></span>
                         </div>
-                        <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 text-xs text-gray-700">
-                          <span>Non-hazardous waste generated</span>
-                          <span className="text-right tabular-nums font-medium text-gray-900">{getB7DerivedDisplayValue(B7_TOTAL_NONHAZARDOUS_VOLUME_DATAPOINT_ID)} m3</span>
+                        <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 text-xs text-gray-700 xl:contents">
+                          <span className={b7MassDerivedOmitted ? 'xl:col-start-1 xl:row-start-3 xl:text-[12px] xl:leading-4' : 'xl:hidden'}>Non-hazardous waste generated</span>
+                          <span className="text-right tabular-nums font-medium text-gray-900 xl:col-start-3 xl:row-start-3 xl:flex xl:h-7 xl:items-baseline xl:whitespace-nowrap xl:pt-1 xl:text-left xl:text-[14px] xl:leading-5">{getB7DerivedDisplayValue(B7_TOTAL_NONHAZARDOUS_VOLUME_DATAPOINT_ID)} <span className="xl:ml-1 xl:text-[12px] xl:leading-4 xl:font-normal xl:text-gray-500">m3</span></span>
                         </div>
-                        <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 border-t border-gray-200 pt-1.5 text-xs text-gray-800">
-                          <span className="font-semibold">Total waste generated</span>
-                          <span className="text-right tabular-nums font-semibold text-gray-900">{getB7DerivedDisplayValue(B7_TOTAL_VOLUME_DATAPOINT_ID)} m3</span>
+                        <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 border-t border-gray-200 pt-1.5 text-xs text-gray-800 xl:contents">
+                          <span className={['font-semibold', b7MassDerivedOmitted ? 'xl:col-start-1 xl:row-start-5 xl:text-[12px] xl:leading-4' : 'xl:hidden'].join(' ')}>Total waste generated</span>
+                          <span className="text-right tabular-nums font-semibold text-gray-900 xl:col-start-3 xl:row-start-5 xl:flex xl:h-7 xl:items-baseline xl:whitespace-nowrap xl:pt-1 xl:text-left xl:text-[14px] xl:leading-5">{getB7DerivedDisplayValue(B7_TOTAL_VOLUME_DATAPOINT_ID)} <span className="xl:ml-1 xl:text-[12px] xl:leading-4 xl:font-normal xl:text-gray-500">m3</span></span>
                         </div>
                       </>
                     )}
