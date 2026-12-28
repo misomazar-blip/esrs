@@ -12,6 +12,21 @@ import PollutantSearchSelect from '@/components/PollutantSearchSelect';
 import FormattedNumberInput from '@/components/FormattedNumberInput';
 import { formatNumericDisplay } from '@/lib/formatNumericDisplay';
 import { parseNumericInput } from '@/lib/parseNumericInput';
+import {
+  B5_ROW_FIELDS,
+  B5_SYNC_FAILED_MESSAGE,
+  B5_UNCONFIRMED_STATE_MESSAGE,
+  B5RowCoordinator,
+  b5ActionFromUpdates,
+  b5ErrorTextFor,
+  b5RowKey,
+  interpretB5RowFlags,
+  runB5RowActionCore,
+  runB5RowDeleteCore,
+  type B5RowAction,
+  type B5RowCallbacks,
+  type B5RowIo,
+} from '@/lib/vsme/b5RowPersistence';
 import type { VsmeQuestion } from '@/types/vsme';
 import { VSME_SECTION_META } from '@/config/vsmeSections';
 import { getAnswerStatePolicy } from '@/lib/vsme/answerStatePolicy';
@@ -1071,6 +1086,9 @@ const resolveB4AmountCommit = (row: B4PollutantRow): B4AmountCommit => {
 
 type B5SiteRow = {
   id: string; // B5 repeatable_instance_id
+  // P2B.0B: stable logical row identity (the original draft id) kept when a
+  // draft id becomes a persisted instance id; see b5RowKey().
+  clientKey?: string;
   linkedSiteInstanceId: string | null;
   linkedSiteLabel: string | null;
   relationChoice: 'in' | 'near' | null;
@@ -4455,6 +4473,216 @@ export default function VsmeSectionClient() {
     setErrorById((prev) => ({ ...prev, [`b4amount:${rowId}`]: message }));
   }, []);
 
+  // P2B.0B: B5 repeatable-row persistence coordination, shared by both B5
+  // renderers. One coordinator per report serializes the writes of each
+  // logical row, creates at most one instance per row, and lets queued writes
+  // read the latest row intent (lib/vsme/b5RowPersistence.ts).
+  const b5CoordinatorRef = useRef<B5RowCoordinator | null>(null);
+  const getB5Coordinator = useCallback((): B5RowCoordinator => {
+    const targetReportId = String(reportId ?? '');
+    if (!b5CoordinatorRef.current || b5CoordinatorRef.current.reportId !== targetReportId) {
+      b5CoordinatorRef.current = new B5RowCoordinator(targetReportId);
+    }
+    return b5CoordinatorRef.current;
+  }, [reportId]);
+
+  type B5StatePersister = (
+    supabase: any,
+    resolvedInstanceId: string,
+    next: boolean,
+    linkedSiteId: string | null | undefined,
+  ) => Promise<void>;
+
+  // Approved B5 persistence I/O (RPCs + existing N/A / Omit metadata writes)
+  // and UI callbacks; UI updates are ignored once the report has changed.
+  const buildB5RowIo = useCallback((
+    targetReportId: string,
+    persistOmitted?: B5StatePersister,
+    persistNa?: B5StatePersister,
+  ): B5RowIo => {
+    const supabase = createSupabaseBrowserClient();
+    const rpcOrThrow = async (fn: string, payload: Record<string, unknown>) => {
+      const { data, error } = await supabase.rpc(fn, payload);
+      if (error) {
+        console.error(`B5 ${fn} failed`, { error, payload });
+        throw new Error(error.message ?? JSON.stringify(error));
+      }
+      return data;
+    };
+    return {
+      createInstance: async (linkedSiteInstanceId) => String(await rpcOrThrow('create_b5_site_instance', {
+        p_report_id: targetReportId,
+        p_linked_site_repeatable_instance_id: linkedSiteInstanceId,
+      }) ?? '').trim(),
+      upsert: async (instanceId, params) => {
+        await rpcOrThrow('upsert_b5_repeatable_row', {
+          p_report_id: targetReportId,
+          p_b5_repeatable_instance_id: instanceId,
+          ...params,
+        });
+      },
+      setSiteLink: async (instanceId, linkedSiteInstanceId) => {
+        // Dedicated Site linkage RPC (P2B.0C); an explicit NULL unlinks.
+        await rpcOrThrow('set_b5_site_link', {
+          p_report_id: targetReportId,
+          p_b5_repeatable_instance_id: instanceId,
+          p_linked_site_repeatable_instance_id: linkedSiteInstanceId,
+        });
+      },
+      deleteInstance: async (instanceId) => {
+        await rpcOrThrow('delete_b5_site_instance', {
+          p_report_id: targetReportId,
+          p_b5_repeatable_instance_id: instanceId,
+        });
+      },
+      persistOmitted: persistOmitted
+        ? (instanceId, next, linkedSiteId) => persistOmitted(supabase, instanceId, next, linkedSiteId)
+        : undefined,
+      persistNa: persistNa
+        ? (instanceId, next, linkedSiteId) => persistNa(supabase, instanceId, next, linkedSiteId)
+        : undefined,
+      // Read-only, scoped to this report and B5 instance (whose answers are the
+      // three B5 table datapoints); interpreted exactly as hydration does.
+      readBackFlags: async (instanceId) => {
+        const { data, error } = await supabase
+          .from('disclosure_answer')
+          .select('question_id, value_jsonb')
+          .eq('report_id', targetReportId)
+          .eq('repeatable_instance_id', instanceId);
+        if (error) {
+          console.error('B5 read-back failed', { error, instanceId });
+          throw new Error(error.message ?? JSON.stringify(error));
+        }
+        return interpretB5RowFlags(Array.isArray(data) ? data : []);
+      },
+    };
+  }, []);
+
+  const buildB5RowCallbacks = useCallback((
+    coordinator: B5RowCoordinator,
+    afterReconcile?: (field: string) => Promise<void>,
+  ): B5RowCallbacks => {
+    const isCurrent = () => b5CoordinatorRef.current === coordinator;
+    // Errors are scoped per row AND per field (b5:<rowKey>:<field>): a
+    // successful write clears only its own field's error.
+    const errorKeyOf = (key: string, field: string) => `b5:${key}:${field}`;
+    return {
+      onSaving: (key) => {
+        if (!isCurrent()) return;
+        setB5SavedByRowId((prev) => ({ ...prev, [key]: true }));
+      },
+      onInstanceResolved: (key, instanceId) => {
+        if (!isCurrent()) return;
+        // Same logical row (clientKey kept), so React does not remount it.
+        setB5Rows((prev) => prev.map((r) => (
+          b5RowKey(r) === key && r.id !== instanceId ? { ...r, id: instanceId, clientKey: key } : r
+        )));
+      },
+      onSaved: async (key, field) => {
+        if (!isCurrent()) return;
+        setB5SavedByRowId((prev) => ({ ...prev, [key]: false }));
+        setErrorById((prev) => ({ ...prev, [errorKeyOf(key, field)]: null }));
+        // A throwing refresh is reported via onSyncError; the save stands.
+        await refreshCta();
+        setErrorById((prev) => ({ ...prev, [errorKeyOf(key, 'sync')]: null }));
+      },
+      onError: (key, error, field) => {
+        console.error('B5 row persistence failed', { error, rowKey: key, field });
+        if (!isCurrent()) return;
+        const message = error instanceof Error ? error.message : String(error);
+        setB5SavedByRowId((prev) => ({ ...prev, [key]: false }));
+        setErrorById((prev) => ({ ...prev, [errorKeyOf(key, field)]: message }));
+      },
+      onRevert: (key, field, acceptedValue) => {
+        if (!isCurrent()) return;
+        // Restore the last accepted value of the failed field only.
+        setB5Rows((prev) => prev.map((r) => {
+          if (b5RowKey(r) !== key) return r;
+          if (field === 'site') {
+            const siteId = typeof acceptedValue === 'string' ? acceptedValue : null;
+            const label = siteId ? (b5LinkedSiteOptions.find((opt) => opt.id === siteId)?.label ?? r.linkedSiteLabel) : null;
+            return { ...r, linkedSiteInstanceId: siteId, linkedSiteLabel: label ?? null };
+          }
+          if (field === 'relation') {
+            return { ...r, relationChoice: acceptedValue === 'in' || acceptedValue === 'near' ? acceptedValue : null };
+          }
+          if (field === 'omit') return { ...r, isOmitted: acceptedValue === true };
+          if (field === 'na') return { ...r, isNa: acceptedValue === true };
+          return r;
+        }));
+      },
+      onReconciled: async (_key, field) => {
+        if (!isCurrent()) return;
+        // The failed operation may have changed persistence: refresh the
+        // authoritative CTA and omitted-summary state.
+        await refreshCta();
+        await afterReconcile?.(field);
+      },
+      onUncertain: (key, field, error) => {
+        console.error('B5 state could not be confirmed', { error, rowKey: key, field });
+        if (!isCurrent()) return;
+        setErrorById((prev) => {
+          const current = prev[errorKeyOf(key, field)];
+          return {
+            ...prev,
+            [errorKeyOf(key, field)]: current ? `${current} ${B5_UNCONFIRMED_STATE_MESSAGE}` : B5_UNCONFIRMED_STATE_MESSAGE,
+          };
+        });
+      },
+      onSyncError: (key, field, error) => {
+        // Persistence succeeded; only the follow-up UI / refresh failed.
+        console.error('B5 post-save synchronization failed', { error, rowKey: key, field });
+        if (!isCurrent()) return;
+        setErrorById((prev) => ({ ...prev, [errorKeyOf(key, 'sync')]: B5_SYNC_FAILED_MESSAGE }));
+      },
+      onRemoved: (key) => {
+        if (!isCurrent()) return;
+        setB5Rows((prev) => prev.filter((r) => b5RowKey(r) !== key));
+        setErrorById((prev) => {
+          const next = { ...prev };
+          for (const field of B5_ROW_FIELDS) next[errorKeyOf(key, field)] = null;
+          return next;
+        });
+      },
+    };
+  }, [b5LinkedSiteOptions, refreshCta]);
+
+  // All outstanding field errors of a B5 row, for its existing error line.
+  const getB5RowErrorText = (row: B5SiteRow): string => (
+    b5ErrorTextFor([b5RowKey(row)], (errorKey) => errorById[errorKey])
+  );
+
+  const runB5RowAction = useCallback((
+    row: B5SiteRow,
+    action: B5RowAction,
+    options: {
+      omitAllowed: boolean;
+      persistOmitted: B5StatePersister;
+      persistNa?: B5StatePersister;
+      afterReconcile?: (field: string) => Promise<void>;
+    },
+  ): Promise<boolean> => {
+    if (!reportId) return Promise.resolve(false);
+    const coordinator = getB5Coordinator();
+    return runB5RowActionCore(
+      coordinator,
+      row,
+      action,
+      { omitAllowed: options.omitAllowed },
+      buildB5RowIo(reportId, options.persistOmitted, options.persistNa),
+      buildB5RowCallbacks(coordinator, options.afterReconcile),
+    );
+  }, [buildB5RowCallbacks, buildB5RowIo, getB5Coordinator, reportId]);
+
+  const runB5RowDelete = useCallback((row: B5SiteRow): Promise<boolean> => {
+    const coordinator = getB5Coordinator();
+    // Without a report only an unpersisted draft can be removed (client-side).
+    const io = reportId
+      ? buildB5RowIo(reportId)
+      : { deleteInstance: async () => { throw new Error('Report is not available.'); } };
+    return runB5RowDeleteCore(coordinator, row, io, buildB5RowCallbacks(coordinator));
+  }, [buildB5RowCallbacks, buildB5RowIo, getB5Coordinator, reportId]);
+
   useEffect(() => {
     setSubsidiaryRowCount(1);
     setSubsidiaryUiAnswersByKey({});
@@ -4781,6 +5009,9 @@ export default function VsmeSectionClient() {
           .select('id, sort_order, label, created_at, group_code')
           .eq('report_id', reportId)
           .eq('section_code', 'B1')
+          // P2B.0C: B1 Site rows only (not Subsidiaries, NACE or other groups),
+          // matching the set_b5_site_link validation.
+          .eq('group_code', 'sites')
           .order('sort_order', { ascending: true })
           .order('created_at', { ascending: true })
           .order('id', { ascending: true });
@@ -4949,6 +5180,9 @@ export default function VsmeSectionClient() {
         });
 
         if (!cancelled) {
+          // P2B.0B: idle B5 rows reseed their accepted persistence state from
+          // the freshly hydrated rows; rows with writes in flight keep theirs.
+          b5CoordinatorRef.current?.forgetIdleRows();
           setB5Rows(rows.length > 0 ? rows : [{
             id: `b5-row-${crypto.randomUUID()}`,
             linkedSiteInstanceId: null,
@@ -19107,9 +19341,11 @@ export default function VsmeSectionClient() {
                         isNa: nextNa,
                         ...(nextNa ? { isOmitted: false } : {}),
                       })));
-                      for (const row of rowsSnapshot) {
-                        await saveB5Row(row, { isNa: nextNa, ...(nextNa ? { isOmitted: false } : {}) });
-                      }
+                      // P2B.0B: every row's N/A write is queued synchronously, so no later
+                      // operation on the same rows can overtake it.
+                      await Promise.all(rowsSnapshot.map((row) => (
+                        saveB5Row(row, { isNa: nextNa, ...(nextNa ? { isOmitted: false } : {}) })
+                      )));
                     };
 
                     const linkedSiteLabelById = new Map(b5LinkedSiteOptions.map((opt) => [opt.id, opt.label]));
@@ -19122,7 +19358,9 @@ export default function VsmeSectionClient() {
                     );
                     const b5AllSitesSelected =
                       b5LinkedSiteOptions.length > 0 &&
-                      b5SelectedSiteIds.size >= b5LinkedSiteOptions.length;
+                      // Every valid Site must be selected; unavailable historical
+                      // IDs in b5SelectedSiteIds do not count as occupied Sites.
+                      b5LinkedSiteOptions.every((opt) => b5SelectedSiteIds.has(opt.id));
                     const b5DisableAddSite = b5LinkedSiteOptions.length === 0 || b5AllSitesSelected;
                     const b5AddSiteHelperText =
                       b5LinkedSiteOptions.length === 0
@@ -19291,106 +19529,33 @@ export default function VsmeSectionClient() {
                       }
                     };
 
-                    const saveB5Row = async (row: B5SiteRow, updates: Partial<B5SiteRow>) => {
-                      if (!reportId || !row.id) return;
-                      const rowErrorKey = `b5:${row.id}`;
-                      setB5SavedByRowId((prev) => ({ ...prev, [row.id]: true }));
-                      setErrorById((prev) => ({ ...prev, [rowErrorKey]: null }));
-                      const supabase = createSupabaseBrowserClient();
-                      try {
-                        let resolvedInstanceId = row.id;
-                        if (row.id.startsWith('b5-row-')) {
-                          const createPayload = {
-                            p_report_id: reportId,
-                            p_linked_site_repeatable_instance_id: updates.linkedSiteInstanceId ?? row.linkedSiteInstanceId,
-                          };
-                          const { data: createdId, error: createError } = await supabase.rpc('create_b5_site_instance', createPayload);
-                          if (createError) {
-                            const message = createError.message ?? JSON.stringify(createError);
-                            console.error('B5 create_b5_site_instance failed', { error: createError, payload: createPayload, rowId: row.id });
-                            throw new Error(message);
-                          }
-                          resolvedInstanceId = String(createdId ?? '').trim();
-                          if (!resolvedInstanceId) {
-                            throw new Error('Failed to create B5 instance id');
-                          }
-                          setB5Rows((prev) => prev.map((r) => (
-                            r.id === row.id ? { ...r, id: resolvedInstanceId } : r
-                          )));
-                        }
-
-                        const updatedLinkedSiteId = updates.linkedSiteInstanceId !== undefined
-                          ? updates.linkedSiteInstanceId
-                          : row.linkedSiteInstanceId;
-                        const updatedRelationChoice = updates.relationChoice !== undefined
-                          ? updates.relationChoice
-                          : row.relationChoice;
-                        const updatedArea = updates.area !== undefined ? updates.area : row.area;
-                        const areaText = String(updatedArea ?? '').trim();
-                        const areaNumeric = areaText.length > 0 ? parseFloat(areaText) : null;
-                        const shouldClearRow =
-                          updates.isNa !== true
-                          &&
-                          updates.isOmitted !== true
-                          && !String(updatedLinkedSiteId ?? '').trim()
-                          && !String(updatedRelationChoice ?? '').trim()
-                          && areaText.length === 0;
-                        const params: Record<string, any> = {
-                          p_report_id: reportId,
-                          p_b5_repeatable_instance_id: resolvedInstanceId,
-                          p_linked_site_repeatable_instance_id: shouldClearRow ? null : updatedLinkedSiteId,
-                          p_area_numeric: (updates.isOmitted !== undefined || updates.isNa !== undefined)
-                            ? null
-                            : (shouldClearRow ? null : areaNumeric),
-                          p_relation_choice: (updates.isOmitted !== undefined || updates.isNa !== undefined)
-                            ? null
-                            : (shouldClearRow
-                              ? 'clear'
-                              : (updates.relationChoice !== undefined && updates.relationChoice === null
-                                ? 'clear'
-                                : updatedRelationChoice)),
-                          p_set_omitted: updates.isOmitted === true && b5RowOmitAllowed,
-                          p_clear_row: shouldClearRow,
-                        };
-                        const { error: upsertError } = await supabase.rpc('upsert_b5_repeatable_row', params);
-                        if (upsertError) {
-                          const message = upsertError.message ?? JSON.stringify(upsertError);
-                          console.error('B5 upsert_b5_repeatable_row failed', { error: upsertError, payload: params, rowId: row.id, resolvedInstanceId });
-                          throw new Error(message);
-                        }
-                        if (updates.isOmitted !== undefined) {
-                          await persistB5OmittedState(supabase, resolvedInstanceId, updates.isOmitted === true, updatedLinkedSiteId);
-                        }
-                        if (updates.isNa !== undefined) {
-                          await persistB5NaState(supabase, resolvedInstanceId, updates.isNa === true, updatedLinkedSiteId);
-                        }
-                        setB5SavedByRowId((prev) => ({ ...prev, [row.id]: false, [resolvedInstanceId]: false }));
-                        setErrorById((prev) => ({ ...prev, [rowErrorKey]: null, [`b5:${resolvedInstanceId}`]: null }));
-                        await refreshCta();
-                      } catch (error) {
-                        const message = error instanceof Error ? error.message : String(error);
-                        setB5SavedByRowId((prev) => ({ ...prev, [row.id]: false }));
-                        setErrorById((prev) => ({ ...prev, [rowErrorKey]: message }));
-                        console.error('B5 save row failed', {
-                          error,
-                          rowId: row.id,
-                          updates,
-                        });
-                      }
+                    // P2B.0B: action-specific, serialized persistence (runB5RowAction).
+                    const saveB5Row = (row: B5SiteRow, updates: Partial<B5SiteRow>): Promise<boolean> => {
+                      const action = b5ActionFromUpdates(updates);
+                      if (!action) return Promise.resolve(true);
+                      return runB5RowAction(row, action, {
+                        omitAllowed: b5RowOmitAllowed,
+                        persistOmitted: persistB5OmittedState,
+                        persistNa: persistB5NaState,
+                        afterReconcile: async () => { await syncOmittedSensitiveSummary(); },
+                      });
                     };
 
                     const toggleB5Omitted = async (row: B5SiteRow, nextOmitted: boolean) => {
+                      const rowKey = b5RowKey(row);
                       setB5Rows((prev) => prev.map((r) => (
-                        r.id === row.id
+                        b5RowKey(r) === rowKey
                           ? { ...r, isOmitted: nextOmitted, ...(nextOmitted ? { isNa: false } : {}) }
                           : r
                       )));
+                      // A failed save is reverted by the persistence core (onRevert), unless
+                      // a newer Omit toggle exists for this row.
+                      const saved = await saveB5Row(row, { isOmitted: nextOmitted });
+                      if (!saved) return;
                       try {
-                        await saveB5Row(row, { isOmitted: nextOmitted });
                         await syncOmittedSensitiveSummary();
                       } catch (error) {
                         console.error('B5 toggle omitted failed', error);
-                        setB5Rows((prev) => prev.map((r) => (r.id === row.id ? { ...r, isOmitted: !nextOmitted } : r)));
                       }
                     };
 
@@ -19408,10 +19573,12 @@ export default function VsmeSectionClient() {
                           );
                         });
                         if (hasEmptyDraft) return prev;
+                        const draftId = `b5-row-${crypto.randomUUID()}`;
                         return [
                           ...prev,
                           {
-                            id: `b5-row-${crypto.randomUUID()}`,
+                            id: draftId,
+                            clientKey: draftId,
                             linkedSiteInstanceId: null,
                             linkedSiteLabel: null,
                             relationChoice: null,
@@ -19423,35 +19590,9 @@ export default function VsmeSectionClient() {
                       });
                     };
 
-                    const deleteB5Row = async (rowId: string) => {
-                      const row = b5Rows.find((r) => r.id === rowId);
-                      if (!row) return;
-                      if (!isUuid(String(row.id ?? '').trim())) {
-                        setB5Rows((prev) => prev.filter((r) => r.id !== rowId));
-                        return;
-                      }
-                      if (reportId) {
-                        const supabase = createSupabaseBrowserClient();
-                        const deletePayload = {
-                          p_report_id: reportId,
-                          p_b5_repeatable_instance_id: row.id,
-                        };
-                        try {
-                          const { error: deleteError } = await supabase.rpc('delete_b5_site_instance', deletePayload);
-                          if (deleteError) {
-                            const message = deleteError.message ?? JSON.stringify(deleteError);
-                            console.error('B5 delete_b5_site_instance failed', { error: deleteError, payload: deletePayload, rowId });
-                            throw new Error(message);
-                          }
-                          setB5Rows((prev) => prev.filter((r) => r.id !== rowId));
-                          setErrorById((prev) => ({ ...prev, [`b5:${row.id}`]: null }));
-                          await refreshCta();
-                        } catch (error) {
-                          const message = error instanceof Error ? error.message : String(error);
-                          setErrorById((prev) => ({ ...prev, [`b5:${row.id}`]: message }));
-                          console.error('B5 delete row failed', { error, rowId: row.id });
-                        }
-                      }
+                    // P2B.0B: safe deletion (resolves pending creation, blocks resurrection).
+                    const deleteB5Row = async (row: B5SiteRow) => {
+                      await runB5RowDelete(row);
                     };
 
                     // B5 redesign (xl): the whole Biodiversity-Sensitive Sites card is the
@@ -19540,9 +19681,16 @@ export default function VsmeSectionClient() {
                                       return !selectedInOtherRows.has(opt.id);
                                     });
                                     const rowHasNoAvailableSites = rowSiteOptions.length === 0;
+                                    // A persisted link to an ID that is no longer a B1 Site option (removed
+                                    // site or historical non-Site link): shown as this row's own selected
+                                    // option so it can be explicitly unlinked or replaced; never corrected
+                                    // automatically and never added to the shared Site options.
+                                    const rowLinkedSiteId = String(row.linkedSiteInstanceId ?? '').trim();
+                                    const rowLinkedSiteUnavailable = rowLinkedSiteId.length > 0
+                                      && !b5LinkedSiteOptions.some((opt) => opt.id === rowLinkedSiteId);
 
                                     return (
-                                    <tr key={row.id} className={[
+                                    <tr key={b5RowKey(row)} className={[
                                       'align-middle transition-colors',
                                       row.isOmitted ? 'bg-amber-50/40' : 'hover:bg-gray-50',
                                     ].join(' ')}>
@@ -19560,13 +19708,16 @@ export default function VsmeSectionClient() {
                                             onChange={(e) => {
                                               const nextId = String(e.target.value ?? '').trim() || null;
                                               const nextLabel = nextId ? (linkedSiteLabelById.get(nextId) ?? row.linkedSiteLabel) : null;
-                                              setB5Rows((prev) => prev.map((r) => r.id === row.id ? { ...r, linkedSiteInstanceId: nextId, linkedSiteLabel: nextLabel ?? null } : r));
+                                              setB5Rows((prev) => prev.map((r) => b5RowKey(r) === b5RowKey(row) ? { ...r, linkedSiteInstanceId: nextId, linkedSiteLabel: nextLabel ?? null } : r));
                                               void saveB5Row(row, { linkedSiteInstanceId: nextId, linkedSiteLabel: nextLabel ?? null });
                                             }}
-                                            disabled={row.isOmitted || b5LinkedSiteOptions.length === 0 || rowHasNoAvailableSites}
+                                            disabled={row.isOmitted || (!rowLinkedSiteUnavailable && (b5LinkedSiteOptions.length === 0 || rowHasNoAvailableSites))}
                                             className="w-full px-2 py-1 border border-gray-300 rounded text-xs focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-gray-50 disabled:text-gray-500 xl:h-9 xl:rounded-[6px] xl:border-[#86908A] xl:bg-white xl:px-3 xl:text-[14px] xl:disabled:bg-gray-50"
                                           >
-                                            <option value="">{rowHasNoAvailableSites ? 'No available sites' : 'Select site'}</option>
+                                            <option value="">{rowHasNoAvailableSites && !rowLinkedSiteUnavailable ? 'No available sites' : 'Select site'}</option>
+                                            {rowLinkedSiteUnavailable ? (
+                                              <option value={rowLinkedSiteId} disabled>Previously linked site unavailable</option>
+                                            ) : null}
                                             {rowSiteOptions.map((opt) => (
                                               <option key={opt.id} value={opt.id}>{opt.label}</option>
                                             ))}
@@ -19580,7 +19731,7 @@ export default function VsmeSectionClient() {
                                             value={row.area ?? ''}
                                             onChange={(e) => {
                                               const newArea = e.target.value;
-                                              setB5Rows((prev) => prev.map((r) => r.id === row.id ? { ...r, area: newArea } : r));
+                                              setB5Rows((prev) => prev.map((r) => b5RowKey(r) === b5RowKey(row) ? { ...r, area: newArea } : r));
                                               void saveB5Row(row, { area: newArea });
                                             }}
                                             disabled={row.isOmitted}
@@ -19592,7 +19743,7 @@ export default function VsmeSectionClient() {
                                             value={row.relationChoice ?? ''}
                                             onChange={(e) => {
                                               const newChoice = e.target.value as 'in' | 'near' | null;
-                                              setB5Rows((prev) => prev.map((r) => r.id === row.id ? { ...r, relationChoice: newChoice || null } : r));
+                                              setB5Rows((prev) => prev.map((r) => b5RowKey(r) === b5RowKey(row) ? { ...r, relationChoice: newChoice || null } : r));
                                               void saveB5Row(row, { relationChoice: newChoice || null });
                                             }}
                                             disabled={row.isOmitted}
@@ -19611,7 +19762,7 @@ export default function VsmeSectionClient() {
                                             <button
                                               type="button"
                                               onClick={() => {
-                                                void deleteB5Row(row.id);
+                                                void deleteB5Row(row);
                                               }}
                                               aria-label="Delete row"
                                               title="Delete row"
@@ -19633,7 +19784,7 @@ export default function VsmeSectionClient() {
                                           <button
                                             type="button"
                                             onClick={() => {
-                                              setB5OpenRowMenuId((current) => (current === row.id ? null : row.id));
+                                              setB5OpenRowMenuId((current) => (current === b5RowKey(row) ? null : b5RowKey(row)));
                                             }}
                                             className="group inline-flex h-6 w-6 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700 xl:h-7 xl:w-7"
                                             aria-label="Row options"
@@ -19645,7 +19796,7 @@ export default function VsmeSectionClient() {
                                               <span className="h-1 w-1 rounded-full bg-current" />
                                             </span>
                                           </button>
-                                          {b5OpenRowMenuId === row.id ? (
+                                          {b5OpenRowMenuId === b5RowKey(row) ? (
                                             <div className="absolute right-0 top-8 z-50 min-w-[220px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg text-left">
                                               <OmitMenuAction
                                                 allowed={b5RowOmitAllowed}
@@ -19658,9 +19809,9 @@ export default function VsmeSectionClient() {
                                             </div>
                                           ) : null}
                                         </div>
-                                        {errorById[`b5:${row.id}`] ? (
-                                          <div className="mt-1 text-[11px] text-red-600" title={errorById[`b5:${row.id}`] ?? undefined}>
-                                            {errorById[`b5:${row.id}`]}
+                                        {getB5RowErrorText(row) ? (
+                                          <div className="mt-1 text-[11px] text-red-600" title={getB5RowErrorText(row)}>
+                                            {getB5RowErrorText(row)}
                                           </div>
                                         ) : null}
                                       </td>
@@ -19696,7 +19847,16 @@ export default function VsmeSectionClient() {
                             </div>
                           </>
                         ) : (
-                          <div className="px-1 py-2 text-sm font-medium text-gray-700">Marked as Not applicable (answer preserved)</div>
+                          <>
+                            <div className="px-1 py-2 text-sm font-medium text-gray-700">Marked as Not applicable (answer preserved)</div>
+                            {/* Rows are hidden while the table is N/A: their outstanding
+                                errors (e.g. a failed N/A removal) stay visible here. */}
+                            {b5ErrorTextFor(b5Rows.map((r) => b5RowKey(r)), (errorKey) => errorById[errorKey]) ? (
+                              <div className="px-1 mt-1 text-[11px] text-red-600">
+                                {b5ErrorTextFor(b5Rows.map((r) => b5RowKey(r)), (errorKey) => errorById[errorKey])}
+                              </div>
+                            ) : null}
+                          </>
                         )}
                       </div>
                     );
@@ -21919,92 +22079,22 @@ export default function VsmeSectionClient() {
                           }
                         }
                       };
-                      const saveB5Row = async (row: B5SiteRow, updates: Partial<B5SiteRow>) => {
-                        if (!reportId || !row.id) return;
-                        const rowErrorKey = `b5:${row.id}`;
-                        setB5SavedByRowId((prev) => ({ ...prev, [row.id]: true }));
-                        setErrorById((prev) => ({ ...prev, [rowErrorKey]: null }));
-                        const supabase = createSupabaseBrowserClient();
-                        try {
-                          let resolvedInstanceId = row.id;
-                          if (row.id.startsWith('b5-row-')) {
-                            const createPayload = {
-                              p_report_id: reportId,
-                              p_linked_site_repeatable_instance_id: updates.linkedSiteInstanceId ?? row.linkedSiteInstanceId,
-                            };
-                            const { data: createdId, error: createError } = await supabase.rpc('create_b5_site_instance', createPayload);
-                            if (createError) {
-                              const message = createError.message ?? JSON.stringify(createError);
-                              console.error('B5 create_b5_site_instance failed', { error: createError, payload: createPayload, rowId: row.id });
-                              throw new Error(message);
-                            }
-                            resolvedInstanceId = String(createdId ?? '').trim();
-                            if (!resolvedInstanceId) {
-                              throw new Error('Failed to create B5 instance id');
-                            }
-                            setB5Rows((prev) => prev.map((r) => (
-                              r.id === row.id ? { ...r, id: resolvedInstanceId } : r
-                            )));
-                          }
-                          const updatedLinkedSiteId = updates.linkedSiteInstanceId !== undefined
-                            ? updates.linkedSiteInstanceId
-                            : row.linkedSiteInstanceId;
-                          const updatedRelationChoice = updates.relationChoice !== undefined
-                            ? updates.relationChoice
-                            : row.relationChoice;
-                          const updatedArea = updates.area !== undefined ? updates.area : row.area;
-                          const areaText = String(updatedArea ?? '').trim();
-                          const areaNumeric = areaText.length > 0 ? parseFloat(areaText) : null;
-                          const shouldClearRow =
-                            updates.isOmitted !== true
-                            && !String(updatedLinkedSiteId ?? '').trim()
-                            && !String(updatedRelationChoice ?? '').trim()
-                            && areaText.length === 0;
-                          const params: Record<string, any> = {
-                            p_report_id: reportId,
-                            p_b5_repeatable_instance_id: resolvedInstanceId,
-                            p_linked_site_repeatable_instance_id: shouldClearRow ? null : updatedLinkedSiteId,
-                            p_area_numeric: updates.isOmitted !== undefined
-                              ? null
-                              : (shouldClearRow ? null : areaNumeric),
-                            p_relation_choice: updates.isOmitted !== undefined
-                              ? null
-                              : (shouldClearRow
-                                ? 'clear'
-                                : (updates.relationChoice !== undefined && updates.relationChoice === null
-                                  ? 'clear'
-                                  : updatedRelationChoice)),
-                            p_set_omitted: updates.isOmitted === true && b5RowOmitAllowed,
-                            p_clear_row: shouldClearRow,
-                          };
-                          const { error: upsertError } = await supabase.rpc('upsert_b5_repeatable_row', params);
-                          if (upsertError) {
-                            const message = upsertError.message ?? JSON.stringify(upsertError);
-                            console.error('B5 upsert_b5_repeatable_row failed', { error: upsertError, payload: params, rowId: row.id, resolvedInstanceId });
-                            throw new Error(message);
-                          }
-                          if (updates.isOmitted !== undefined) {
-                            await persistB5OmittedState(supabase, resolvedInstanceId, updates.isOmitted === true, updatedLinkedSiteId);
-                          }
-                          setB5SavedByRowId((prev) => ({ ...prev, [row.id]: false, [resolvedInstanceId]: false }));
-                          setErrorById((prev) => ({ ...prev, [rowErrorKey]: null, [`b5:${resolvedInstanceId}`]: null }));
-                          await refreshCta();
-                        } catch (error) {
-                          const message = error instanceof Error ? error.message : String(error);
-                          setB5SavedByRowId((prev) => ({ ...prev, [row.id]: false }));
-                          setErrorById((prev) => ({ ...prev, [rowErrorKey]: message }));
-                          console.error('B5 save row failed', {
-                            error,
-                            rowId: row.id,
-                            updates,
-                          });
-                        }
+                      // P2B.0B: action-specific, serialized persistence (runB5RowAction);
+                      // this legacy renderer has no table-level N/A.
+                      const saveB5Row = (row: B5SiteRow, updates: Partial<B5SiteRow>): Promise<boolean> => {
+                        const action = b5ActionFromUpdates(updates);
+                        if (!action) return Promise.resolve(true);
+                        return runB5RowAction(row, action, {
+                          omitAllowed: b5RowOmitAllowed,
+                          persistOmitted: persistB5OmittedState,
+                          afterReconcile: async () => { await syncOmittedSensitiveSummary(); },
+                        });
                       };
 
                       const toggleB5Omitted = async (row: B5SiteRow, nextOmitted: boolean) => {
                         try {
-                          await saveB5Row(row, { isOmitted: nextOmitted });
-                          await syncOmittedSensitiveSummary();
+                          const saved = await saveB5Row(row, { isOmitted: nextOmitted });
+                          if (saved) await syncOmittedSensitiveSummary();
                         } catch (error) {
                           console.error('B5 toggle omitted failed', error);
                         }
@@ -22024,10 +22114,12 @@ export default function VsmeSectionClient() {
                             );
                           });
                           if (hasEmptyDraft) return prev;
+                          const draftId = `b5-row-${crypto.randomUUID()}`;
                           return [
                             ...prev,
                             {
-                              id: `b5-row-${crypto.randomUUID()}`,
+                              id: draftId,
+                              clientKey: draftId,
                               linkedSiteInstanceId: null,
                               linkedSiteLabel: null,
                               relationChoice: null,
@@ -22038,35 +22130,9 @@ export default function VsmeSectionClient() {
                         });
                       };
 
-                      const deleteB5Row = async (rowId: string) => {
-                        const row = b5Rows.find((r) => r.id === rowId);
-                        if (!row) return;
-                        if (!isUuid(String(row.id ?? '').trim())) {
-                          setB5Rows((prev) => prev.filter((r) => r.id !== rowId));
-                          return;
-                        }
-                        if (reportId) {
-                          const supabase = createSupabaseBrowserClient();
-                          const deletePayload = {
-                            p_report_id: reportId,
-                            p_b5_repeatable_instance_id: row.id,
-                          };
-                          try {
-                            const { error: deleteError } = await supabase.rpc('delete_b5_site_instance', deletePayload);
-                            if (deleteError) {
-                              const message = deleteError.message ?? JSON.stringify(deleteError);
-                              console.error('B5 delete_b5_site_instance failed', { error: deleteError, payload: deletePayload, rowId });
-                              throw new Error(message);
-                            }
-                            setB5Rows((prev) => prev.filter((r) => r.id !== rowId));
-                            setErrorById((prev) => ({ ...prev, [`b5:${row.id}`]: null }));
-                            await refreshCta();
-                          } catch (error) {
-                            const message = error instanceof Error ? error.message : String(error);
-                            setErrorById((prev) => ({ ...prev, [`b5:${row.id}`]: message }));
-                            console.error('B5 delete row failed', { error, rowId: row.id });
-                          }
-                        }
+                      // P2B.0B: safe deletion (resolves pending creation, blocks resurrection).
+                      const deleteB5Row = async (row: B5SiteRow) => {
+                        await runB5RowDelete(row);
                       };
 
                       const b5TableBlock = b5Loading ? (
@@ -22094,7 +22160,7 @@ export default function VsmeSectionClient() {
                               </thead>
                               <tbody>
                                 {b5Rows.map((row) => (
-                                  <tr key={row.id} className={[
+                                  <tr key={b5RowKey(row)} className={[
                                     'align-middle transition-colors',
                                     row.isOmitted ? 'bg-amber-50/40' : 'hover:bg-gray-50',
                                   ].join(' ')}>
@@ -22111,7 +22177,7 @@ export default function VsmeSectionClient() {
                                           value={row.area ?? ''}
                                           onChange={(e) => {
                                             const newArea = e.target.value;
-                                            setB5Rows((prev) => prev.map((r) => r.id === row.id ? { ...r, area: newArea } : r));
+                                            setB5Rows((prev) => prev.map((r) => b5RowKey(r) === b5RowKey(row) ? { ...r, area: newArea } : r));
                                             void saveB5Row(row, { area: newArea });
                                           }}
                                           disabled={row.isOmitted}
@@ -22127,7 +22193,7 @@ export default function VsmeSectionClient() {
                                           value={row.relationChoice ?? ''}
                                           onChange={(e) => {
                                             const newChoice = e.target.value as 'in' | 'near' | null;
-                                            setB5Rows((prev) => prev.map((r) => r.id === row.id ? { ...r, relationChoice: newChoice || null } : r));
+                                            setB5Rows((prev) => prev.map((r) => b5RowKey(r) === b5RowKey(row) ? { ...r, relationChoice: newChoice || null } : r));
                                             void saveB5Row(row, { relationChoice: newChoice || null });
                                           }}
                                           disabled={row.isOmitted}
@@ -22148,7 +22214,7 @@ export default function VsmeSectionClient() {
                                           <button
                                             type="button"
                                             onClick={() => {
-                                              void deleteB5Row(row.id);
+                                              void deleteB5Row(row);
                                             }}
                                             className="rounded border border-red-200 px-1.5 py-1 text-[11px] font-medium text-red-600 hover:bg-red-50 whitespace-nowrap"
                                           >
@@ -22158,7 +22224,7 @@ export default function VsmeSectionClient() {
                                         <button
                                           type="button"
                                           onClick={() => {
-                                            setB5OpenRowMenuId((current) => (current === row.id ? null : row.id));
+                                            setB5OpenRowMenuId((current) => (current === b5RowKey(row) ? null : b5RowKey(row)));
                                           }}
                                           className="group inline-flex h-6 w-6 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700"
                                           aria-label="Row options"
@@ -22169,7 +22235,7 @@ export default function VsmeSectionClient() {
                                             <span className="h-1 w-1 rounded-full bg-current" />
                                           </span>
                                         </button>
-                                        {b5OpenRowMenuId === row.id ? (
+                                        {b5OpenRowMenuId === b5RowKey(row) ? (
                                           <div className="absolute right-0 top-8 z-50 min-w-[220px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg text-left">
                                             <OmitMenuAction
                                               allowed={b5RowOmitAllowed}
@@ -22183,9 +22249,9 @@ export default function VsmeSectionClient() {
                                           </div>
                                         ) : null}
                                       </div>
-                                      {errorById[`b5:${row.id}`] ? (
-                                        <div className="mt-1 text-[11px] text-red-600" title={errorById[`b5:${row.id}`] ?? undefined}>
-                                          {errorById[`b5:${row.id}`]}
+                                      {getB5RowErrorText(row) ? (
+                                        <div className="mt-1 text-[11px] text-red-600" title={getB5RowErrorText(row)}>
+                                          {getB5RowErrorText(row)}
                                         </div>
                                       ) : null}
                                     </td>
