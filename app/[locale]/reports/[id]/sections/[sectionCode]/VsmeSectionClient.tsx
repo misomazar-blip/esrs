@@ -24,6 +24,42 @@ import {
 } from '@/lib/numericAnswerCommit';
 import type { NumericSaveOutcome } from '@/lib/numericAnswerCommit';
 import {
+  ENERGY_BREAKDOWN_PRESENT_MESSAGE,
+  ENERGY_INCONSISTENT_MESSAGE,
+  ENERGY_TARGET_KEYS,
+  ENERGY_UNCONFIRMED_MESSAGE,
+  ENERGY_UNRESOLVED_VALUE_MESSAGE,
+  buildEnergyState,
+  computeColumnTotal,
+  computeGrandTotal,
+  computeRowTotal,
+  deriveEnergyUiModes,
+  energyCellInputText,
+  energyCellKey,
+  energyCommitOutcome,
+  energyDatapointFor,
+  energyIssueMessage,
+  energyWriteMethod,
+  formatEnergyValue,
+  isBreakdownEmpty,
+  planEnergyCommitFeedback,
+  planEnergyRecalculation,
+  planEnergyRecoveryFeedback,
+  runEnergyCommitOperation,
+  runEnergyRecoveryOperation,
+} from '@/lib/vsme/b3EnergyBreakdown';
+import type {
+  EnergyDrafts,
+  EnergyField,
+  EnergyIssue,
+  EnergyOperationResult,
+  EnergyRecovery,
+  EnergyRowKey,
+  EnergyState,
+  EnergyTargetKey,
+  EnergyWrite,
+} from '@/lib/vsme/b3EnergyBreakdown';
+import {
   B5_ROW_FIELDS,
   B5_SYNC_FAILED_MESSAGE,
   B5_UNCONFIRMED_STATE_MESSAGE,
@@ -1016,6 +1052,14 @@ type SaveAnswerFn = (
   options?: SaveAnswerOptions,
 ) => Promise<NumericSaveOutcome>;
 type NumericFieldFeedback = { kind: 'invalid' | 'sync'; message: string };
+// P4A.1 B3 Energy: catalog questions by Energy target, and read-back rows.
+type EnergyQuestionMap = Partial<Record<EnergyTargetKey, { question_id?: unknown; answer_type?: unknown }>>;
+type EnergyAnswerRow = {
+  question_id?: unknown;
+  value_text?: string | null;
+  value_numeric?: number | null;
+  value_jsonb?: Record<string, unknown> | null;
+};
 
 type LocalAnswer = {
   value_text?: string;
@@ -2104,23 +2148,22 @@ export default function VsmeSectionClient() {
   const [openQuestionOptionsId, setOpenQuestionOptionsId] = useState<string | null>(null);
   const [pendingSensitiveConfirmById, setPendingSensitiveConfirmById] = useState<Record<string, boolean>>({});
   const [naRemovedInfoById, setNaRemovedInfoById] = useState<Record<string, boolean>>({});
-  const [b3TotalEnergyUserInteracted, setB3TotalEnergyUserInteracted] = useState(false);
-  const [b3EnergyBreakdownValues, setB3EnergyBreakdownValues] = useState<
-    Record<'electricity_purchased' | 'self_generated_electricity' | 'fuels', { renewable: string; nonRenewable: string; total: string }>
-  >({
-    electricity_purchased: { renewable: '', nonRenewable: '', total: '' },
-    self_generated_electricity: { renewable: '', nonRenewable: '', total: '' },
-    fuels: { renewable: '', nonRenewable: '', total: '' },
-  });
-  const b3EnergyBreakdownValuesRef = useRef(b3EnergyBreakdownValues);
-  const b3DetailPersistTimeoutsRef = useRef<
-    Record<'electricity_purchased' | 'self_generated_electricity' | 'fuels', number | null>
-  >({
-    electricity_purchased: null,
-    self_generated_electricity: null,
-    fuels: null,
-  });
-  const b3HydrationDoneRef = useRef(false);
+  // P4A.1: Energy mode detection no longer depends on this session-only flag
+  // (accepted state decides, see deriveEnergyUiModes); the existing setters
+  // in other renderers are kept unchanged.
+  const [, setB3TotalEnergyUserInteracted] = useState(false);
+  // P4A.1 B3 Energy breakdown: accepted values are derived from answersById
+  // (persisted answers only); drafts and field errors use the shared numeric
+  // draft maps below, keyed by each input's own question. Card-level issues
+  // (incomplete / unconfirmed save) are kept per report; the ref is read by
+  // queued operations when they run.
+  const [energyIssueByReport, setEnergyIssueByReport] = useState<Record<string, EnergyIssue>>({});
+  const energyIssueByReportRef = useRef<Record<string, EnergyIssue>>({});
+  const [energyRecoveryRunningFor, setEnergyRecoveryRunningFor] = useState<string | null>(null);
+  // Latest rendered accepted answers and Energy questions, for queued Energy
+  // operations (assigned during render, like saveAnswerRef).
+  const answersByIdRef = useRef<Record<string, LocalAnswer>>({});
+  const energyQuestionsRef = useRef<EnergyQuestionMap>({});
   const b4RowsHydratedRef = useRef(false);
   const b7RowsHydratedRef = useRef(false);
   const b7DerivedTotalsReconcilingRef = useRef(false);
@@ -5824,36 +5867,6 @@ export default function VsmeSectionClient() {
     })();
   }, [answersById, b7MaterialDraftRows, normalizedSectionCode, refreshB7MaterialDerivedTotalsAnswers, reportId, sectionQuestions, syncB7MaterialDerivedTotalsOmittedState]);
 
-  useEffect(() => {
-    b3EnergyBreakdownValuesRef.current = b3EnergyBreakdownValues;
-  }, [b3EnergyBreakdownValues]);
-
-  useEffect(() => {
-    if (normalizedSectionCode === 'B3') return;
-
-    for (const timeoutId of Object.values(b3DetailPersistTimeoutsRef.current)) {
-      if (timeoutId !== null) {
-        window.clearTimeout(timeoutId);
-      }
-    }
-
-    b3DetailPersistTimeoutsRef.current = {
-      electricity_purchased: null,
-      self_generated_electricity: null,
-      fuels: null,
-    };
-  }, [normalizedSectionCode]);
-
-  useEffect(() => {
-    return () => {
-      for (const timeoutId of Object.values(b3DetailPersistTimeoutsRef.current)) {
-        if (timeoutId !== null) {
-          window.clearTimeout(timeoutId);
-        }
-      }
-    };
-  }, []);
-
   // Load report header info + all questions (for report-wide stats + sections aggregates)
   useEffect(() => {
     if (!reportId) return;
@@ -8688,71 +8701,6 @@ export default function VsmeSectionClient() {
     return { plan };
   }, [normalizedSectionCode, sectionRenderModel, b3ComputedTotalsModel, b3QuestionsByDatapoint]);
 
-  // Hydrate B3 energy table values from persisted answers (initial load only)
-  useEffect(() => {
-    // Only hydrate once per B3 session, and only when data is available
-    if (normalizedSectionCode !== 'B3' || b3HydrationDoneRef.current || Object.keys(answersById).length === 0 || !b3QuestionsByDatapoint.size) {
-      return;
-    }
-
-    b3HydrationDoneRef.current = true;
-
-    const datapointMapping = {
-      electricity_purchased: {
-        renewable: 'EnergyConsumptionFromElectricity_RenewableEnergyMember',
-        nonRenewable: 'EnergyConsumptionFromElectricity_NonRenewableEnergyMember',
-        total: 'EnergyConsumptionFromElectricity',
-      },
-      self_generated_electricity: {
-        renewable: 'EnergyConsumptionFromSelfGeneratedElectricity_RenewableEnergyMember',
-        nonRenewable: 'EnergyConsumptionFromSelfGeneratedElectricity_NonRenewableEnergyMember',
-        total: 'EnergyConsumptionFromSelfGeneratedElectricity',
-      },
-      fuels: {
-        renewable: 'EnergyConsumptionFromFuels_RenewableEnergyMember',
-        nonRenewable: 'EnergyConsumptionFromFuels_NonRenewableEnergyMember',
-        total: 'EnergyConsumptionFromFuels',
-      },
-    } as const;
-
-    const updatedValues = { ...b3EnergyBreakdownValues };
-
-    for (const rowKey of ['electricity_purchased', 'self_generated_electricity', 'fuels'] as const) {
-      const mapping = datapointMapping[rowKey];
-
-      // Hydrate renewable (only if currently empty)
-      const renewableQ = b3QuestionsByDatapoint.get(String(mapping.renewable).trim().toUpperCase());
-      if (renewableQ && String(updatedValues[rowKey].renewable ?? '').trim() === '') {
-        const qId = String(renewableQ.question_id ?? '').trim();
-        if (qId && answersById[qId]) {
-          updatedValues[rowKey].renewable = String(answersById[qId].value_text ?? '');
-        }
-      }
-
-      // Hydrate nonRenewable (only if currently empty)
-      const nonRenewableQ = b3QuestionsByDatapoint.get(String(mapping.nonRenewable).trim().toUpperCase());
-      if (nonRenewableQ && String(updatedValues[rowKey].nonRenewable ?? '').trim() === '') {
-        const qId = String(nonRenewableQ.question_id ?? '').trim();
-        if (qId && answersById[qId]) {
-          updatedValues[rowKey].nonRenewable = String(answersById[qId].value_text ?? '');
-        }
-      }
-
-      // Hydrate total (only if currently empty)
-      const totalQ = b3QuestionsByDatapoint.get(String(mapping.total).trim().toUpperCase());
-      if (totalQ && String(updatedValues[rowKey].total ?? '').trim() === '') {
-        const qId = String(totalQ.question_id ?? '').trim();
-        if (qId && answersById[qId]) {
-          updatedValues[rowKey].total = String(answersById[qId].value_numeric ?? '');
-        }
-      }
-    }
-
-    setB3EnergyBreakdownValues(updatedValues);
-    b3EnergyBreakdownValuesRef.current = updatedValues;
-
-  }, [normalizedSectionCode, b3QuestionsByDatapoint]);
-
   useEffect(() => {
     if (!reportId) return;
 
@@ -8807,16 +8755,31 @@ export default function VsmeSectionClient() {
     };
   }, [reportId, templateCurrencyValue, normalizeCurrency]);
 
-  const clearAnswer = async (questionId: string) => {
-    if (!reportId) return;
+  // Delete-row clear (used by the B3 Energy breakdown members and row totals).
+  // P4A.1: reports its actual outcome -- the database delete separately from
+  // the later refresh -- and, for an operation admitted for a report
+  // (numericCommit), never deletes in another report and updates the view
+  // only while that report is still active (same guard as saveAnswer).
+  const clearAnswer = async (
+    questionId: string,
+    options?: { numericCommit?: { reportId: string } },
+  ): Promise<NumericSaveOutcome> => {
+    if (!reportId) return { status: 'not_saved' };
+    const numericCommit = options?.numericCommit;
+    if (numericCommit && numericCommit.reportId !== reportId) return { status: 'skipped' };
+    const ui = reportScopedUpdate(numericCommit?.reportId, () => reportIdRef.current);
+    const followUpGuard = numericCommit ? () => reportIdRef.current === numericCommit.reportId : undefined;
 
     const currentQuestion = (allQuestions as any[]).find(
       (q: any) => String(q?.question_id ?? '') === questionId,
     );
 
-    setSavingById((prev) => ({ ...prev, [questionId]: true }));
-    setErrorById((prev) => ({ ...prev, [questionId]: null }));
+    ui(() => {
+      setSavingById((prev) => ({ ...prev, [questionId]: true }));
+      setErrorById((prev) => ({ ...prev, [questionId]: null }));
+    });
 
+    let deleteSucceeded = false;
     try {
       const supabase = createSupabaseBrowserClient();
       const { error: deleteError } = await supabase
@@ -8825,52 +8788,62 @@ export default function VsmeSectionClient() {
         .eq('report_id', reportId)
         .eq('question_id', questionId);
       if (deleteError) throw deleteError;
+      deleteSucceeded = true;
 
-      setAnswersById((prev) => ({
-        ...prev,
-        [questionId]: {
-          ...(prev[questionId] ?? {}),
-          value_text: '',
-          value_numeric: '',
-          value_date: '',
-          value_boolean: null,
-          na: false,
-        },
-      }));
-      setAllQuestions((prev) =>
-        prev.map((q: any) => {
-          if (String(q?.question_id ?? '') !== questionId) return q;
-          const currentJson = (q?.value_jsonb ?? {}) as any;
-          const nextJson = { ...currentJson };
-          delete nextJson.na;
-          return {
-            ...q,
+      // The row (and with it any metadata) no longer exists.
+      ui(() => {
+        setAnswersById((prev) => ({
+          ...prev,
+          [questionId]: {
+            ...(prev[questionId] ?? {}),
             value_text: '',
             value_numeric: '',
             value_date: '',
             value_boolean: null,
-            value_jsonb: Object.keys(nextJson).length > 0 ? nextJson : {},
-          };
-        }),
-      );
-      await maybeRecalculateB8TemporaryContracts(currentQuestion);
-      await maybeRecalculateB9AccidentRate(currentQuestion);
-      await refreshCta();
-      setSavingById((prev) => ({ ...prev, [questionId]: false }));
-      setSavedAtById((prev) => ({ ...prev, [questionId]: Date.now() }));
-      setTimeout(() => {
-        setSavedAtById((prev) => {
-          if ((prev[questionId] ?? 0) === 0) return prev;
-          const next = { ...prev };
-          if (Date.now() - (next[questionId] ?? 0) >= 1500) delete next[questionId];
-          return next;
-        });
-      }, 1500);
+            na: false,
+            omitted_sensitive: false,
+          },
+        }));
+        setAllQuestions((prev) =>
+          prev.map((q: any) => {
+            if (String(q?.question_id ?? '') !== questionId) return q;
+            return {
+              ...q,
+              value_text: '',
+              value_numeric: '',
+              value_date: '',
+              value_boolean: null,
+              value_jsonb: {},
+            };
+          }),
+        );
+      });
+      await maybeRecalculateB8TemporaryContracts(currentQuestion, followUpGuard);
+      await maybeRecalculateB9AccidentRate(currentQuestion, followUpGuard);
+      const ctaRefreshed = numericCommit ? await refreshCta(numericCommit.reportId) : await refreshCta();
+      if (!numericCommit || reportIdRef.current === numericCommit.reportId) {
+        setSavingById((prev) => ({ ...prev, [questionId]: false }));
+        setSavedAtById((prev) => ({ ...prev, [questionId]: Date.now() }));
+        setTimeout(() => {
+          setSavedAtById((prev) => {
+            if ((prev[questionId] ?? 0) === 0) return prev;
+            const next = { ...prev };
+            if (Date.now() - (next[questionId] ?? 0) >= 1500) delete next[questionId];
+            return next;
+          });
+        }, 1500);
+      }
+      return ctaRefreshed === false ? { status: 'saved_sync_failed' } : { status: 'saved' };
     } catch (e: any) {
-      setSavingById((prev) => ({ ...prev, [questionId]: false }));
-      setErrorById((prev) => ({ ...prev, [questionId]: e?.message ?? 'Clear failed' }));
+      ui(() => {
+        setSavingById((prev) => ({ ...prev, [questionId]: false }));
+        if (!deleteSucceeded) setErrorById((prev) => ({ ...prev, [questionId]: e?.message ?? 'Clear failed' }));
+      });
+      return deleteSucceeded ? { status: 'saved_sync_failed' } : { status: 'not_saved' };
     }
   };
+  const clearAnswerRef = useRef<typeof clearAnswer | null>(null);
+  clearAnswerRef.current = clearAnswer;
 
   const saveAnswer: SaveAnswerFn = async (questionId, answerType, value, options) => {
     if (!reportId) return { status: 'not_saved' };
@@ -9321,7 +9294,15 @@ export default function VsmeSectionClient() {
     const key = NumericCommitCoordinator.key(reportId, questionId);
     setNumericDraftByKey((prev) => ({ ...prev, [key]: text }));
   };
-  const commitNumericDraft = (questionId: string, answerType: string, rawText: string) => {
+  const commitNumericDraft = (
+    questionId: string,
+    answerType: string,
+    rawText: string,
+    // P4A.1 (B3 Energy manual total only): evaluated when the queued commit
+    // RUNS; a returned message refuses the write and is shown as the field's
+    // error. Every other caller passes nothing (unchanged behaviour).
+    guard?: () => string | null,
+  ) => {
     if (!reportId) return;
     const targetReportId = reportId;
     const key = NumericCommitCoordinator.key(targetReportId, questionId);
@@ -9334,6 +9315,7 @@ export default function VsmeSectionClient() {
     const acceptedText = hasOwn(acceptedAnswer, 'value_numeric')
       ? String(acceptedAnswer?.value_numeric ?? '')
       : (question?.value_numeric != null ? String(question.value_numeric) : '');
+    let guardMessage: string | null = null;
     const { resolution, done } = numericCommitCoordinator.commit({
       reportId: targetReportId,
       questionId,
@@ -9342,6 +9324,11 @@ export default function VsmeSectionClient() {
       directAdmission: isB3Source,
       isReportActive: (candidateReportId) => reportIdRef.current === candidateReportId,
       write: (canonical) => {
+        const blockedMessage = guard?.() ?? null;
+        if (blockedMessage) {
+          guardMessage = blockedMessage;
+          return Promise.resolve<NumericSaveOutcome>({ status: 'not_saved' });
+        }
         const save = saveAnswerRef.current;
         if (!save) return Promise.resolve<NumericSaveOutcome>({ status: 'not_saved' });
         return save(questionId, answerType, canonical, { numericCommit: { reportId: targetReportId } });
@@ -9370,6 +9357,7 @@ export default function VsmeSectionClient() {
       if (settlement.feedback === 'sync') {
         setNumericFeedback(key, { kind: 'sync', message: NUMERIC_SYNC_FAILED_MESSAGE });
       }
+      if (guardMessage && result.latest) setNumericFeedback(key, { kind: 'invalid', message: guardMessage });
     });
   };
   const renderNumericFeedback = (questionId: string) => {
@@ -9391,6 +9379,239 @@ export default function VsmeSectionClient() {
       'aria-invalid': feedback?.kind === 'invalid' ? true : undefined,
       'aria-describedby': feedback ? numericFeedbackElementId(questionId) : undefined,
     };
+  };
+
+  // --- P4A.1 B3 Energy breakdown --------------------------------------------
+  // Every Energy operation -- breakdown commits, the manual
+  // TotalEnergyConsumption commit, its N/A / Omit actions and the explicit
+  // recovery -- runs on ONE ordered chain per report: the coordinator chain of
+  // the TotalEnergyConsumption question. Each operation plans from the latest
+  // accepted state when it runs and writes only through saveAnswer /
+  // clearAnswer captured for its own report; it never admits another
+  // operation (no recursion into its own chain).
+  const energyQuestionsByTarget: EnergyQuestionMap = {};
+  if (normalizedSectionCode === 'B3') {
+    for (const target of ENERGY_TARGET_KEYS) {
+      const question = b3QuestionsByDatapoint.get(energyDatapointFor(target).toUpperCase());
+      if (question && String(question?.question_id ?? '').trim()) energyQuestionsByTarget[target] = question;
+    }
+  }
+  answersByIdRef.current = answersById;
+  energyQuestionsRef.current = energyQuestionsByTarget;
+  const energyQuestionIdOf = (questions: EnergyQuestionMap, target: EnergyTargetKey): string => (
+    String(questions[target]?.question_id ?? '').trim()
+  );
+  const energyChainQuestionId = (questions: EnergyQuestionMap) => (
+    energyQuestionIdOf(questions, 'aggregate') || 'b3-energy-breakdown'
+  );
+  const buildEnergyStateFromAnswers = (
+    answers: Record<string, LocalAnswer>,
+    questions: EnergyQuestionMap,
+  ): EnergyState => buildEnergyState((target) => {
+    const questionId = energyQuestionIdOf(questions, target);
+    return questionId ? answers[questionId] : undefined;
+  });
+  const setEnergyIssue = (targetReportId: string, issue: EnergyIssue | null) => {
+    const apply = (prev: Record<string, EnergyIssue>) => {
+      if (!issue && !(targetReportId in prev)) return prev;
+      const next = { ...prev };
+      if (issue) next[targetReportId] = issue;
+      else delete next[targetReportId];
+      return next;
+    };
+    energyIssueByReportRef.current = apply(energyIssueByReportRef.current);
+    setEnergyIssueByReport(apply);
+  };
+  // Forces a render and resumes after its effects (the numeric render
+  // barrier), so saveAnswer's closure reflects a just-applied read-back.
+  // Resolves false when the render did not happen within the timeout
+  // (P4A.2: Retry then writes nothing from stale metadata).
+  const waitForEnergyRender = () => Promise.race([
+    new Promise<boolean>((resolve) => {
+      numericBarrierWaitersRef.current.push(() => resolve(true));
+      setNumericBarrierTick((tick) => tick + 1);
+    }),
+    new Promise<boolean>((resolve) => { window.setTimeout(() => resolve(false), 2000); }),
+  ]);
+  type EnergyWriters = { save: SaveAnswerFn | null; clear: typeof clearAnswer | null };
+  // One planned step, bound to the operation's own report and to the
+  // saveAnswer / clearAnswer captured when the operation started.
+  const writeEnergyStep = (
+    targetReportId: string,
+    questions: EnergyQuestionMap,
+    writers: EnergyWriters,
+    step: EnergyWrite,
+  ): Promise<NumericSaveOutcome> => {
+    const questionId = energyQuestionIdOf(questions, step.target);
+    if (!questionId || !writers.save || !writers.clear) return Promise.resolve({ status: 'not_saved' });
+    const commitOptions = { numericCommit: { reportId: targetReportId } };
+    const method = energyWriteMethod(step);
+    if (method === 'clear_row') return writers.clear(questionId, commitOptions);
+    if (method === 'save_text') return writers.save(questionId, 'text', step.value, commitOptions);
+    return writers.save(questionId, String(questions[step.target]?.answer_type ?? 'number'), step.value, commitOptions);
+  };
+  // Authoritative read-back of the Energy answers of one report. Applied to
+  // the view only while that report is active. Null when it fails.
+  const readBackEnergy = async (
+    targetReportId: string,
+    questions: EnergyQuestionMap,
+  ): Promise<EnergyState | null> => {
+    const questionIds = ENERGY_TARGET_KEYS.map((target) => energyQuestionIdOf(questions, target)).filter(Boolean);
+    try {
+      const supabase = createSupabaseBrowserClient();
+      const { data, error: readError } = await supabase
+        .from('disclosure_answer')
+        .select('question_id, value_text, value_numeric, value_jsonb')
+        .eq('report_id', targetReportId)
+        .in('question_id', questionIds)
+        .is('repeatable_instance_id', null);
+      if (readError) throw readError;
+      const rowById = new Map<string, EnergyAnswerRow>(
+        ((data ?? []) as EnergyAnswerRow[]).map((row) => [String(row?.question_id ?? ''), row]),
+      );
+      if (reportIdRef.current === targetReportId) {
+        const idSet = new Set(questionIds);
+        setAnswersById((prev) => {
+          const next = { ...prev };
+          for (const questionId of questionIds) {
+            const row = rowById.get(questionId);
+            next[questionId] = {
+              ...(prev[questionId] ?? {}),
+              value_text: typeof row?.value_text === 'string' ? row.value_text : '',
+              value_numeric: row?.value_numeric != null ? String(row.value_numeric) : '',
+              na: row?.value_jsonb?.na === true,
+              omitted_sensitive: row?.value_jsonb?.omitted_sensitive === true,
+            };
+          }
+          return next;
+        });
+        const applyRow = (q: VsmeQuestion): VsmeQuestion => {
+          const questionId = String(q?.question_id ?? '');
+          if (!idSet.has(questionId)) return q;
+          const row = rowById.get(questionId);
+          return {
+            ...q,
+            value_text: row?.value_text ?? null,
+            value_numeric: row?.value_numeric ?? null,
+            value_jsonb: row?.value_jsonb ?? {},
+          };
+        };
+        setAllQuestions((prev) => prev.map(applyRow));
+        setSectionQuestions((prev) => prev.map(applyRow));
+      }
+      return buildEnergyState((target) => {
+        const row = rowById.get(energyQuestionIdOf(questions, target));
+        return row ? { value_text: row.value_text, value_numeric: row.value_numeric, na: row.value_jsonb?.na === true } : undefined;
+      });
+    } catch (readBackError) {
+      console.error('B3 Energy: read-back failed', readBackError);
+      return null;
+    }
+  };
+  // Blur commit of one breakdown input (members and editable row totals).
+  const commitEnergyCell = (rowKey: EnergyRowKey, field: EnergyField, rawText: string) => {
+    if (!reportId) return;
+    const questions = energyQuestionsByTarget;
+    const questionId = energyQuestionIdOf(questions, energyCellKey(rowKey, field));
+    if (!questionId) return;
+    const targetReportId = reportId;
+    const key = NumericCommitCoordinator.key(targetReportId, questionId);
+    // Focus and blur without an edit commits nothing.
+    if (!(key in numericDraftByKey)) return;
+    const accepted = answersById[questionId];
+    const acceptedText = field === 'total' ? String(accepted?.value_numeric ?? '') : String(accepted?.value_text ?? '');
+    let energyResult = null as EnergyOperationResult | null;
+    const { resolution, done } = numericCommitCoordinator.commit({
+      reportId: targetReportId,
+      questionId,
+      chainQuestionId: energyChainQuestionId(questions),
+      rawText,
+      acceptedText,
+      directAdmission: false,
+      isReportActive: (candidateReportId) => reportIdRef.current === candidateReportId,
+      write: async (candidate) => {
+        // Runs in chain order (after the render barrier when it had to wait):
+        // the latest accepted state and the latest saveAnswer / clearAnswer.
+        const liveQuestions = energyQuestionsRef.current;
+        const writers: EnergyWriters = { save: saveAnswerRef.current, clear: clearAnswerRef.current };
+        energyResult = await runEnergyCommitOperation(
+          {
+            getState: () => buildEnergyStateFromAnswers(answersByIdRef.current, liveQuestions),
+            rowKey,
+            field,
+            candidate,
+            isBlocked: () => energyIssueByReportRef.current[targetReportId]?.kind === 'unconfirmed',
+          },
+          {
+            write: (step) => writeEnergyStep(targetReportId, liveQuestions, writers, step),
+            readBack: () => readBackEnergy(targetReportId, liveQuestions),
+            isReportActive: () => reportIdRef.current === targetReportId,
+          },
+        );
+        return energyCommitOutcome(energyResult);
+      },
+    });
+    if (!done) {
+      // Invalid: the draft stays visible with its error; nothing is
+      // persisted, cleared, recalculated or refreshed.
+      if (resolution.kind === 'invalid') setNumericFeedback(key, { kind: 'invalid', message: resolution.message });
+      return;
+    }
+    setNumericFeedback(key, null);
+    void done.then((result) => {
+      if (reportIdRef.current !== targetReportId || !energyResult) return;
+      const feedback = planEnergyCommitFeedback(energyResult);
+      if (feedback.issue !== 'keep') setEnergyIssue(targetReportId, feedback.issue);
+      const settlement = planNumericCommitSettlement(result);
+      if (settlement.clearDraft) {
+        setNumericDraftByKey((prev) => {
+          if (!(key in prev)) return prev;
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
+      }
+      // A newer draft of this input owns its own feedback.
+      if (result.latest && feedback.field) setNumericFeedback(key, feedback.field);
+    });
+  };
+  // Explicit recovery (Retry / Recalculate totals): queued on the same chain,
+  // starts from an authoritative read-back, plans from confirmed state.
+  const startEnergyRecovery = (recovery: EnergyRecovery) => {
+    if (!reportId) return;
+    const targetReportId = reportId;
+    setEnergyRecoveryRunningFor(targetReportId);
+    void numericCommitCoordinator.enqueue(targetReportId, energyChainQuestionId(energyQuestionsByTarget), async () => {
+      const liveQuestions = energyQuestionsRef.current;
+      let writers: EnergyWriters = { save: saveAnswerRef.current, clear: clearAnswerRef.current };
+      const result = await runEnergyRecoveryOperation(recovery, {
+        write: (step) => writeEnergyStep(targetReportId, liveQuestions, writers, step),
+        readBack: () => readBackEnergy(targetReportId, liveQuestions),
+        isReportActive: () => reportIdRef.current === targetReportId,
+        afterReadBack: async () => {
+          // Let the reconciled answers render so saveAnswer merges the
+          // current metadata (N/A / Omitted / source) of the read-back. If
+          // that render did not happen, no write runs (state unconfirmed).
+          if (!(await waitForEnergyRender())) return false;
+          writers = { save: saveAnswerRef.current, clear: clearAnswerRef.current };
+          return true;
+        },
+      });
+      if (reportIdRef.current !== targetReportId) return;
+      const issue = planEnergyRecoveryFeedback(result, recovery);
+      if (issue !== 'keep') setEnergyIssue(targetReportId, issue);
+    }).catch((error: unknown) => {
+      // The view unmounted before the recovery started: it never runs.
+      if (!(error instanceof NumericCommitChainClosedError)) console.error('B3 Energy: recovery failed', error);
+    }).finally(() => {
+      setEnergyRecoveryRunningFor((current) => (current === targetReportId ? null : current));
+    });
+  };
+  // Manual TotalEnergyConsumption: evaluated when its queued commit runs.
+  const energyManualTotalGuard = (targetReportId: string) => (): string | null => {
+    if (energyIssueByReportRef.current[targetReportId]?.kind === 'unconfirmed') return ENERGY_UNCONFIRMED_MESSAGE;
+    const state = buildEnergyStateFromAnswers(answersByIdRef.current, energyQuestionsRef.current);
+    return isBreakdownEmpty(state) ? null : ENERGY_BREAKDOWN_PRESENT_MESSAGE;
   };
 
   // P3A.1: for migrated numeric questions outside the B3 queue, N/A and
@@ -17575,254 +17796,65 @@ export default function VsmeSectionClient() {
                           { key: 'self_generated_electricity', label: 'Self-generated electricity' },
                           { key: 'fuels', label: 'Fuels' },
                         ] as const;
-                        console.debug('[B3 energy debug] breakdownRows', breakdownRows.map((r) => r.key));
-
-                        const parseBreakdownNumber = (raw: string): number | null => {
-                          const trimmed = String(raw ?? '').trim();
-                          if (!trimmed) return null;
-                          const parsed = Number(trimmed);
-                          return Number.isFinite(parsed) ? parsed : null;
-                        };
-
-                        const persistByDatapoint = async (
-                          datapointId: string,
-                          value: string,
-                          options?: {
-                            forceText?: boolean;
-                            debugContext?: {
-                              source: 'persistDetailRow' | 'persistRowTotalBlur';
-                              rowKey: 'electricity_purchased' | 'self_generated_electricity' | 'fuels';
-                              field?: 'renewable' | 'nonRenewable' | 'total';
-                            };
-                          },
-                        ) => {
-                          const key = String(datapointId ?? '').trim().toUpperCase();
-                          if (!key) return;
-                          const q = b3QuestionsByDatapoint.get(key);
-                          if (!q) return;
-                          const questionId = String(q?.question_id ?? '').trim();
-                          if (!questionId) return;
-                          if (String(value ?? '').trim() === '') {
-                            console.debug('[B3 energy clearByDatapoint]', {
-                              context: options?.debugContext ?? null,
-                              datapointId,
-                              question_id: questionId,
-                            });
-                            await clearAnswer(questionId);
-                            return;
-                          }
-                          const answerType = options?.forceText ? 'text' : String(q?.answer_type ?? 'number');
-                          console.debug('[B3 energy persistByDatapoint]', {
-                            context: options?.debugContext ?? null,
-                            datapointId,
-                            question_id: questionId,
-                            answer_type: answerType,
-                            value,
-                          });
-                          await saveAnswer(questionId, answerType, value);
-                        };
-
-                        const datapointMapping = {
-                          electricity_purchased: {
-                            renewable: 'EnergyConsumptionFromElectricity_RenewableEnergyMember',
-                            nonRenewable: 'EnergyConsumptionFromElectricity_NonRenewableEnergyMember',
-                            total: 'EnergyConsumptionFromElectricity',
-                          },
-                          self_generated_electricity: {
-                            renewable: 'EnergyConsumptionFromSelfGeneratedElectricity_RenewableEnergyMember',
-                            nonRenewable: 'EnergyConsumptionFromSelfGeneratedElectricity_NonRenewableEnergyMember',
-                            total: 'EnergyConsumptionFromSelfGeneratedElectricity',
-                          },
-                          fuels: {
-                            renewable: 'EnergyConsumptionFromFuels_RenewableEnergyMember',
-                            nonRenewable: 'EnergyConsumptionFromFuels_NonRenewableEnergyMember',
-                            total: 'EnergyConsumptionFromFuels',
-                          },
-                        } as const;
-
-                        const getRowComputedTotal = (
-                          snapshot: Record<'electricity_purchased' | 'self_generated_electricity' | 'fuels', { renewable: string; nonRenewable: string; total: string }>,
-                          rowKey: 'electricity_purchased' | 'self_generated_electricity' | 'fuels',
-                        ): number | null => {
-                          const current = snapshot[rowKey];
-                          const renewable = parseBreakdownNumber(current.renewable);
-                          const nonRenewable = parseBreakdownNumber(current.nonRenewable);
-                          const enteredTotal = parseBreakdownNumber(current.total);
-                          const isRowDetailMode = renewable !== null || nonRenewable !== null;
-                          const isRowTotalMode = !isRowDetailMode && enteredTotal !== null;
-                          if (isRowDetailMode) return (renewable ?? 0) + (nonRenewable ?? 0);
-                          if (isRowTotalMode) return enteredTotal;
-                          return null;
-                        };
-
-                        const getGrandTotal = (
-                          snapshot: Record<'electricity_purchased' | 'self_generated_electricity' | 'fuels', { renewable: string; nonRenewable: string; total: string }>,
-                        ): number | null => {
-                          const keys: Array<'electricity_purchased' | 'self_generated_electricity' | 'fuels'> = [
-                            'electricity_purchased',
-                            'self_generated_electricity',
-                            'fuels',
-                          ];
-                          let acc = 0;
-                          let hasAny = false;
-                          for (const key of keys) {
-                            const rowTotal = getRowComputedTotal(snapshot, key);
-                            if (rowTotal !== null) {
-                              hasAny = true;
-                              acc += rowTotal;
-                            }
-                          }
-                          return hasAny ? acc : null;
-                        };
-
-                        const clearScheduledPersistDetailRow = (
-                          rowKey: 'electricity_purchased' | 'self_generated_electricity' | 'fuels',
-                        ) => {
-                          const timeoutId = b3DetailPersistTimeoutsRef.current[rowKey];
-                          if (timeoutId !== null) {
-                            window.clearTimeout(timeoutId);
-                            b3DetailPersistTimeoutsRef.current[rowKey] = null;
-                          }
-                        };
-
-                        const persistDetailRow = async (
-                          rowKey: 'electricity_purchased' | 'self_generated_electricity' | 'fuels',
-                        ) => {
-                          const snapshot = b3EnergyBreakdownValuesRef.current;
-                          const current = snapshot[rowKey];
-                          const mapping = datapointMapping[rowKey];
-                          const isDetailRowCleared =
-                            String(current.renewable ?? '').trim() === '' &&
-                            String(current.nonRenewable ?? '').trim() === '';
-                          const rowTotal = getRowComputedTotal(snapshot, rowKey);
-                          const grandTotal = getGrandTotal(snapshot);
-
-                          console.debug('[B3 energy persistDetailRow]', {
-                            rowKey,
-                            current,
-                            mapping,
-                            rowTotal,
-                            grandTotal,
-                          });
-
-                          if (isDetailRowCleared) {
-                            await persistByDatapoint(mapping.renewable, '', {
-                              forceText: true,
-                              debugContext: { source: 'persistDetailRow', rowKey, field: 'renewable' },
-                            });
-                            await persistByDatapoint(mapping.nonRenewable, '', {
-                              forceText: true,
-                              debugContext: { source: 'persistDetailRow', rowKey, field: 'nonRenewable' },
-                            });
-                            await persistByDatapoint(mapping.total, '', {
-                              debugContext: { source: 'persistDetailRow', rowKey, field: 'total' },
-                            });
-                            await persistByDatapoint('TotalEnergyConsumption', grandTotal !== null ? String(grandTotal) : '', {
-                              debugContext: { source: 'persistDetailRow', rowKey, field: 'total' },
-                            });
-                            return;
-                          }
-
-                          await persistByDatapoint(mapping.renewable, String(current.renewable ?? ''), {
-                            forceText: true,
-                            debugContext: { source: 'persistDetailRow', rowKey, field: 'renewable' },
-                          });
-                          await persistByDatapoint(mapping.nonRenewable, String(current.nonRenewable ?? ''), {
-                            forceText: true,
-                            debugContext: { source: 'persistDetailRow', rowKey, field: 'nonRenewable' },
-                          });
-                          await persistByDatapoint(mapping.total, rowTotal !== null ? String(rowTotal) : '', {
-                            debugContext: { source: 'persistDetailRow', rowKey, field: 'total' },
-                          });
-                          await persistByDatapoint('TotalEnergyConsumption', grandTotal !== null ? String(grandTotal) : '', {
-                            debugContext: { source: 'persistDetailRow', rowKey, field: 'total' },
-                          });
-                        };
-
-                        const schedulePersistDetailRow = (
-                          rowKey: 'electricity_purchased' | 'self_generated_electricity' | 'fuels',
-                        ) => {
-                          clearScheduledPersistDetailRow(rowKey);
-                          b3DetailPersistTimeoutsRef.current[rowKey] = window.setTimeout(() => {
-                            b3DetailPersistTimeoutsRef.current[rowKey] = null;
-                            void persistDetailRow(rowKey);
-                          }, 350);
-                        };
-
-                        const persistRowTotalBlur = async (
-                          rowKey: 'electricity_purchased' | 'self_generated_electricity' | 'fuels',
-                          editedValue: string,
-                        ) => {
-                          const currentValues = b3EnergyBreakdownValuesRef.current;
-                          const current = currentValues[rowKey];
-                          const nextRow = {
-                            ...current,
-                            total: editedValue,
-                            renewable: editedValue !== '' ? '' : current.renewable,
-                            nonRenewable: editedValue !== '' ? '' : current.nonRenewable,
-                          };
-                          const snapshot = {
-                            ...currentValues,
-                            [rowKey]: nextRow,
-                          };
-
-                          const mapping = datapointMapping[rowKey];
-                          const rowTotal = getRowComputedTotal(snapshot, rowKey);
-                          const grandTotal = getGrandTotal(snapshot);
-
-                          console.debug('[B3 energy persistRowTotalBlur]', {
-                            rowKey,
-                            editedValue,
-                            nextRow,
-                            mapping,
-                            rowTotal,
-                            grandTotal,
-                          });
-
-                          await persistByDatapoint(mapping.total, rowTotal !== null ? String(rowTotal) : '', {
-                            debugContext: { source: 'persistRowTotalBlur', rowKey, field: 'total' },
-                          });
-                          await persistByDatapoint(mapping.renewable, String(nextRow.renewable ?? ''), {
-                            forceText: true,
-                            debugContext: { source: 'persistRowTotalBlur', rowKey, field: 'renewable' },
-                          });
-                          await persistByDatapoint(mapping.nonRenewable, String(nextRow.nonRenewable ?? ''), {
-                            forceText: true,
-                            debugContext: { source: 'persistRowTotalBlur', rowKey, field: 'nonRenewable' },
-                          });
-                          await persistByDatapoint('TotalEnergyConsumption', grandTotal !== null ? String(grandTotal) : '', {
-                            debugContext: { source: 'persistRowTotalBlur', rowKey, field: 'total' },
-                          });
-                        };
-
-                        const rowValues = breakdownRows.map((row) => {
-                          const current = b3EnergyBreakdownValues[row.key];
-                          const renewable = parseBreakdownNumber(current.renewable);
-                          const nonRenewable = parseBreakdownNumber(current.nonRenewable);
-                          const enteredTotal = parseBreakdownNumber(current.total);
-                          const isRowDetailMode = renewable !== null || nonRenewable !== null;
-                          const isRowTotalMode = !isRowDetailMode && enteredTotal !== null;
-                          const rowTotal = isRowDetailMode
-                            ? (renewable ?? 0) + (nonRenewable ?? 0)
-                            : isRowTotalMode
-                              ? enteredTotal
-                              : null;
+                        // P4A.1: accepted values come from persisted answers only
+                        // (answersById); drafts and field errors are per input, in
+                        // the shared numeric draft maps. Totals are exact sums of
+                        // accepted values; input locks also react to non-empty
+                        // drafts, but nothing is persisted or cleared from a draft.
+                        const energyQuestions = energyQuestionsByTarget;
+                        const energyState = buildEnergyStateFromAnswers(answersById, energyQuestions);
+                        const energyDrafts: EnergyDrafts = {};
+                        for (const target of ENERGY_TARGET_KEYS) {
+                          const targetQuestionId = energyQuestionIdOf(energyQuestions, target);
+                          const draft = targetQuestionId ? getNumericDraft(targetQuestionId) : undefined;
+                          if (draft !== undefined) energyDrafts[target] = draft;
+                        }
+                        const energyModes = deriveEnergyUiModes(energyState, energyDrafts);
+                        const energyInput = (rowKey: EnergyRowKey, field: EnergyField) => {
+                          const target = energyCellKey(rowKey, field);
+                          const questionId = energyQuestionIdOf(energyQuestions, target);
+                          const accepted = energyState.rows[rowKey][field];
+                          const draft = energyDrafts[target];
+                          const feedback = questionId ? getNumericFeedback(questionId) : undefined;
+                          // A stored value that cannot be read stays visible as stored.
+                          const unresolved = draft === undefined && accepted.kind === 'unresolved';
                           return {
-                            ...row,
-                            renewable,
-                            nonRenewable,
-                            enteredTotal,
-                            isRowDetailMode,
-                            isRowTotalMode,
-                            rowTotal,
+                            questionId,
+                            value: draft !== undefined ? draft : energyCellInputText(accepted),
+                            unresolved,
+                            formatWhenBlurred: feedback?.kind !== 'invalid' && !unresolved,
+                            warningId: questionId ? `energy-unresolved-${questionId}` : undefined,
                           };
+                        };
+                        const renderEnergyInputFeedback = (input: ReturnType<typeof energyInput>) => {
+                          if (!input.questionId) return null;
+                          if (getNumericFeedback(input.questionId)) return renderNumericFeedback(input.questionId);
+                          if (!input.unresolved) return null;
+                          return (
+                            <div id={input.warningId} role="status" className="mt-1 text-xs text-amber-700">
+                              {ENERGY_UNRESOLVED_VALUE_MESSAGE}
+                            </div>
+                          );
+                        };
+                        const energyInputProps = (input: ReturnType<typeof energyInput>, rowKey: EnergyRowKey, field: EnergyField) => ({
+                          value: input.value,
+                          onChange: (e: { target: { value: string } }) => {
+                            if (input.questionId) editNumericDraft(input.questionId, e.target.value);
+                          },
+                          onBlur: (e: { target: { value: string } }) => commitEnergyCell(rowKey, field, e.target.value),
+                          losslessDisplay: true,
+                          formatWhenBlurred: input.formatWhenBlurred,
+                          ...(input.questionId ? numericInputA11yProps(input.questionId) : {}),
+                          ...(input.unresolved && input.questionId && !getNumericFeedback(input.questionId)
+                            ? { 'aria-describedby': input.warningId }
+                            : {}),
                         });
-
-                        const hasBreakdownValues = rowValues.some((row) => (
-                          row.rowTotal !== null
-                        ));
-                        const hasAnyRenewableValue = rowValues.some((row) => row.renewable !== null);
-                        const hasAnyNonRenewableValue = rowValues.some((row) => row.nonRenewable !== null);
+                        const rowValues = breakdownRows.map((row) => ({
+                          ...row,
+                          isRowDetailMode: energyModes.rows[row.key].detail,
+                          isRowTotalMode: energyModes.rows[row.key].totalMode,
+                          rowTotal: computeRowTotal(energyState.rows[row.key]),
+                        }));
                         const hasRowTotalModeActive = rowValues.some((row) => row.isRowTotalMode);
 
                         const totalEnergyQuestionId = String(totalEnergyQuestion?.question_id ?? '').trim();
@@ -17835,9 +17867,7 @@ export default function VsmeSectionClient() {
                         const totalEnergyQuestionTitle = String(totalEnergyQuestion?.question_text ?? totalEnergyQuestion?.title ?? '').trim();
                         const totalEnergyGuidance = String(totalEnergyQuestion?.guidance_text ?? '').trim();
                         const totalEnergyAnswer = totalEnergyQuestionId ? (answersById[totalEnergyQuestionId] ?? {}) : {};
-                        // P3A.1: the manual total's unsaved draft (if any). Mode
-                        // detection below still reacts to typing exactly as
-                        // before; answer state reads the accepted value.
+                        // P3A.1: the manual total's unsaved draft (if any).
                         const totalEnergyDraft = totalEnergyQuestionId ? getNumericDraft(totalEnergyQuestionId) : undefined;
                         // Specialised desktop manual total: a migrated path too.
                         if (reportId && totalEnergyQuestionId) {
@@ -17847,25 +17877,50 @@ export default function VsmeSectionClient() {
                         const totalEnergySensitive = totalEnergyAnswer.omitted_sensitive === true;
                         const totalEnergyOptionsOpen = totalEnergyQuestionId ? openQuestionOptionsId === totalEnergyQuestionId : false;
                         const showTotalEnergySensitiveConfirm = totalEnergyQuestionId ? pendingSensitiveConfirmById[totalEnergyQuestionId] === true : false;
-                        const hasEnteredTotalEnergy = totalEnergyQuestionId
-                          ? b3TotalEnergyUserInteracted
-                            && hasAnyValue(totalEnergyDraft !== undefined ? { ...totalEnergyAnswer, value_numeric: totalEnergyDraft } : totalEnergyAnswer)
-                            && totalEnergyAnswer.na !== true
-                          : false;
 
-                        const isDetailDrivenMode = hasBreakdownValues;
-                        const isTotalOnlyMode = !isDetailDrivenMode && hasEnteredTotalEnergy;
+                        // P4A.1: modes from accepted state (+ non-empty drafts); a
+                        // persisted manual total, zero included, restores manual
+                        // mode after hydration.
+                        const isDetailDrivenMode = energyModes.detailDriven;
+                        const isTotalOnlyMode = energyModes.totalOnly;
                         const isBreakdownDisabled = isTotalOnlyMode;
 
-                        const renewableTotal = hasAnyRenewableValue
-                          ? rowValues.reduce((acc, row) => acc + (row.renewable ?? 0), 0)
-                          : null;
-                        const nonRenewableTotal = hasAnyNonRenewableValue
-                          ? rowValues.reduce((acc, row) => acc + (row.nonRenewable ?? 0), 0)
-                          : null;
-                        const overallTotal = hasBreakdownValues
-                          ? rowValues.reduce((acc, row) => acc + (row.rowTotal ?? 0), 0)
-                          : null;
+                        const renewableTotal = computeColumnTotal(energyState, 'renewable');
+                        const nonRenewableTotal = computeColumnTotal(energyState, 'nonRenewable');
+                        const overallTotal = computeGrandTotal(energyState);
+                        const energyIssue = reportId ? energyIssueByReport[reportId] : undefined;
+                        const energyRecalculation = planEnergyRecalculation(energyState);
+                        const showEnergyRecalculation = !energyIssue
+                          && energyRecalculation.kind === 'plan'
+                          && Object.keys(energyDrafts).length === 0;
+                        const energyRecoveryRunning = Boolean(reportId) && energyRecoveryRunningFor === reportId;
+                        const energyCardNotice = energyIssue ? (
+                          <div className="mt-3 rounded-md border border-red-200 bg-red-50 p-3" role="alert">
+                            <div className="text-xs text-red-700">{energyIssueMessage(energyIssue)}</div>
+                            {energyIssue.kind !== 'conflict' ? (
+                              <button
+                                type="button"
+                                disabled={energyRecoveryRunning}
+                                onClick={() => startEnergyRecovery(energyIssue.recovery)}
+                                className="mt-1.5 rounded bg-red-600 px-2 py-1 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-60"
+                              >
+                                Retry
+                              </button>
+                            ) : null}
+                          </div>
+                        ) : showEnergyRecalculation ? (
+                          <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 p-3" role="status">
+                            <div className="text-xs text-amber-700">{ENERGY_INCONSISTENT_MESSAGE}</div>
+                            <button
+                              type="button"
+                              disabled={energyRecoveryRunning}
+                              onClick={() => startEnergyRecovery({ kind: 'recalculate' })}
+                              className="mt-1.5 rounded bg-amber-600 px-2 py-1 text-xs font-medium text-white hover:bg-amber-700 disabled:opacity-60"
+                            >
+                              Recalculate totals
+                            </button>
+                          </div>
+                        ) : null;
 
                         const totalEnergyIdx = runningIndex;
                         if (totalEnergyQuestion) {
@@ -17873,8 +17928,8 @@ export default function VsmeSectionClient() {
                         }
                         // B3 redesign: the Total energy consumption Omit switch, built
                         // once from the existing props/callbacks (including the
-                        // Energy-specific "always confirm before enabling Omit"
-                        // flow, unchanged). Rendered top-right below xl (as before)
+                        // N/A-removal confirmation only when the answer is
+                        // actually N/A, as for every other Omit control (P4A.2). Rendered top-right below xl (as before)
                         // and inside the answer row at xl; the other placement is
                         // display:none, so exactly one is focusable/exposed.
                         const totalEnergyOmitControl = totalEnergyQuestionId ? (
@@ -17882,7 +17937,7 @@ export default function VsmeSectionClient() {
                             allowOmit={getAnswerStatePolicy(totalEnergyQuestion).allowOmit}
                             isOmitted={totalEnergySensitive}
                             onToggleOmit={() => {
-                              if (!totalEnergySensitive) {
+                              if (!totalEnergySensitive && totalEnergyNa) {
                                 setPendingSensitiveConfirmById((prev) => ({ ...prev, [totalEnergyQuestionId]: true }));
                                 return;
                               }
@@ -17975,110 +18030,66 @@ export default function VsmeSectionClient() {
                                         </tr>
                                       </thead>
                                       <tbody>
-                                        {rowValues.map((row) => (
+                                        {rowValues.map((row) => {
+                                          const renewableInput = energyInput(row.key, 'renewable');
+                                          const nonRenewableInput = energyInput(row.key, 'nonRenewable');
+                                          const rowTotalInput = energyInput(row.key, 'total');
+                                          return (
                                           <tr key={row.key}>
                                             <td className="px-3 py-2 border-b border-gray-100 text-gray-800">{row.label}</td>
                                             <td className="px-3 py-2 border-b border-gray-100">
                                               <FormattedNumberInput
-                                                value={b3EnergyBreakdownValues[row.key].renewable}
-                                                onChange={(e) => {
-                                                  const nextValue = e.target.value;
-                                                  setB3EnergyBreakdownValues((prev) => {
-                                                    const next = {
-                                                      ...prev,
-                                                      [row.key]: {
-                                                        ...prev[row.key],
-                                                        renewable: nextValue,
-                                                        total: nextValue !== '' || String(prev[row.key].nonRenewable ?? '') !== '' ? '' : prev[row.key].total,
-                                                      },
-                                                    };
-                                                    b3EnergyBreakdownValuesRef.current = next;
-                                                    return next;
-                                                  });
-                                                  schedulePersistDetailRow(row.key);
-                                                }}
-                                                disabled={isBreakdownDisabled || row.isRowTotalMode}
+                                                {...energyInputProps(renewableInput, row.key, 'renewable')}
+                                                disabled={isBreakdownDisabled || row.isRowTotalMode || !renewableInput.questionId}
                                                 className="w-full px-2 py-1 rounded border border-gray-300 bg-white text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-slate-50 disabled:text-slate-500 xl:text-right xl:tabular-nums"
                                                 placeholder=""
                                               />
+                                              {renderEnergyInputFeedback(renewableInput)}
                                             </td>
                                             <td className="px-3 py-2 border-b border-gray-100">
                                               <FormattedNumberInput
-                                                value={b3EnergyBreakdownValues[row.key].nonRenewable}
-                                                onChange={(e) => {
-                                                  const nextValue = e.target.value;
-                                                  setB3EnergyBreakdownValues((prev) => {
-                                                    const next = {
-                                                      ...prev,
-                                                      [row.key]: {
-                                                        ...prev[row.key],
-                                                        nonRenewable: nextValue,
-                                                        total: nextValue !== '' || String(prev[row.key].renewable ?? '') !== '' ? '' : prev[row.key].total,
-                                                      },
-                                                    };
-                                                    b3EnergyBreakdownValuesRef.current = next;
-                                                    return next;
-                                                  });
-                                                  schedulePersistDetailRow(row.key);
-                                                }}
-                                                disabled={isBreakdownDisabled || row.isRowTotalMode}
+                                                {...energyInputProps(nonRenewableInput, row.key, 'nonRenewable')}
+                                                disabled={isBreakdownDisabled || row.isRowTotalMode || !nonRenewableInput.questionId}
                                                 className="w-full px-2 py-1 rounded border border-gray-300 bg-white text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-slate-50 disabled:text-slate-500 xl:text-right xl:tabular-nums"
                                                 placeholder=""
                                               />
+                                              {renderEnergyInputFeedback(nonRenewableInput)}
                                             </td>
                                             <td className="px-3 py-2 border-b border-gray-100">
                                               {row.isRowDetailMode ? (
                                                 renderTotalValueWithUnit(
-                                                  <span className="block w-full text-slate-700 font-medium xl:font-normal xl:text-right xl:tabular-nums">{row.rowTotal !== null ? formatNumericDisplay(row.rowTotal) : '—'}</span>,
+                                                  <span className="block w-full text-slate-700 font-medium xl:font-normal xl:text-right xl:tabular-nums">{formatEnergyValue(row.rowTotal)}</span>,
                                                   { shellClassName: 'bg-slate-50 text-slate-700 xl:border-transparent xl:bg-[#F3F5F7]' },
                                                 )
                                               ) : (
                                                 <div className="space-y-1">
                                                   {renderTotalValueWithUnit(
                                                     <FormattedNumberInput
-                                                      value={b3EnergyBreakdownValues[row.key].total}
-                                                      onChange={(e) => {
-                                                        const nextValue = e.target.value;
-                                                        clearScheduledPersistDetailRow(row.key);
-                                                        setB3EnergyBreakdownValues((prev) => {
-                                                          const next = {
-                                                            ...prev,
-                                                            [row.key]: {
-                                                              ...prev[row.key],
-                                                              total: nextValue,
-                                                              renewable: nextValue !== '' ? '' : prev[row.key].renewable,
-                                                              nonRenewable: nextValue !== '' ? '' : prev[row.key].nonRenewable,
-                                                            },
-                                                          };
-                                                          b3EnergyBreakdownValuesRef.current = next;
-                                                          return next;
-                                                        });
-                                                      }}
-                                                      onBlur={(e) => {
-                                                        void persistRowTotalBlur(row.key, e.target.value);
-                                                      }}
-                                                      disabled={isBreakdownDisabled}
+                                                      {...energyInputProps(rowTotalInput, row.key, 'total')}
+                                                      disabled={isBreakdownDisabled || !rowTotalInput.questionId}
                                                       className="w-full min-w-0 bg-transparent text-gray-900 placeholder:text-slate-400 outline-none disabled:text-slate-500 xl:text-right xl:tabular-nums"
                                                       placeholder=""
                                                     />,
                                                     { shellClassName: isBreakdownDisabled ? 'bg-slate-50 text-slate-500' : 'bg-white text-gray-900' },
                                                   )}
+                                                  {renderEnergyInputFeedback(rowTotalInput)}
                                                 </div>
                                               )}
                                             </td>
                                           </tr>
-                                        ))}
+                                          );
+                                        })}
                                         <tr>
                                           <td className="px-3 py-2 border-t border-gray-200 font-semibold text-gray-900">Total</td>
                                           <td className="px-3 py-2 border-t border-gray-200">
-                                            <div className="w-full px-2 py-1 rounded border border-gray-300 bg-slate-50 text-slate-700 font-semibold xl:border-transparent xl:bg-[#F3F5F7] xl:text-right xl:tabular-nums">{renewableTotal !== null ? formatNumericDisplay(renewableTotal) : '—'}</div>
+                                            <div className="w-full px-2 py-1 rounded border border-gray-300 bg-slate-50 text-slate-700 font-semibold xl:border-transparent xl:bg-[#F3F5F7] xl:text-right xl:tabular-nums">{formatEnergyValue(renewableTotal)}</div>
                                           </td>
                                           <td className="px-3 py-2 border-t border-gray-200">
-                                            <div className="w-full px-2 py-1 rounded border border-gray-300 bg-slate-50 text-slate-700 font-semibold xl:border-transparent xl:bg-[#F3F5F7] xl:text-right xl:tabular-nums">{nonRenewableTotal !== null ? formatNumericDisplay(nonRenewableTotal) : '—'}</div>
+                                            <div className="w-full px-2 py-1 rounded border border-gray-300 bg-slate-50 text-slate-700 font-semibold xl:border-transparent xl:bg-[#F3F5F7] xl:text-right xl:tabular-nums">{formatEnergyValue(nonRenewableTotal)}</div>
                                           </td>
                                           <td className="px-3 py-2 border-t border-gray-200">
                                             {renderTotalValueWithUnit(
-                                              <span className="block w-full text-slate-800 font-semibold xl:text-right xl:tabular-nums">{overallTotal !== null ? formatNumericDisplay(overallTotal) : '—'}</span>,
+                                              <span className="block w-full text-slate-800 font-semibold xl:text-right xl:tabular-nums">{formatEnergyValue(overallTotal)}</span>,
                                               { shellClassName: 'bg-slate-50 text-slate-800 xl:border-transparent xl:bg-[#F3F5F7]' },
                                             )}
                                           </td>
@@ -18091,6 +18102,7 @@ export default function VsmeSectionClient() {
                                       If you enter a row total, renewable and non-renewable values for that row are disabled. Clear the row total to enter the detailed breakdown.
                                     </div>
                                   ) : null}
+                                  {energyCardNotice}
                                 </div>
 
                                 {totalEnergyQuestion ? (
@@ -18161,8 +18173,9 @@ export default function VsmeSectionClient() {
                                                 if (isDetailDrivenMode) {
                                                   // B3 redesign (xl): read-only calculated field --
                                                   // same size/position as the manual input, the app's
-                                                  // read-only field tones and a calculator icon. Same
-                                                  // overallTotal value and formatting as before.
+                                                  // read-only field tones and a calculator icon.
+                                                  // P4A.1: shows the persisted aggregate, losslessly
+                                                  // (equal to the breakdown total once saved).
                                                   return renderTotalValueWithUnit(
                                                     <span className="flex w-full min-w-0 items-center gap-2">
                                                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="hidden xl:block shrink-0 text-[#566059]">
@@ -18177,7 +18190,7 @@ export default function VsmeSectionClient() {
                                                         <path d="M12 18h.01" />
                                                         <path d="M8 18h.01" />
                                                       </svg>
-                                                      <span className="block w-full min-w-0 text-base font-semibold text-slate-800 xl:text-sm xl:font-medium">{overallTotal !== null ? formatNumericDisplay(overallTotal) : '—'}</span>
+                                                      <span className="block w-full min-w-0 text-base font-semibold text-slate-800 xl:text-sm xl:font-medium">{formatEnergyValue(energyState.aggregate)}</span>
                                                     </span>,
                                                     { shellClassName: 'bg-white text-slate-800 xl:flex xl:h-9 xl:items-center xl:px-3 xl:py-0 xl:rounded-[6px] xl:border-[#E5E7EB] xl:bg-[#F3F5F7]', unitLabel },
                                                   );
@@ -18190,7 +18203,12 @@ export default function VsmeSectionClient() {
                                                       setB3TotalEnergyUserInteracted(true);
                                                       editNumericDraft(totalEnergyQuestionId, v);
                                                     }}
-                                                    onBlur={(e) => commitNumericDraft(totalEnergyQuestionId, totalEnergyQuestion?.answer_type ?? 'number', e.target.value)}
+                                                    onBlur={(e) => commitNumericDraft(
+                                                      totalEnergyQuestionId,
+                                                      totalEnergyQuestion?.answer_type ?? 'number',
+                                                      e.target.value,
+                                                      reportId ? energyManualTotalGuard(reportId) : undefined,
+                                                    )}
                                                     losslessDisplay
                                                     formatWhenBlurred={getNumericFeedback(totalEnergyQuestionId)?.kind !== 'invalid'}
                                                     {...numericInputA11yProps(totalEnergyQuestionId)}

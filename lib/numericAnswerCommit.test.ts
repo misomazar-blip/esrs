@@ -691,3 +691,99 @@ test('close() does not affect other fields\' running operations or B3 direct wri
   assert.equal((await other.done!).status, 'saved');
   assert.equal((await b3.done!).status, 'saved');
 });
+
+// --- Shared ordering key (P4A.1, B3 Energy breakdown) -------------------------
+
+const AGG = 'question-total-energy';
+const CELL_A = 'question-energy-electricity-renewable';
+const CELL_B = 'question-energy-fuels-total';
+
+test('shared chain: commits of different Energy inputs run strictly in request order', async () => {
+  const coordinator = new NumericCommitCoordinator();
+  const writer = makeWriter();
+  const a = coordinator.commit(request({ questionId: CELL_A, chainQuestionId: AGG, rawText: '1', write: writer.write }));
+  const b = coordinator.commit(request({ questionId: CELL_B, chainQuestionId: AGG, rawText: '2', write: writer.write }));
+  const manual = coordinator.commit(request({ questionId: AGG, rawText: '3', write: writer.write }));
+  await settled();
+  assert.deepEqual(writer.calls, ['1'], 'B and the manual total wait for A (one chain per report)');
+  assert.equal(coordinator.isBusy(R1, AGG), true);
+  assert.equal(coordinator.isBusy(R1, CELL_A), false, 'no separate per-cell chain');
+  writer.held[0].settle.resolve({ status: 'saved' });
+  await settled();
+  assert.deepEqual(writer.calls, ['1', '2']);
+  writer.held[1].settle.resolve({ status: 'saved' });
+  await settled();
+  assert.deepEqual(writer.calls, ['1', '2', '3']);
+  writer.held[2].settle.resolve({ status: 'saved' });
+  assert.equal((await a.done!).status, 'saved');
+  assert.equal((await b.done!).status, 'saved');
+  assert.equal((await manual.done!).status, 'saved');
+  await settled();
+  assert.equal(coordinator.isBusy(R1, AGG), false);
+});
+
+test('shared chain: N/A / Omit of the aggregate cannot overtake an Energy commit (and vice versa)', async () => {
+  const coordinator = new NumericCommitCoordinator();
+  const writer = makeWriter();
+  const events: string[] = [];
+  const cell = coordinator.commit(request({ questionId: CELL_A, chainQuestionId: AGG, rawText: '5', write: writer.write }));
+  const omit = coordinator.enqueue(R1, AGG, async () => { events.push('omit'); });
+  const later = coordinator.commit(request({ questionId: CELL_B, chainQuestionId: AGG, rawText: '6', write: writer.write }));
+  await settled();
+  assert.deepEqual(events, [], 'the Omit action waits for the running Energy commit');
+  writer.held[0].settle.resolve({ status: 'saved' });
+  await omit;
+  assert.deepEqual(events, ['omit']);
+  await settled();
+  assert.deepEqual(writer.calls, ['5', '6'], 'the later commit runs only after the Omit action');
+  writer.held[1].settle.resolve({ status: 'saved' });
+  assert.equal((await cell.done!).status, 'saved');
+  assert.equal((await later.done!).status, 'saved');
+});
+
+test('shared chain: draft generations stay per input (an older completion never clears a newer draft)', async () => {
+  const coordinator = new NumericCommitCoordinator();
+  const writer = makeWriter();
+  const a = coordinator.commit(request({ questionId: CELL_A, chainQuestionId: AGG, rawText: '1', write: writer.write }));
+  const b = coordinator.commit(request({ questionId: CELL_B, chainQuestionId: AGG, rawText: '2', write: writer.write }));
+  coordinator.noteEdit(R1, CELL_A); // the user edits input A again while its commit is in flight
+  writer.held[0].settle.resolve({ status: 'saved' });
+  await settled();
+  writer.held[1].settle.resolve({ status: 'saved' });
+  const resultA = await a.done!;
+  const resultB = await b.done!;
+  assert.equal(resultA.latest, false, "A's completion is stale for A's newer draft");
+  assert.deepEqual(planNumericCommitSettlement(resultA), { clearDraft: false, feedback: 'keep' });
+  assert.equal(resultB.latest, true, "an edit of A does not make B's commit stale");
+  assert.deepEqual(planNumericCommitSettlement(resultB), { clearDraft: true, feedback: 'none' });
+});
+
+test('shared chain: close() cancels queued Energy commits; after reopen() a new one waits for the running write', async () => {
+  const coordinator = new NumericCommitCoordinator();
+  const writer = makeWriter();
+  const running = coordinator.commit(request({ questionId: CELL_A, chainQuestionId: AGG, rawText: '1', write: writer.write }));
+  const queued = coordinator.commit(request({ questionId: CELL_B, chainQuestionId: AGG, rawText: '2', write: writer.write }));
+  coordinator.close();
+  assert.deepEqual(await queued.done, { status: 'skipped', latest: true, reportActive: true }, 'cancelled, never sent');
+  coordinator.reopen();
+  const fresh = coordinator.commit(request({ questionId: CELL_B, chainQuestionId: AGG, rawText: '3', write: writer.write }));
+  await settled();
+  assert.deepEqual(writer.calls, ['1'], 'the new commit waits for the write still in flight');
+  writer.held[0].settle.resolve({ status: 'saved' });
+  await settled();
+  assert.deepEqual(writer.calls, ['1', '3'], 'the cancelled commit is never reactivated');
+  writer.held[1].settle.resolve({ status: 'saved' });
+  assert.equal((await running.done!).status, 'saved');
+  assert.equal((await fresh.done!).status, 'saved');
+});
+
+test('shared chain: directAdmission (B3 GHG sources) ignores chainQuestionId and stays unchained', async () => {
+  const coordinator = new NumericCommitCoordinator();
+  const writer = makeWriter();
+  const held = coordinator.commit(request({ questionId: CELL_A, chainQuestionId: AGG, rawText: '1', write: writer.write }));
+  coordinator.commit(request({ questionId: 'scope-1', chainQuestionId: AGG, rawText: '7', directAdmission: true, write: writer.write }));
+  assert.deepEqual(writer.calls, ['1', '7'], 'the B3 source is written at once, not behind the Energy chain');
+  writer.held[0].settle.resolve({ status: 'saved' });
+  writer.held[1].settle.resolve({ status: 'saved' });
+  assert.equal((await held.done!).status, 'saved');
+});

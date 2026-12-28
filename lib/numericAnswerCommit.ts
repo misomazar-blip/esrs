@@ -111,6 +111,15 @@ export type NumericCommitRequest = {
    * existing B3 mutation queue admits it in user order.
    */
   directAdmission: boolean;
+  /**
+   * Optional shared ordering key (P4A.1): the operation is queued on the
+   * chain of report/`chainQuestionId` instead of report/`questionId`, so
+   * several fields that write a common aggregate (B3 Energy breakdown inputs
+   * and TotalEnergyConsumption, with its N/A / Omit actions) run strictly in
+   * request order. Draft generations ("latest") stay per `questionId`.
+   * Ignored with directAdmission.
+   */
+  chainQuestionId?: string;
   isReportActive: (reportId: string) => boolean;
   /** Runs the existing save with the canonical value ('' clears). */
   write: (canonical: string) => Promise<NumericSaveOutcome>;
@@ -350,7 +359,7 @@ export class NumericCommitCoordinator {
 
     const outcome = request.directAdmission
       ? run()
-      : this.enqueue(request.reportId, request.questionId, run)
+      : this.enqueue(request.reportId, request.chainQuestionId ?? request.questionId, run)
         .catch((error: unknown): NumericSaveOutcome => {
           // `run` never rejects; only a closed chain does -- nothing was sent.
           if (error instanceof NumericCommitChainClosedError) return { status: 'skipped' };
