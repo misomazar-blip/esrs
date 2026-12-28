@@ -24,6 +24,40 @@ import {
   resolveNumericAnswerCommit,
 } from '@/lib/numericAnswerCommit';
 import { numericEnterDecision } from '@/lib/numericEnterKey';
+import {
+  B7_UNIT_CHANGE_FAILED_MESSAGE,
+  B7_UNIT_CONFLICT_MESSAGE,
+  B7_UNIT_PENDING_MESSAGE,
+  B7_QUANTITY_SAVE_FAILED_MESSAGE,
+  B7_ROW_DELETE_FAILED_MESSAGE,
+  B7_WASTE_SYNC_FAILED_MESSAGE,
+  applyB7TableNaResult,
+  b7AcceptedRowTotal,
+  b7RowAfterTableNa,
+  b7RowsAfterDelete,
+  b7WasteRowDeletable,
+  b7AddRowBlocked,
+  b7RowIssueMessage,
+  b7WasteTableNaActive,
+  interpretB7WasteAnswers,
+  nextB7WastePlaceholderRowId,
+  normalizeB7Unit,
+  planB7UnitChange,
+  resolveB7AmountCommit,
+  runB7FieldCommit,
+  runB7RowDelete,
+  runB7TableNaToggle,
+  runB7UnitChange,
+  runB7UnitRepair,
+} from '@/lib/vsme/b7WasteNumeric';
+import type {
+  B7Quantity,
+  B7RowInterpretation,
+  B7RowIssue,
+  B7Unit,
+  B7WasteField,
+  B7WasteRowState,
+} from '@/lib/vsme/b7WasteNumeric';
 import type { NumericEnterDecision } from '@/lib/numericEnterKey';
 import type { NumericSaveOutcome } from '@/lib/numericAnswerCommit';
 import {
@@ -1192,11 +1226,52 @@ type B7WasteDraftRow = {
   wasteTypeCode: string;
   wasteType: string;
   unit: string;
+  // P5A.1: ACCEPTED (persisted) quantity texts -- hydrated serializations or
+  // committed canonical values, never drafts (drafts live in the shared
+  // numeric draft map). Each carries its own persisted unit.
   diverted: string;
   disposal: string;
+  divertedUnit?: string;
+  disposalUnit?: string;
+  /** Mixed / ambiguous / unconfirmed persisted units of this row. */
+  unitIssue?: B7RowIssue | null;
+  /** The mixed state comes from a partially saved unit change. */
+  unitIssuePartial?: boolean;
   isNa?: boolean;
   isOmitted?: boolean;
 };
+
+// P5A.1: accepted Waste row state for the pure B7 helper.
+const toB7WasteRowState = (row: B7WasteDraftRow, isUuid: (value: string) => boolean, tableNa = false): B7WasteRowState => {
+  const quantity = (text: string, unit: string | undefined): B7Quantity | null => {
+    const trimmed = String(text ?? '').trim();
+    if (!trimmed) return null;
+    return { text: trimmed, unit: (normalizeB7Unit(unit) || normalizeB7Unit(row.unit)) as B7Unit };
+  };
+  const instanceId = String(row.instanceId ?? '').trim();
+  return {
+    instanceId: instanceId && isUuid(instanceId) ? instanceId : null,
+    unit: normalizeB7Unit(row.unit),
+    diverted: quantity(row.diverted, row.divertedUnit),
+    disposal: quantity(row.disposal, row.disposalUnit),
+    issue: row.unitIssue ?? null,
+    // Accepted answer state (row Omit / table N/A), re-checked when a queued
+    // operation runs.
+    isNa: row.isNa === true,
+    isOmitted: row.isOmitted === true,
+    tableNa,
+  };
+};
+// P5A.1: an empty, unpersisted Waste placeholder row with a FRESH client
+// identity (never the identity of a deleted row). The initial render uses a
+// fixed id (identical server / client render); hydration replaces it.
+const B7_WASTE_INITIAL_PLACEHOLDER_ROW_ID = 'b7-waste-initial-placeholder';
+const makeB7WastePlaceholderRow = (rowId: string = nextB7WastePlaceholderRowId()): B7WasteDraftRow => ({
+  rowId, instanceId: null, wasteTypeCode: '', wasteType: '', unit: '', diverted: '', disposal: '', isNa: false,
+});
+const b7RowIssueFromInterpretation = (issue: B7RowInterpretation['issue']): B7RowIssue | null => (
+  issue === 'mixed' ? { kind: 'mixed', targetUnit: null } : issue === 'ambiguous' ? { kind: 'ambiguous' } : null
+);
 
 type B7MaterialDraftRow = {
   rowId: string;
@@ -1392,9 +1467,20 @@ export default function VsmeSectionClient() {
   const [loadingHeader, setLoadingHeader] = useState(false);
   const [errorHeader, setErrorHeader] = useState<string | null>(null);
   const [cta, setCta] = useState<VsmeCtaV2 | null>(null);
-  const [b7WasteDraftRows, setB7WasteDraftRows] = useState<B7WasteDraftRow[]>([
-    { rowId: '1', instanceId: null, wasteTypeCode: '', wasteType: '', unit: '', diverted: '', disposal: '' },
+  const [b7WasteDraftRows, setB7WasteDraftRows] = useState<B7WasteDraftRow[]>(() => [
+    makeB7WastePlaceholderRow(B7_WASTE_INITIAL_PLACEHOLDER_ROW_ID),
   ]);
+  // P5A.1: latest rendered Waste rows, for operations queued on the Waste
+  // chain (they run after the render barrier, never from a stale closure).
+  const b7WasteDraftRowsRef = useRef(b7WasteDraftRows);
+  b7WasteDraftRowsRef.current = b7WasteDraftRows;
+  // P5A.1: Waste table synchronization error (recompute / refresh failed after
+  // a persisted raw write), per report.
+  const [b7WasteSyncErrorFor, setB7WasteSyncErrorFor] = useState<string | null>(null);
+  // P5A.1: confirmed table-level N/A of Waste Generated (all six derived totals
+  // carry na in answersById -- the existing accepted model), published by the
+  // B7 render for the report it was computed for. Read by queued operations.
+  const b7WasteTableNaRef = useRef<{ reportId: string | null; na: boolean }>({ reportId: null, na: false });
   const [b7OpenWasteTypeRowId, setB7OpenWasteTypeRowId] = useState<string | null>(null);
   const [b7TypedWasteTypeRowId, setB7TypedWasteTypeRowId] = useState<string | null>(null);
   const [b7OpenRowMenuId, setB7OpenRowMenuId] = useState<string | null>(null);
@@ -2194,6 +2280,10 @@ export default function VsmeSectionClient() {
   // report + question (NumericCommitCoordinator.key). answersById and
   // allQuestions keep only accepted values for these inputs.
   const [numericDraftByKey, setNumericDraftByKey] = useState<Record<string, string>>({});
+  // Latest rendered drafts, for queued operations that must see whether a
+  // draft is still unresolved when they run (P5A.1 B7 unit changes).
+  const numericDraftByKeyRef = useRef(numericDraftByKey);
+  numericDraftByKeyRef.current = numericDraftByKey;
   const [numericFeedbackByKey, setNumericFeedbackByKey] = useState<Record<string, NumericFieldFeedback>>({});
   // Render barrier for the ordered chain: an operation that waited for an
   // earlier one of the same report/question first forces a render and
@@ -2436,7 +2526,7 @@ export default function VsmeSectionClient() {
   useEffect(() => {
     b7RowsHydratedRef.current = false;
     b7CreateRowPromiseByRowIdRef.current = {};
-    setB7WasteDraftRows([{ rowId: '1', instanceId: null, wasteTypeCode: '', wasteType: '', unit: '', diverted: '', disposal: '', isNa: false }]);
+    setB7WasteDraftRows([makeB7WastePlaceholderRow()]);
     setB7OpenWasteTypeRowId(null);
     setB7TypedWasteTypeRowId(null);
     setB7WasteTypeDropdownPos(null);
@@ -4262,108 +4352,37 @@ export default function VsmeSectionClient() {
       }
     }
 
+    // P5A.1: one atomic RPC (deployed: SECURITY INVOKER, RLS applies). On
+    // activation it ensures all six derived answers exist and are N/A (raw
+    // and derived Omitted replaced by N/A); on removal it clears na and runs
+    // recalculate_b7_waste_totals itself. Success only for a returned true
+    // without error; nothing is written client-side, and there is no fallback.
     const supabase = createSupabaseBrowserClient();
-    const repeatableQuestionIds: string[] = [];
-    const derivedTotalQuestionIds: string[] = [];
-
-    for (const q of sectionQuestions as any[]) {
-      const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
-      const questionId = String((q as any)?.question_id ?? '').trim();
-      if (!questionId) continue;
-
-      if (
-        datapointId === B7_DIVERTED_MASS_DATAPOINT_ID
-        || datapointId === B7_DISPOSAL_MASS_DATAPOINT_ID
-        || datapointId === B7_DIVERTED_VOLUME_DATAPOINT_ID
-        || datapointId === B7_DISPOSAL_VOLUME_DATAPOINT_ID
-      ) {
-        repeatableQuestionIds.push(questionId);
-      }
-
-      if (B7_DERIVED_TOTAL_DATAPOINT_IDS.includes(datapointId as any)) {
-        derivedTotalQuestionIds.push(questionId);
-      }
-    }
-
-    const applyNaMetadata = (valueJsonb: any) => {
-      const nextJson: Record<string, any> =
-        valueJsonb && typeof valueJsonb === 'object' && !Array.isArray(valueJsonb)
-          ? { ...valueJsonb }
-          : {};
-
-      if (nextNa) {
-        nextJson.na = true;
-        delete nextJson.omitted_sensitive;
-      } else {
-        delete nextJson.na;
-      }
-
-      return nextJson;
-    };
-
-    try {
-      if (repeatableQuestionIds.length > 0) {
-        const { data: existingRepeatableRows, error: existingRepeatableRowsError } = await supabase
-          .from('disclosure_answer')
-          .select('id, value_jsonb')
-          .eq('report_id', reportId)
-          .in('question_id', repeatableQuestionIds)
-          .not('repeatable_instance_id', 'is', null);
-
-        if (existingRepeatableRowsError) throw existingRepeatableRowsError;
-
-        for (const row of (existingRepeatableRows as any[]) ?? []) {
-          const id = String(row?.id ?? '').trim();
-          if (!id) continue;
-          const nextJson = applyNaMetadata(row?.value_jsonb);
-          const { error: updateError } = await supabase
-            .from('disclosure_answer')
-            .update({ value_jsonb: nextJson })
-            .eq('id', id);
-          if (updateError) throw updateError;
-        }
-      }
-
-      if (derivedTotalQuestionIds.length > 0) {
-        const { data: existingDerivedRows, error: existingDerivedRowsError } = await supabase
-          .from('disclosure_answer')
-          .select('id, value_jsonb')
-          .eq('report_id', reportId)
-          .in('question_id', derivedTotalQuestionIds)
-          .is('repeatable_instance_id', null);
-
-        if (existingDerivedRowsError) throw existingDerivedRowsError;
-
-        for (const row of (existingDerivedRows as any[]) ?? []) {
-          const id = String(row?.id ?? '').trim();
-          if (!id) continue;
-          const nextJson = applyNaMetadata(row?.value_jsonb);
-          const { error: updateError } = await supabase
-            .from('disclosure_answer')
-            .update({ value_jsonb: nextJson })
-            .eq('id', id);
-          if (updateError) throw updateError;
-        }
-      }
-
-      return true;
-    } catch (err) {
-      console.error('B7 save table-level N/A failed', {
-        reportId,
-        nextNa,
-        repeatableQuestionCount: repeatableQuestionIds.length,
-        derivedQuestionCount: derivedTotalQuestionIds.length,
-        message: (err as any)?.message,
-        code: (err as any)?.code,
-        details: (err as any)?.details,
-        hint: (err as any)?.hint,
+    const payload = { p_report_id: reportId, p_set_na: nextNa };
+    const { data, error: rpcError } = await supabase.rpc('save_b7_waste_generated_table_na', payload);
+    if (rpcError) {
+      console.error('B7 save_b7_waste_generated_table_na failed', {
+        payload,
+        message: rpcError.message,
+        code: (rpcError as { code?: string }).code ?? null,
+        details: (rpcError as { details?: string }).details ?? null,
+        hint: (rpcError as { hint?: string }).hint ?? null,
       });
       return false;
     }
+    if (data !== true) {
+      console.error('B7 save_b7_waste_generated_table_na returned a non-true result', { payload, data });
+      return false;
+    }
+    return true;
   }, [reportId, sectionQuestions]);
 
-  const refreshB7DerivedTotalsAnswers = useCallback(async () => {
-    if (!reportId || normalizedSectionCode !== 'B7') return;
+  // P5A.1: reports whether the authoritative refresh succeeded, and applies
+  // it only while its report is still the active one (question ids are shared
+  // across reports, so a late refresh must never paint another report).
+  const refreshB7DerivedTotalsAnswers = useCallback(async (): Promise<boolean> => {
+    if (!reportId || normalizedSectionCode !== 'B7') return false;
+    const targetReportId = reportId;
 
     const totalsByDatapoint = new Map<string, string>();
     for (const q of sectionQuestions as any[]) {
@@ -4375,20 +4394,21 @@ export default function VsmeSectionClient() {
     }
 
     const questionIds = Array.from(totalsByDatapoint.values());
-    if (questionIds.length === 0) return;
+    if (questionIds.length === 0) return false;
 
     const supabase = createSupabaseBrowserClient();
     const { data, error: answersError } = await supabase
       .from('disclosure_answer')
       .select('question_id, value_text, value_numeric, value_date, value_boolean, value_jsonb')
-      .eq('report_id', reportId)
+      .eq('report_id', targetReportId)
       .is('repeatable_instance_id', null)
       .in('question_id', questionIds);
 
     if (answersError) {
       console.error('B7 refresh derived totals failed', answersError);
-      return;
+      return false;
     }
+    if (reportIdRef.current !== targetReportId) return true;
 
     const rowByQuestionId = new Map<string, any>();
     for (const row of (data as any[]) ?? []) {
@@ -4413,16 +4433,22 @@ export default function VsmeSectionClient() {
       }
       return next;
     });
+    return true;
   }, [normalizedSectionCode, reportId, sectionQuestions]);
 
-  const recalculateAndRefreshB7Totals = useCallback(async () => {
-    if (normalizedSectionCode !== 'B7') return;
+  // P5A.1: true only when the server recompute, the derived-state sync, the
+  // authoritative refresh and the progress refresh all succeeded (the raw
+  // write before it stands either way). Progress refresh targets its own report.
+  const recalculateAndRefreshB7Totals = useCallback(async (): Promise<boolean> => {
+    if (normalizedSectionCode !== 'B7' || !reportId) return false;
+    const targetReportId = reportId;
     const recalculated = await recalculateB7WasteTotals();
-    if (!recalculated) return;
-    await syncB7DerivedTotalsOmittedState();
-    await refreshB7DerivedTotalsAnswers();
-    await refreshCta();
-  }, [normalizedSectionCode, recalculateB7WasteTotals, syncB7DerivedTotalsOmittedState, refreshB7DerivedTotalsAnswers, refreshCta]);
+    if (!recalculated) return false;
+    const synced = await syncB7DerivedTotalsOmittedState();
+    const refreshed = await refreshB7DerivedTotalsAnswers();
+    const ctaRefreshed = await refreshCta(targetReportId);
+    return synced !== false && refreshed && ctaRefreshed !== false;
+  }, [normalizedSectionCode, reportId, recalculateB7WasteTotals, syncB7DerivedTotalsOmittedState, refreshB7DerivedTotalsAnswers, refreshCta]);
 
   const ensureB7RowInstanceId = useCallback(async (
     rowId: string,
@@ -4430,7 +4456,10 @@ export default function VsmeSectionClient() {
     axisIdentifier?: string | null,
     label?: string | null,
   ) => {
-    const existingRow = b7WasteDraftRows.find((row) => row.rowId === rowId);
+    // P5A.1: latest rows (ref), and the creation result is attached only while
+    // the report that created it is still active.
+    const targetReportId = reportId;
+    const existingRow = b7WasteDraftRowsRef.current.find((row) => row.rowId === rowId);
     const existingInstanceId = String(existingRow?.instanceId ?? '').trim();
 
     if (existingInstanceId && isUuidValue(existingInstanceId)) return existingInstanceId;
@@ -4445,7 +4474,7 @@ export default function VsmeSectionClient() {
         label: label ?? null,
       });
 
-      if (createdId) {
+      if (createdId && reportIdRef.current === targetReportId) {
         setB7WasteDraftRows((prev) => prev.map((row) => (
           row.rowId === rowId ? { ...row, instanceId: createdId, sortOrder: row.sortOrder ?? sortOrder } : row
         )));
@@ -4460,7 +4489,7 @@ export default function VsmeSectionClient() {
     } finally {
       b7CreateRowPromiseByRowIdRef.current[rowId] = null;
     }
-  }, [b7WasteDraftRows, createB7WasteRow, isUuidValue]);
+  }, [reportId, createB7WasteRow, isUuidValue]);
 
   useEffect(() => {
     if (!b4OpenRowOptionsId) return;
@@ -5512,12 +5541,22 @@ export default function VsmeSectionClient() {
             return 0;
           })[0]?.unit ?? '';
 
-          const selectedDivertedValue = selectedDiverted && selectedDiverted.valueNumeric != null
-            ? String(selectedDiverted.valueNumeric)
-            : '';
-          const selectedDisposalValue = selectedDisposal && selectedDisposal.valueNumeric != null
-            ? String(selectedDisposal.valueNumeric)
-            : '';
+          // P5A.1: values and the shared unit come from an explicit
+          // interpretation of ALL persisted raw answers: a row whose saved
+          // quantities carry different units ('mixed') or several valued
+          // branches for one column ('ambiguous') is surfaced, never guessed
+          // or repaired on load.
+          const interpretation = interpretB7WasteAnswers(allCandidates.map((candidate) => ({
+            field: (candidate.datapointId === B7_DIVERTED_MASS_DATAPOINT_ID || candidate.datapointId === B7_DIVERTED_VOLUME_DATAPOINT_ID)
+              ? 'diverted' as const
+              : 'disposal' as const,
+            branch: (candidate.datapointId === B7_DIVERTED_VOLUME_DATAPOINT_ID || candidate.datapointId === B7_DISPOSAL_VOLUME_DATAPOINT_ID)
+              ? 'volume' as const
+              : 'mass' as const,
+            valueNumeric: candidate.valueNumeric,
+            unit: candidate.unit,
+            updatedAt: candidate.updatedAt,
+          })));
 
           const selectedUnitNormalized = String(selectedUnit ?? '').trim().toLowerCase();
           const selectedBranch = selectedUnitNormalized === 'm3'
@@ -5541,9 +5580,12 @@ export default function VsmeSectionClient() {
             sortOrder: Number.isFinite(Number(row?.sort_order)) ? Number(row.sort_order) : null,
             wasteTypeCode: !isInternalWasteIdentifier(axisIdentifier) ? axisIdentifier : '',
             wasteType: displayWasteType,
-            unit: selectedUnit,
-            diverted: selectedDivertedValue,
-            disposal: selectedDisposalValue,
+            unit: interpretation.unit,
+            diverted: interpretation.diverted?.text ?? '',
+            disposal: interpretation.disposal?.text ?? '',
+            divertedUnit: interpretation.diverted?.unit,
+            disposalUnit: interpretation.disposal?.unit,
+            unitIssue: b7RowIssueFromInterpretation(interpretation.issue),
             isNa: allCandidates.length > 0 && allCandidates.every((candidate) => candidate.isNa === true),
             isOmitted: rowBranchCandidates.some((candidate) => candidate.isOmitted === true),
           } as B7WasteDraftRow;
@@ -5552,7 +5594,7 @@ export default function VsmeSectionClient() {
         if (rows.length > 0) {
           setB7WasteDraftRows(rows);
         } else {
-          setB7WasteDraftRows([{ rowId: '1', instanceId: null, wasteTypeCode: '', wasteType: '', unit: '', diverted: '', disposal: '', isNa: false }]);
+          setB7WasteDraftRows([makeB7WastePlaceholderRow()]);
         }
 
         b7RowsHydratedRef.current = true;
@@ -5561,7 +5603,7 @@ export default function VsmeSectionClient() {
           console.error('[B7] Failed to hydrate repeatable rows:', error);
         }
         if (!cancelled) {
-          setB7WasteDraftRows([{ rowId: '1', instanceId: null, wasteTypeCode: '', wasteType: '', unit: '', diverted: '', disposal: '', isNa: false }]);
+          setB7WasteDraftRows([makeB7WastePlaceholderRow()]);
           b7RowsHydratedRef.current = true;
         }
       }
@@ -12167,182 +12209,416 @@ export default function VsmeSectionClient() {
       setB7WasteDraftRows((prev) => prev.map((row) => (row.rowId === rowId ? { ...row, ...patch } : row)));
     };
 
-    const persistB7WasteTypeSelection = async (rowId: string, nextWasteTypeCode: string, nextWasteTypeLabel: string, rowIndex: number) => {
+    // --- P5A.1 Waste Generated: ordering, drafts, commits, unit changes -------
+    // ONE ordered chain per report for every operation that can interfere with
+    // Waste persistence (quantity commits, unit changes, waste type, add /
+    // delete, row Omit, table N/A, and their recompute / refresh). Operations
+    // read the latest rows (ref) when they RUN and never admit another
+    // operation (no recursion into the chain).
+    const B7_WASTE_CHAIN_ID = 'b7:waste-generated';
+    const b7WasteDraftId = (rowId: string, field: B7WasteField | 'unit' | 'row') => `b7waste:${rowId}:${field}`;
+    const isB7WasteReportActive = (targetReportId: string) => reportIdRef.current === targetReportId;
+    // Confirmed table N/A when the operation RUNS; a value published for
+    // another report never counts as "not N/A".
+    const confirmedB7TableNaFor = (targetReportId: string) => (
+      b7WasteTableNaRef.current.reportId !== targetReportId || b7WasteTableNaRef.current.na
+    );
+    const latestB7WasteRow = (rowId: string) => b7WasteDraftRowsRef.current.find((candidate) => candidate.rowId === rowId) ?? null;
+    const b7WasteAcceptedText = (row: B7WasteDraftRow, field: B7WasteField) => (field === 'diverted' ? row.diverted : row.disposal);
+    const patchB7WasteRowFor = (targetReportId: string, rowId: string, patch: Partial<B7WasteDraftRow>) => {
+      if (!isB7WasteReportActive(targetReportId)) return;
+      setB7WasteDraftRows((prev) => prev.map((row) => (row.rowId === rowId ? { ...row, ...patch } : row)));
+    };
+    const setB7WasteFeedbackFor = (targetReportId: string, rowId: string, field: B7WasteField | 'unit' | 'row', message: string | null) => {
+      if (!isB7WasteReportActive(targetReportId)) return;
+      setNumericFeedback(
+        NumericCommitCoordinator.key(targetReportId, b7WasteDraftId(rowId, field)),
+        message ? { kind: 'invalid', message } : null,
+      );
+    };
+    const noteB7WasteSyncFor = (targetReportId: string, syncFailed: boolean) => {
+      if (!isB7WasteReportActive(targetReportId)) return;
+      setB7WasteSyncErrorFor(syncFailed ? targetReportId : null);
+    };
+    const enqueueB7Waste = (operation: (targetReportId: string) => Promise<void>): Promise<void> => {
+      if (!reportId) return Promise.resolve();
+      const targetReportId = reportId;
+      return numericCommitCoordinator.enqueue(targetReportId, B7_WASTE_CHAIN_ID, async () => {
+        if (!isB7WasteReportActive(targetReportId)) return;
+        await operation(targetReportId);
+      }).catch((error: unknown) => {
+        if (!(error instanceof NumericCommitChainClosedError)) console.error('B7 Waste operation failed', error);
+      });
+    };
+    const saveB7WasteField = (instanceId: string, field: B7WasteField, value: number, unit: B7Unit) => (
+      field === 'diverted'
+        ? saveB7WasteDivertedAnswer({ repeatableInstanceId: instanceId, valueNumeric: value, unit, clear: false })
+        : saveB7WasteDisposalAnswer({ repeatableInstanceId: instanceId, valueNumeric: value, unit, clear: false })
+    );
+    // Existing per-field clear: deletes both branches of this field only.
+    const clearB7WasteField = (instanceId: string, field: B7WasteField) => (
+      field === 'diverted'
+        ? saveB7WasteDivertedAnswer({ repeatableInstanceId: instanceId, clear: true })
+        : saveB7WasteDisposalAnswer({ repeatableInstanceId: instanceId, clear: true })
+    );
+    const b7WasteRawQuestionMeta = new Map<string, { field: B7WasteField; branch: 'mass' | 'volume' }>();
+    for (const q of sectionQuestions) {
+      const datapointId = normalizeDatapointId(q?.vsme_datapoint_id ?? q?.code);
+      const questionId = String(q?.question_id ?? '').trim();
+      if (!questionId) continue;
+      if (datapointId === B7_DIVERTED_MASS_DATAPOINT_ID) b7WasteRawQuestionMeta.set(questionId, { field: 'diverted', branch: 'mass' });
+      else if (datapointId === B7_DIVERTED_VOLUME_DATAPOINT_ID) b7WasteRawQuestionMeta.set(questionId, { field: 'diverted', branch: 'volume' });
+      else if (datapointId === B7_DISPOSAL_MASS_DATAPOINT_ID) b7WasteRawQuestionMeta.set(questionId, { field: 'disposal', branch: 'mass' });
+      else if (datapointId === B7_DISPOSAL_VOLUME_DATAPOINT_ID) b7WasteRawQuestionMeta.set(questionId, { field: 'disposal', branch: 'volume' });
+    }
+    // Authoritative read-back of one row's raw answers (values, units, branch).
+    const readBackB7WasteRow = async (targetReportId: string, instanceId: string): Promise<B7RowInterpretation | null> => {
+      const questionIds = Array.from(b7WasteRawQuestionMeta.keys());
+      if (questionIds.length === 0) return null;
+      try {
+        const supabase = createSupabaseBrowserClient();
+        const { data, error: readError } = await supabase
+          .from('disclosure_answer')
+          .select('question_id, value_numeric, unit, updated_at')
+          .eq('report_id', targetReportId)
+          .eq('repeatable_instance_id', instanceId)
+          .in('question_id', questionIds);
+        if (readError) throw readError;
+        const answers = ((data ?? []) as Array<{ question_id?: unknown; value_numeric?: unknown; unit?: unknown; updated_at?: unknown }>)
+          .flatMap((answer) => {
+            const meta = b7WasteRawQuestionMeta.get(String(answer?.question_id ?? ''));
+            if (!meta) return [];
+            return [{
+              ...meta,
+              valueNumeric: answer?.value_numeric == null ? null : Number(answer.value_numeric),
+              unit: answer?.unit == null ? null : String(answer.unit),
+              updatedAt: answer?.updated_at == null ? null : String(answer.updated_at),
+            }];
+          });
+        return interpretB7WasteAnswers(answers);
+      } catch (readBackError) {
+        console.error('B7 Waste row read-back failed', readBackError);
+        return null;
+      }
+    };
+    const b7RowPatchFromInterpretation = (
+      interpretation: B7RowInterpretation,
+      targetUnit: B7Unit | null,
+      partial: boolean,
+    ): Partial<B7WasteDraftRow> => ({
+      unit: interpretation.unit,
+      diverted: interpretation.diverted?.text ?? '',
+      disposal: interpretation.disposal?.text ?? '',
+      divertedUnit: interpretation.diverted?.unit,
+      disposalUnit: interpretation.disposal?.unit,
+      unitIssue: interpretation.issue === 'mixed'
+        ? { kind: 'mixed', targetUnit }
+        : interpretation.issue === 'ambiguous' ? { kind: 'ambiguous' } : null,
+      unitIssuePartial: partial && interpretation.issue === 'mixed',
+    });
+    const b7UnitChangeIoFor = (targetReportId: string, instanceId: string | null) => ({
+      save: (field: B7WasteField, value: number, unit: B7Unit) => (
+        instanceId ? saveB7WasteField(instanceId, field, value, unit) : Promise.resolve(false)
+      ),
+      readBack: () => (instanceId ? readBackB7WasteRow(targetReportId, instanceId) : Promise.resolve(null)),
+      recompute: () => recalculateAndRefreshB7Totals(),
+    });
+    const applyB7UnitChangeResult = (
+      targetReportId: string,
+      rowId: string,
+      targetUnit: B7Unit,
+      quantities: Pick<B7WasteRowState, 'diverted' | 'disposal'>,
+      result: Awaited<ReturnType<typeof runB7UnitChange>>,
+    ) => {
+      if (result.kind === 'saved') {
+        patchB7WasteRowFor(targetReportId, rowId, {
+          unit: targetUnit,
+          diverted: quantities.diverted?.text ?? '',
+          disposal: quantities.disposal?.text ?? '',
+          divertedUnit: quantities.diverted ? targetUnit : undefined,
+          disposalUnit: quantities.disposal ? targetUnit : undefined,
+          unitIssue: null,
+          unitIssuePartial: false,
+        });
+        setB7WasteFeedbackFor(targetReportId, rowId, 'unit', null);
+        noteB7WasteSyncFor(targetReportId, result.syncFailed);
+        return;
+      }
+      if (result.kind === 'not_saved') {
+        setB7WasteFeedbackFor(targetReportId, rowId, 'unit', B7_UNIT_CHANGE_FAILED_MESSAGE);
+        return;
+      }
+      // Partial: never claim the change; reconcile with what is persisted.
+      patchB7WasteRowFor(targetReportId, rowId, result.confirmed
+        ? b7RowPatchFromInterpretation(result.confirmed, targetUnit, true)
+        : { unitIssue: { kind: 'unconfirmed', targetUnit } });
+      setB7WasteFeedbackFor(targetReportId, rowId, 'unit', null);
+      noteB7WasteSyncFor(targetReportId, result.syncFailed);
+    };
+    // Explicit repair of a mixed / unconfirmed row: read back first, relabel
+    // only confirmed quantities, refuse when they changed meanwhile.
+    const runB7WasteRepairOp = async (targetReportId: string, rowId: string, targetUnit: B7Unit | null) => {
+      const latest = latestB7WasteRow(rowId);
+      if (!latest) return;
+      const state = toB7WasteRowState(latest, isUuidValue, confirmedB7TableNaFor(targetReportId));
+      const repair = await runB7UnitRepair(state, targetUnit, b7UnitChangeIoFor(targetReportId, state.instanceId));
+      if (repair.kind === 'blocked') {
+        setB7WasteFeedbackFor(targetReportId, rowId, 'unit', repair.message);
+        return;
+      }
+      if (repair.kind === 'unconfirmed') {
+        patchB7WasteRowFor(targetReportId, rowId, { unitIssue: { kind: 'unconfirmed', targetUnit } });
+        return;
+      }
+      if (repair.kind === 'changed') {
+        applyB7UnitChangeResult(targetReportId, rowId, targetUnit as B7Unit, repair.confirmed, repair.result);
+        return;
+      }
+      const keepTarget = repair.kind === 'confirmed' ? null : targetUnit;
+      patchB7WasteRowFor(targetReportId, rowId, b7RowPatchFromInterpretation(repair.confirmed, keepTarget, false));
+      setB7WasteFeedbackFor(
+        targetReportId,
+        rowId,
+        'unit',
+        repair.kind === 'conflict' ? B7_UNIT_CONFLICT_MESSAGE : repair.kind === 'refused' ? repair.message : null,
+      );
+    };
+    const requestB7WasteRepair = (rowId: string, targetUnit: B7Unit | null) => {
+      void enqueueB7Waste((targetReportId) => runB7WasteRepairOp(targetReportId, rowId, targetUnit));
+    };
+
+    const persistB7WasteTypeSelection = (rowId: string, nextWasteTypeCode: string, nextWasteTypeLabel: string, rowIndex: number) => {
       const code = String(nextWasteTypeCode ?? '').trim();
       const label = String(nextWasteTypeLabel ?? '').trim();
       if (!code || !label) return;
 
-      const instanceId = await ensureB7RowInstanceId(rowId, rowIndex + 1, code, label);
-      if (!instanceId) return;
+      void enqueueB7Waste(async (targetReportId) => {
+        if (!latestB7WasteRow(rowId)) return;
+        const instanceId = await ensureB7RowInstanceId(rowId, rowIndex + 1, code, label);
+        if (!instanceId || !isB7WasteReportActive(targetReportId)) return;
 
-      const updated = await updateB7WasteRowContext({
-        repeatableInstanceId: instanceId,
-        axisIdentifier: code,
-        label,
-        sortOrder: rowIndex + 1,
+        const updated = await updateB7WasteRowContext({
+          repeatableInstanceId: instanceId,
+          axisIdentifier: code,
+          label,
+          sortOrder: rowIndex + 1,
+        });
+        if (updated) {
+          noteB7WasteSyncFor(targetReportId, !(await recalculateAndRefreshB7Totals()));
+        }
       });
-      if (updated) {
-        await recalculateAndRefreshB7Totals();
-      }
     };
 
-    const addB7WasteDraftRow = async () => {
-      const existingSortOrders = b7WasteDraftRows
-        .map((candidate) => Number(candidate.sortOrder))
-        .filter((value) => Number.isFinite(value) && value > 0);
+    const addB7WasteDraftRow = () => {
+      void enqueueB7Waste(async (targetReportId) => {
+        const existingSortOrders = b7WasteDraftRowsRef.current
+          .map((candidate) => Number(candidate.sortOrder))
+          .filter((value) => Number.isFinite(value) && value > 0);
 
-      const nextSortOrder = existingSortOrders.length > 0
-        ? Math.max(...existingSortOrders) + 1
-        : 1;
+        const nextSortOrder = existingSortOrders.length > 0
+          ? Math.max(...existingSortOrders) + 1
+          : 1;
 
-      const createdId = await createB7WasteRow({ sortOrder: nextSortOrder });
-      if (!createdId) return;
+        // Same execution-time guard as quantity writes: no row while the table
+        // is N/A, or while its state for this report cannot be confirmed.
+        if (b7AddRowBlocked(confirmedB7TableNaFor(targetReportId))) return;
+        const createdId = await createB7WasteRow({ sortOrder: nextSortOrder });
+        // Never attach an instance to the rows of another report.
+        if (!createdId || !isB7WasteReportActive(targetReportId)) return;
 
-      setB7WasteDraftRows((prev) => ([
-        ...prev,
-        {
-          rowId: createdId,
-          instanceId: createdId,
-          sortOrder: nextSortOrder,
-          wasteTypeCode: '',
-          wasteType: '',
-          unit: '',
-          diverted: '',
-          disposal: '',
-          isNa: false,
+        setB7WasteDraftRows((prev) => ([
+          ...prev,
+          {
+            rowId: createdId,
+            instanceId: createdId,
+            sortOrder: nextSortOrder,
+            wasteTypeCode: '',
+            wasteType: '',
+            unit: '',
+            diverted: '',
+            disposal: '',
+            isNa: false,
+          },
+        ]));
+      });
+    };
+
+    // Blur / Enter commit of one quantity (recycling / reuse or disposal).
+    const commitB7WasteField = (rowId: string, field: B7WasteField, rawText: string) => {
+      if (!reportId) return;
+      const targetReportId = reportId;
+      const draftId = b7WasteDraftId(rowId, field);
+      const key = NumericCommitCoordinator.key(targetReportId, draftId);
+      // Focus and blur without an edit commits nothing.
+      if (!(key in numericDraftByKey)) return;
+      const row = b7WasteDraftRows.find((candidate) => candidate.rowId === rowId);
+      if (!row) return;
+      const acceptedText = b7WasteAcceptedText(row, field);
+      const resolution = resolveB7AmountCommit(rawText, acceptedText);
+      if (resolution.kind === 'invalid') {
+        // Invalid: the draft stays visible with its error; no instance, clear,
+        // write or recalculation.
+        setNumericFeedback(key, { kind: 'invalid', message: resolution.message });
+        return;
+      }
+      let outcome = null as Awaited<ReturnType<typeof runB7FieldCommit>> | null;
+      const { done } = numericCommitCoordinator.commit({
+        reportId: targetReportId,
+        questionId: draftId,
+        chainQuestionId: B7_WASTE_CHAIN_ID,
+        rawText,
+        acceptedText,
+        directAdmission: false,
+        isReportActive: (candidateReportId) => reportIdRef.current === candidateReportId,
+        write: async (canonical) => {
+          const latest = latestB7WasteRow(rowId);
+          const rowIndex = b7WasteDraftRowsRef.current.findIndex((candidate) => candidate.rowId === rowId);
+          const wasteCode = latest?.wasteTypeCode ? String(latest.wasteTypeCode).trim() : (latest?.wasteType ? String(latest.wasteType).trim() : null);
+          const wasteLabel = latest?.wasteType ? String(latest.wasteType).trim() : (latest?.wasteTypeCode ? String(latest.wasteTypeCode).trim() : null);
+          outcome = await runB7FieldCommit(latest ? toB7WasteRowState(latest, isUuidValue, confirmedB7TableNaFor(targetReportId)) : null, field, canonical, {
+            ensureInstance: () => ensureB7RowInstanceId(rowId, rowIndex + 1, wasteCode, wasteLabel),
+            save: saveB7WasteField,
+            clear: clearB7WasteField,
+            recompute: () => recalculateAndRefreshB7Totals(),
+          });
+          if (outcome.kind === 'saved') {
+            const accepted = outcome.accepted;
+            patchB7WasteRowFor(targetReportId, rowId, field === 'diverted'
+              ? { diverted: accepted?.text ?? '', divertedUnit: accepted?.unit }
+              : { disposal: accepted?.text ?? '', disposalUnit: accepted?.unit });
+            noteB7WasteSyncFor(targetReportId, outcome.syncFailed);
+            // The raw value is persisted either way; a refresh failure is shown at table level.
+            return { status: 'saved' };
+          }
+          if (outcome.kind === 'unchanged') return { status: 'saved' };
+          if (outcome.kind === 'skipped') return { status: 'skipped' };
+          return { status: 'not_saved' };
         },
-      ]));
+      });
+      if (!done) return;
+      setNumericFeedback(key, null);
+      void done.then((result) => {
+        if (reportIdRef.current !== targetReportId) return;
+        const settlement = planNumericCommitSettlement(result);
+        if (settlement.clearDraft) {
+          setNumericDraftByKey((prev) => {
+            if (!(key in prev)) return prev;
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          });
+        }
+        // A newer draft of this field owns its own feedback.
+        if (!result.latest || !outcome) return;
+        if (outcome.kind === 'refused') setNumericFeedback(key, { kind: 'invalid', message: outcome.message });
+        else if (outcome.kind === 'not_saved') setNumericFeedback(key, { kind: 'invalid', message: B7_QUANTITY_SAVE_FAILED_MESSAGE });
+      });
+    };
+    // Shared Enter confirmation: unchanged -> leave; otherwise the same
+    // resolution as the blur commit; invalid runs its existing feedback.
+    const confirmB7WasteFieldOnEnter = (row: B7WasteDraftRow, field: B7WasteField, rawText: string) => {
+      if (!reportId || !(NumericCommitCoordinator.key(reportId, b7WasteDraftId(row.rowId, field)) in numericDraftByKey)) return 'commit' as const;
+      return numericEnterDecision(
+        resolveB7AmountCommit(rawText, b7WasteAcceptedText(row, field)),
+        () => commitB7WasteField(row.rowId, field, rawText),
+      );
     };
 
-    const persistB7DivertedValue = async (rowId: string, nextDiverted: string, nextUnit: string, rowIndex: number) => {
-      const unit = String(nextUnit ?? '').trim();
-      const divertedRaw = String(nextDiverted ?? '').trim();
-      const row = b7WasteDraftRows.find((candidate) => candidate.rowId === rowId);
-      const existingInstanceId = String(row?.instanceId ?? '').trim();
-
-      if (!divertedRaw) {
-        if (!existingInstanceId || !isUuidValue(existingInstanceId)) return;
-        const cleared = await saveB7WasteDivertedAnswer({
-          repeatableInstanceId: existingInstanceId,
-          clear: true,
-        });
-        if (cleared !== false) {
-          await recalculateAndRefreshB7Totals();
+    // Unit change: relabels ACCEPTED quantities (no conversion). Refused for an
+    // unresolved draft; waits for any pending commit on the Waste chain.
+    const requestB7UnitChange = (row: B7WasteDraftRow, nextUnitRaw: string) => {
+      if (!reportId) return;
+      const targetReportId = reportId;
+      const rowId = row.rowId;
+      let invalidDraft = false;
+      for (const field of ['diverted', 'disposal'] as const) {
+        const key = NumericCommitCoordinator.key(targetReportId, b7WasteDraftId(rowId, field));
+        const draft = numericDraftByKey[key];
+        if (draft === undefined) continue;
+        const resolution = resolveB7AmountCommit(draft, b7WasteAcceptedText(row, field));
+        if (resolution.kind === 'invalid') {
+          setNumericFeedback(key, { kind: 'invalid', message: resolution.message });
+          invalidDraft = true;
         }
+      }
+      if (invalidDraft) {
+        // Zero writes; the select keeps showing the accepted unit.
+        setB7WasteFeedbackFor(targetReportId, rowId, 'unit', B7_UNIT_PENDING_MESSAGE);
         return;
       }
-
-      if (!unit) return;
-
-      const parsed = Number(divertedRaw);
-      if (!Number.isFinite(parsed) || parsed < 0) return;
-
-      const instanceId = await ensureB7RowInstanceId(
-        rowId,
-        rowIndex + 1,
-        row?.wasteTypeCode ? String(row.wasteTypeCode).trim() : (row?.wasteType ? String(row.wasteType).trim() : null),
-        row?.wasteType ? String(row.wasteType).trim() : (row?.wasteTypeCode ? String(row.wasteTypeCode).trim() : null),
-      );
-      if (!instanceId) return;
-
-      const saved = await saveB7WasteDivertedAnswer({
-        repeatableInstanceId: instanceId,
-        valueNumeric: parsed,
-        unit,
-        clear: false,
-      });
-      if (saved !== false) {
-        await recalculateAndRefreshB7Totals();
-      }
-    };
-
-    const persistB7DisposalValue = async (rowId: string, nextDisposal: string, nextUnit: string, rowIndex: number) => {
-      const unit = String(nextUnit ?? '').trim();
-      const disposalRaw = String(nextDisposal ?? '').trim();
-      const row = b7WasteDraftRows.find((candidate) => candidate.rowId === rowId);
-      const existingInstanceId = String(row?.instanceId ?? '').trim();
-
-      if (!disposalRaw) {
-        if (!existingInstanceId || !isUuidValue(existingInstanceId)) return;
-        const cleared = await saveB7WasteDisposalAnswer({
-          repeatableInstanceId: existingInstanceId,
-          clear: true,
-        });
-        if (cleared !== false) {
-          await recalculateAndRefreshB7Totals();
+      setB7WasteFeedbackFor(targetReportId, rowId, 'unit', null);
+      void enqueueB7Waste(async () => {
+        const latest = latestB7WasteRow(rowId);
+        if (!latest) return;
+        const state = toB7WasteRowState(latest, isUuidValue, confirmedB7TableNaFor(targetReportId));
+        if (state.issue?.kind === 'mixed') {
+          // Selecting a unit on a mixed row is its explicit repair.
+          await runB7WasteRepairOp(targetReportId, rowId, normalizeB7Unit(nextUnitRaw) || null);
+          return;
         }
-        return;
-      }
-
-      if (!unit) return;
-
-      const parsed = Number(disposalRaw);
-      if (!Number.isFinite(parsed) || parsed < 0) return;
-
-      const instanceId = await ensureB7RowInstanceId(
-        rowId,
-        rowIndex + 1,
-        row?.wasteTypeCode ? String(row.wasteTypeCode).trim() : (row?.wasteType ? String(row.wasteType).trim() : null),
-        row?.wasteType ? String(row.wasteType).trim() : (row?.wasteTypeCode ? String(row.wasteTypeCode).trim() : null),
-      );
-      if (!instanceId) return;
-
-      const saved = await saveB7WasteDisposalAnswer({
-        repeatableInstanceId: instanceId,
-        valueNumeric: parsed,
-        unit,
-        clear: false,
+        const pendingFields = (['diverted', 'disposal'] as const).filter((field) => (
+          NumericCommitCoordinator.key(targetReportId, b7WasteDraftId(rowId, field)) in numericDraftByKeyRef.current
+        ));
+        const plan = planB7UnitChange(state, nextUnitRaw, pendingFields);
+        if (plan.kind === 'refused') {
+          setB7WasteFeedbackFor(targetReportId, rowId, 'unit', plan.message);
+          return;
+        }
+        if (plan.kind === 'local') {
+          patchB7WasteRowFor(targetReportId, rowId, { unit: plan.unit });
+          return;
+        }
+        const result = await runB7UnitChange(plan, b7UnitChangeIoFor(targetReportId, state.instanceId));
+        applyB7UnitChangeResult(targetReportId, rowId, plan.unit, state, result);
       });
-      if (saved !== false) {
-        await recalculateAndRefreshB7Totals();
-      }
     };
 
-    const removeB7WasteDraftRow = async (rowId: string) => {
+    const removeB7WasteDraftRow = (rowId: string) => {
       if (b7WasteDeletingRowId) return;
 
       setB7WasteDeletingRowId(rowId);
-      try {
-        const row = b7WasteDraftRows.find((candidate) => candidate.rowId === rowId);
-        const instanceId = String(row?.instanceId ?? '').trim();
-        if (instanceId && isUuidValue(instanceId)) {
-          const deleted = await deleteB7WasteRow(instanceId);
-          if (!deleted) return;
-          await recalculateAndRefreshB7Totals();
-        }
-
-        setB7WasteDraftRows((prev) => {
-          const remaining = prev.filter((row) => row.rowId !== rowId);
-          if (remaining.length > 0) return remaining;
-          return [{ rowId: '1', instanceId: null, wasteTypeCode: '', wasteType: '', unit: '', diverted: '', disposal: '' }];
+      if (reportId) setB7WasteFeedbackFor(reportId, rowId, 'row', null);
+      void enqueueB7Waste(async (targetReportId) => {
+        const row = latestB7WasteRow(rowId);
+        if (!row) return;
+        // A persisted row (a saved waste type only, or quantities incl. 0) is
+        // deleted through the existing RPC; an unpersisted row only locally.
+        const result = await runB7RowDelete(toB7WasteRowState(row, isUuidValue).instanceId, {
+          deleteInstance: deleteB7WasteRow,
+          recompute: () => recalculateAndRefreshB7Totals(),
         });
-      } finally {
+        if (result.kind === 'failed') {
+          // The row and its stored values stay; explicit feedback.
+          setB7WasteFeedbackFor(targetReportId, rowId, 'row', B7_ROW_DELETE_FAILED_MESSAGE);
+          return;
+        }
+        if (result.kind === 'deleted') noteB7WasteSyncFor(targetReportId, result.syncFailed);
+        if (!isB7WasteReportActive(targetReportId)) return;
+
+        // Never zero rows: the last row becomes one empty, unpersisted
+        // placeholder (no database instance until it is used).
+        // The replacement gets a FRESH identity: operations still queued for the
+        // deleted row find no row and are skipped (never retargeted to it).
+        setB7WasteDraftRows((prev) => b7RowsAfterDelete(prev, rowId, () => makeB7WastePlaceholderRow()));
+        // The deleted row's drafts and feedback go with it.
+        const rowKeys = (['diverted', 'disposal', 'unit', 'row'] as const).map((field) => NumericCommitCoordinator.key(targetReportId, b7WasteDraftId(rowId, field)));
+        const dropKeys = (prev: Record<string, unknown>) => {
+          if (!rowKeys.some((key) => key in prev)) return prev;
+          const next = { ...prev };
+          for (const key of rowKeys) delete next[key];
+          return next;
+        };
+        setNumericDraftByKey((prev) => dropKeys(prev) as Record<string, string>);
+        setNumericFeedbackByKey((prev) => dropKeys(prev) as Record<string, NumericFieldFeedback>);
+      }).finally(() => {
         setB7WasteDeletingRowId(null);
-      }
+      });
     };
 
+    // Presentation-only row total: exact sum of ACCEPTED quantities.
     const getB7DraftTotal = (row: B7WasteDraftRow) => {
       if (row.isNa === true) return '—';
-
-      const divertedRaw = String(row.diverted ?? '').trim();
-      const disposalRaw = String(row.disposal ?? '').trim();
-
-      const parseLocalAmount = (raw: string) => {
-        if (!raw) return { empty: true, valid: true, value: 0 };
-        const parsed = Number(raw);
-        if (!Number.isFinite(parsed) || parsed < 0) {
-          return { empty: false, valid: false, value: 0 };
-        }
-        return { empty: false, valid: true, value: parsed };
-      };
-
-      const diverted = parseLocalAmount(divertedRaw);
-      const disposal = parseLocalAmount(disposalRaw);
-
-      if (diverted.empty && disposal.empty) return '—';
-      if (!diverted.valid || !disposal.valid) return '—';
-
-      return String(diverted.value + disposal.value);
+      return b7AcceptedRowTotal(toB7WasteRowState(row, isUuidValue)) ?? '—';
     };
 
     const b7DerivedTotalQuestionIdByDatapoint = new Map<string, string>();
@@ -12406,9 +12682,8 @@ export default function VsmeSectionClient() {
         return String((q as any)?.question_id ?? '').trim();
       })
       .filter(Boolean);
-    const b7TableNaActive =
-      b7DerivedTotalQuestionIdsForNa.length === B7_DERIVED_TOTAL_DATAPOINT_IDS.length
-      && b7DerivedTotalQuestionIdsForNa.every((questionId) => answersById[questionId]?.na === true);
+    const b7TableNaActive = b7WasteTableNaActive(answersById, b7DerivedTotalQuestionIdsForNa, B7_DERIVED_TOTAL_DATAPOINT_IDS.length);
+    b7WasteTableNaRef.current = { reportId: reportId ?? null, na: b7TableNaActive };
     const b7MassDerivedOmitted = b7WasteDraftRows.some((row) => {
       const normalizedUnit = String(row.unit ?? '').trim().toLowerCase();
       return row.isOmitted === true && (normalizedUnit === 'kg' || normalizedUnit === 't');
@@ -12418,22 +12693,27 @@ export default function VsmeSectionClient() {
       row.isOmitted === true && String(row.unit ?? '').trim().toLowerCase() === 'm3'
     ));
 
-    const toggleB7TableNa = async (nextNa: boolean) => {
-      const saved = await saveB7WasteGeneratedTableNa(nextNa);
-      if (!saved) return;
-
-      setB7WasteDraftRows((prev) => prev.map((row) => ({
-        ...row,
-        isNa: nextNa,
-      })));
-
-      if (nextNa) {
-        await refreshB7DerivedTotalsAnswers();
-        await refreshCta();
-      } else {
-        await recalculateAndRefreshB7Totals();
-      }
+    // P5A.1: on the Waste chain, so no pending quantity write can land after it.
+    // The atomic RPC persists; its confirmed result is applied at once to the
+    // accepted state (independent of the refresh); no client recompute (the
+    // RPC recomputes on removal itself).
+    const applyConfirmedB7TableNa = (targetReportId: string, persistedNa: boolean) => {
+      if (!isB7WasteReportActive(targetReportId)) return;
+      const derivedQuestionIds = b7DerivedTotalQuestionIdsForNa;
+      setAnswersById((prev) => applyB7TableNaResult(prev, derivedQuestionIds, persistedNa));
+      setB7WasteDraftRows((prev) => prev.map((row) => b7RowAfterTableNa(row, persistedNa)));
     };
+    const toggleB7TableNa = (nextNa: boolean) => enqueueB7Waste(async (targetReportId) => {
+      const result = await runB7TableNaToggle(nextNa, {
+        persist: saveB7WasteGeneratedTableNa,
+        applyConfirmed: (persistedNa) => applyConfirmedB7TableNa(targetReportId, persistedNa),
+        reconcileDerivedState: syncB7DerivedTotalsOmittedState,
+        refreshDerived: refreshB7DerivedTotalsAnswers,
+        refreshProgress: async () => (await refreshCta(targetReportId)) !== false,
+      });
+      // Failed: nothing applied. Saved: persisted; a later sync failure is shown.
+      if (result.kind === 'saved') noteB7WasteSyncFor(targetReportId, result.syncFailed);
+    });
 
     const b7HasOmittedRow = b7WasteDraftRows.some((row) => row.isOmitted === true);
 
@@ -12570,8 +12850,10 @@ export default function VsmeSectionClient() {
       }
     };
 
-    const toggleB7RowOmitted = async (row: B7WasteDraftRow, nextOmitted: boolean) => {
-      if (!reportId || !row.instanceId) return;
+    // P5A.1: on the Waste chain; acts on the row as it is when it runs.
+    const toggleB7RowOmitted = (requestedRow: B7WasteDraftRow, nextOmitted: boolean) => enqueueB7Waste(async (targetReportId) => {
+      const row = latestB7WasteRow(requestedRow.rowId);
+      if (!row || !row.instanceId || !isB7WasteReportActive(targetReportId)) return;
 
       const supabase = createSupabaseBrowserClient();
       try {
@@ -12624,12 +12906,9 @@ export default function VsmeSectionClient() {
             return;
           }
 
-          setB7WasteDraftRows((prev) =>
-            prev.map((r) => ({
-              ...r,
-              isNa: false,
-            }))
-          );
+          // Confirmed table N/A removal (the RPC recomputed): accepted state.
+          // The Omit write below still needs its own recompute (raw data changes).
+          applyConfirmedB7TableNa(targetReportId, false);
         }
 
         await persistB7RowOmitted(supabase, row.instanceId, nextOmitted, row.unit);
@@ -12644,7 +12923,7 @@ export default function VsmeSectionClient() {
           )
         );
       }
-    };
+    });
 
     const updateB7MaterialDraftRow = (rowId: string, patch: Partial<B7MaterialDraftRow>) => {
       setB7MaterialDraftRows((prev) => prev.map((row) => (row.rowId === rowId ? { ...row, ...patch } : row)));
@@ -13140,6 +13419,7 @@ export default function VsmeSectionClient() {
                         <div className="h-8 flex items-center rounded border border-amber-200 bg-amber-50 px-2.5 text-xs font-medium text-amber-700">
                           Omitted due to sensitive/confidential information
                         </div>
+                        {renderNumericFeedback(b7WasteDraftId(row.rowId, 'row'))}
                       </td>
                     ) : (
                       <>
@@ -13166,13 +13446,14 @@ export default function VsmeSectionClient() {
                         fallbackOptions={wasteTypeOptions}
                         excludedCodes={excludedCodes}
                         onChangeCode={(nextCode) => {
+                          // An emptied search is not a confirmed clear: the
+                          // accepted selection stays (the selector shows it
+                          // again when it closes). Delete row removes a row.
+                          if (!String(nextCode ?? '').trim()) return;
                           updateB7WasteDraftRow(row.rowId, { wasteTypeCode: nextCode });
                         }}
                         onChangeSelection={(selection) => {
-                          if (!selection) {
-                            updateB7WasteDraftRow(row.rowId, { wasteTypeCode: '', wasteType: '' });
-                            return;
-                          }
+                          if (!selection) return;
 
                           updateB7WasteDraftRow(row.rowId, {
                             wasteTypeCode: selection.code,
@@ -13193,48 +13474,30 @@ export default function VsmeSectionClient() {
                           color: '#111827',
                         }}
                       />
+                      {renderNumericFeedback(b7WasteDraftId(row.rowId, 'row'))}
                     </td>
                       );
                     })()}
                     <td className="px-3 py-2 border-b border-gray-200 xl:col-start-2 xl:row-start-2 xl:min-w-0 xl:border-b-0 xl:p-0">
                       {/* xl: compact structural field label, repeated per record. */}
                       <span className="mb-1 hidden whitespace-nowrap text-[12px] leading-4 text-gray-500 xl:block" title="Unit">Unit</span>
+                      {(() => {
+                        // P5A.1: the select shows the ACCEPTED unit; a change is
+                        // planned on the Waste chain (refused -> it stays).
+                        const unitFeedbackId = b7WasteDraftId(row.rowId, 'unit');
+                        const unitFeedback = getNumericFeedback(unitFeedbackId);
+                        const issue = row.unitIssue ?? null;
+                        const issueId = `b7-waste-unit-issue-${row.rowId}`;
+                        const unitBlocked = issue?.kind === 'ambiguous' || issue?.kind === 'unconfirmed';
+                        return (
+                          <>
                       <select
                         value={row.unit}
-                        disabled={(row.isNa ?? false) || (row.isOmitted ?? false)}
+                        disabled={(row.isNa ?? false) || (row.isOmitted ?? false) || unitBlocked}
                         aria-label="Unit"
-                        onChange={(e) => {
-                          const nextUnit = e.target.value;
-                          const previousUnit = row.unit;
-                          updateB7WasteDraftRow(row.rowId, { unit: nextUnit });
-
-                          if (row.isOmitted && row.instanceId && nextUnit !== previousUnit) {
-                            const supabase = createSupabaseBrowserClient();
-                            void (async () => {
-                              try {
-                                await persistB7RowOmitted(supabase, row.instanceId as string, true, nextUnit, previousUnit);
-                                await recalculateAndRefreshB7Totals();
-                              } catch (error) {
-                                console.error('B7 omitted branch move on unit change failed', {
-                                  error,
-                                  rowId: row.rowId,
-                                  instanceId: row.instanceId,
-                                  previousUnit,
-                                  nextUnit,
-                                });
-                              }
-                            })();
-                          }
-
-                          const currentDiverted = String(row.diverted ?? '');
-                          if (currentDiverted.trim()) {
-                            void persistB7DivertedValue(row.rowId, currentDiverted, nextUnit, rowIndex);
-                          }
-                          const currentDisposal = String(row.disposal ?? '');
-                          if (currentDisposal.trim()) {
-                            void persistB7DisposalValue(row.rowId, currentDisposal, nextUnit, rowIndex);
-                          }
-                        }}
+                        aria-invalid={unitFeedback || issue ? true : undefined}
+                        aria-describedby={unitFeedback ? numericFeedbackElementId(unitFeedbackId) : (issue ? issueId : undefined)}
+                        onChange={(e) => requestB7UnitChange(row, e.target.value)}
                         className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-gray-50 disabled:text-gray-400"
                       >
                         <option value="">Select</option>
@@ -13242,60 +13505,64 @@ export default function VsmeSectionClient() {
                         <option value="t">t</option>
                         <option value="m3">m3</option>
                       </select>
+                      {renderNumericFeedback(unitFeedbackId)}
+                      {issue && !(row.isOmitted ?? false) ? (
+                        <div id={issueId} role="alert" className="mt-1 text-xs text-red-600">
+                          {b7RowIssueMessage(issue, row.unitIssuePartial === true)}
+                          {issue.kind === 'mixed' && row.divertedUnit && row.disposalUnit ? (
+                            <span className="block text-gray-600">To recycling / reuse: {row.divertedUnit}; to disposal: {row.disposalUnit}.</span>
+                          ) : null}
+                          {(issue.kind === 'mixed' && issue.targetUnit) || issue.kind === 'unconfirmed' ? (
+                            <button
+                              type="button"
+                              onClick={() => requestB7WasteRepair(row.rowId, issue.targetUnit)}
+                              className="mt-1 block rounded bg-red-600 px-2 py-1 text-xs font-medium text-white hover:bg-red-700"
+                            >
+                              {issue.kind === 'mixed' && issue.targetUnit ? `Apply ${issue.targetUnit} to both quantities` : 'Retry'}
+                            </button>
+                          ) : null}
+                        </div>
+                      ) : null}
+                          </>
+                        );
+                      })()}
                     </td>
-                    <td className="px-3 py-2 border-b border-gray-200 xl:col-start-3 xl:row-start-2 xl:min-w-0 xl:border-b-0 xl:p-0">
-                      <span className="mb-1 hidden whitespace-nowrap text-[12px] leading-4 text-gray-500 xl:block" title="Waste diverted to recycle or reuse">To recycling / reuse</span>
+                    {(['diverted', 'disposal'] as const).map((field) => {
+                      const draftId = b7WasteDraftId(row.rowId, field);
+                      const draft = getNumericDraft(draftId);
+                      const feedback = getNumericFeedback(draftId);
+                      const isDiverted = field === 'diverted';
+                      const inputsBlocked = (row.isNa ?? false) || (row.isOmitted ?? false) || !row.unit || Boolean(row.unitIssue);
+                      return (
+                    <td key={field} className={`px-3 py-2 border-b border-gray-200 ${isDiverted ? 'xl:col-start-3' : 'xl:col-start-4'} xl:row-start-2 xl:min-w-0 xl:border-b-0 xl:p-0`}>
+                      <span className="mb-1 hidden whitespace-nowrap text-[12px] leading-4 text-gray-500 xl:block" title={isDiverted ? 'Waste diverted to recycle or reuse' : 'Waste directed to disposal'}>{isDiverted ? 'To recycling / reuse' : 'To disposal'}</span>
                       <div className="relative group">
                         <FormattedNumberInput
                           inputMode="decimal"
                           min={0}
                           step="any"
-                          value={row.diverted}
-                          disabled={(row.isNa ?? false) || (row.isOmitted ?? false) || !row.unit}
-                          aria-label="Waste diverted to recycle or reuse"
-                          onChange={(e) => {
-                            const nextDiverted = e.target.value;
-                            updateB7WasteDraftRow(row.rowId, { diverted: nextDiverted });
-                          }}
-                          onBlur={(e) => {
-                            const blurredDiverted = e.target.value;
-                            void persistB7DivertedValue(row.rowId, blurredDiverted, row.unit, rowIndex);
-                          }}
+                          value={draft !== undefined ? draft : b7WasteAcceptedText(row, field)}
+                          disabled={inputsBlocked}
+                          aria-label={isDiverted ? 'Waste diverted to recycle or reuse' : 'Waste directed to disposal'}
+                          onChange={(e) => editNumericDraft(draftId, e.target.value)}
+                          onBlur={(e) => commitB7WasteField(row.rowId, field, e.target.value)}
+                          enterConfirm={(raw) => confirmB7WasteFieldOnEnter(row, field, raw)}
+                          losslessDisplay
+                          formatWhenBlurred={feedback?.kind !== 'invalid'}
+                          {...numericInputA11yProps(draftId)}
                           className="xl:w-full h-8 w-[120px] max-w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-gray-50 disabled:text-gray-400"
                           placeholder="0"
                         />
-                        {(!row.unit && !(row.isNa ?? false) && !(row.isOmitted ?? false)) ? (
+                        {(!row.unit && !row.unitIssue && !(row.isNa ?? false) && !(row.isOmitted ?? false)) ? (
                           <div className="pointer-events-none absolute bottom-full left-0 z-10 mb-1 hidden whitespace-nowrap rounded bg-gray-900 px-2 py-1 text-xs text-white group-hover:block">
                             Select a unit first.
                           </div>
                         ) : null}
                       </div>
+                      {renderNumericFeedback(draftId)}
                     </td>
-                    <td className="px-3 py-2 border-b border-gray-200 xl:col-start-4 xl:row-start-2 xl:min-w-0 xl:border-b-0 xl:p-0">
-                      <span className="mb-1 hidden whitespace-nowrap text-[12px] leading-4 text-gray-500 xl:block" title="Waste directed to disposal">To disposal</span>
-                      <div className="relative group">
-                        <FormattedNumberInput
-                          inputMode="decimal"
-                          min={0}
-                          step="any"
-                          value={row.disposal}
-                          disabled={(row.isNa ?? false) || (row.isOmitted ?? false) || !row.unit}
-                          aria-label="Waste directed to disposal"
-                          onChange={(e) => updateB7WasteDraftRow(row.rowId, { disposal: e.target.value })}
-                          onBlur={(e) => {
-                            const blurredDisposal = e.target.value;
-                            void persistB7DisposalValue(row.rowId, blurredDisposal, row.unit, rowIndex);
-                          }}
-                          className="xl:w-full h-8 w-[120px] max-w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-gray-50 disabled:text-gray-400"
-                          placeholder="0"
-                        />
-                        {(!row.unit && !(row.isNa ?? false) && !(row.isOmitted ?? false)) ? (
-                          <div className="pointer-events-none absolute bottom-full left-0 z-10 mb-1 hidden whitespace-nowrap rounded bg-gray-900 px-2 py-1 text-xs text-white group-hover:block">
-                            Select a unit first.
-                          </div>
-                        ) : null}
-                      </div>
-                    </td>
+                      );
+                    })}
                     <td className="px-3 py-2 border-b border-gray-200 xl:col-start-5 xl:row-start-2 xl:min-w-0 xl:border-b-0 xl:p-0">
                       <span className="mb-1 hidden whitespace-nowrap text-[12px] leading-4 text-gray-500 xl:block" title="Total (calculated automatically)">Total</span>
                       {(() => {
@@ -13325,7 +13592,7 @@ export default function VsmeSectionClient() {
                     )}
                     <td className="px-2 py-2 border-b border-gray-200 xl:col-start-6 xl:row-start-1 xl:flex xl:h-8 xl:items-center xl:justify-end xl:border-b-0 xl:p-0">
                       <div className="relative flex items-center gap-1 justify-end xl:gap-2" data-b7-row-options-root>
-                        {b7WasteDraftRows.length > 1 ? (
+                        {b7WasteRowDeletable(b7WasteDraftRows.length, toB7WasteRowState(row, isUuidValue).instanceId !== null) ? (
                           <button
                             type="button"
                             onClick={(event) => {
@@ -13432,6 +13699,11 @@ export default function VsmeSectionClient() {
               </div>
             ) : null}
 
+            {reportId && b7WasteSyncErrorFor === reportId ? (
+              <div className="rounded-md border border-red-200 bg-red-50 p-3" role="status">
+                <div className="text-xs text-red-700">{B7_WASTE_SYNC_FAILED_MESSAGE}</div>
+              </div>
+            ) : null}
             <div className="rounded border border-gray-200 bg-gray-50/70 px-3 py-2 xl:bg-[#F3F5F7]">
               {b7TableNaActive ? (
                 <p className="mt-2 text-xs leading-relaxed text-slate-500">
