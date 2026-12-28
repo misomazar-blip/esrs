@@ -21,7 +21,10 @@ import {
   isRefusedNonFiniteNumericValue,
   planNumericCommitSettlement,
   reportScopedUpdate,
+  resolveNumericAnswerCommit,
 } from '@/lib/numericAnswerCommit';
+import { numericEnterDecision } from '@/lib/numericEnterKey';
+import type { NumericEnterDecision } from '@/lib/numericEnterKey';
 import type { NumericSaveOutcome } from '@/lib/numericAnswerCommit';
 import {
   ENERGY_BREAKDOWN_PRESENT_MESSAGE,
@@ -68,6 +71,7 @@ import {
   b5ErrorTextFor,
   b5RowKey,
   interpretB5RowFlags,
+  resolveB5AreaCommit,
   runB5RowActionCore,
   runB5RowDeleteCore,
   type B5RowAction,
@@ -9294,6 +9298,25 @@ export default function VsmeSectionClient() {
     const key = NumericCommitCoordinator.key(reportId, questionId);
     setNumericDraftByKey((prev) => ({ ...prev, [key]: text }));
   };
+  // Accepted (persisted) text of a migrated numeric question -- the trusted
+  // hydrated value for resolveNumericAnswerCommit (shared by blur and Enter).
+  const numericAcceptedTextFor = (questionId: string): string => {
+    const question = allQuestions.find((candidate) => String(candidate?.question_id ?? '') === questionId);
+    const acceptedAnswer = answersById[questionId];
+    return hasOwn(acceptedAnswer, 'value_numeric')
+      ? String(acceptedAnswer?.value_numeric ?? '')
+      : (question?.value_numeric != null ? String(question.value_numeric) : '');
+  };
+  // P4B Enter confirmation of a migrated numeric question: valid / empty /
+  // unchanged input leaves the field (its onBlur commits through
+  // commitNumericDraft); invalid input runs commitNumericDraft's existing
+  // validation feedback (it writes nothing for invalid input) and keeps focus.
+  const confirmNumericDraftOnEnter = (questionId: string, answerType: string, rawText: string): NumericEnterDecision => (
+    numericEnterDecision(
+      resolveNumericAnswerCommit(rawText, numericAcceptedTextFor(questionId)),
+      () => commitNumericDraft(questionId, answerType, rawText),
+    )
+  );
   const commitNumericDraft = (
     questionId: string,
     answerType: string,
@@ -9311,10 +9334,7 @@ export default function VsmeSectionClient() {
     // directly to the existing B3 mutation queue, never chained here.
     const isB3Source = B3_DERIVED_RECOMPUTE_TRIGGER_DATAPOINT_IDS.has(normalizeDatapointId(question?.vsme_datapoint_id));
     // Accepted (persisted) value only -- drafts are kept elsewhere.
-    const acceptedAnswer = answersById[questionId];
-    const acceptedText = hasOwn(acceptedAnswer, 'value_numeric')
-      ? String(acceptedAnswer?.value_numeric ?? '')
-      : (question?.value_numeric != null ? String(question.value_numeric) : '');
+    const acceptedText = numericAcceptedTextFor(questionId);
     let guardMessage: string | null = null;
     const { resolution, done } = numericCommitCoordinator.commit({
       reportId: targetReportId,
@@ -9508,6 +9528,23 @@ export default function VsmeSectionClient() {
       return null;
     }
   };
+  // Accepted (persisted) text of a breakdown input: members are text-backed,
+  // row totals numeric (shared by blur and Enter).
+  const energyAcceptedTextFor = (questionId: string, field: EnergyField): string => {
+    const accepted = answersById[questionId];
+    return field === 'total' ? String(accepted?.value_numeric ?? '') : String(accepted?.value_text ?? '');
+  };
+  // P4B Enter confirmation of a breakdown input. Without a draft the input is
+  // unchanged: leave it (its blur commits nothing). Otherwise the same
+  // resolution as commitEnergyCell; invalid input runs its existing feedback.
+  const confirmEnergyCellOnEnter = (rowKey: EnergyRowKey, field: EnergyField, rawText: string): NumericEnterDecision => {
+    const questionId = energyQuestionIdOf(energyQuestionsByTarget, energyCellKey(rowKey, field));
+    if (!reportId || !questionId || !(NumericCommitCoordinator.key(reportId, questionId) in numericDraftByKey)) return 'commit';
+    return numericEnterDecision(
+      resolveNumericAnswerCommit(rawText, energyAcceptedTextFor(questionId, field)),
+      () => commitEnergyCell(rowKey, field, rawText),
+    );
+  };
   // Blur commit of one breakdown input (members and editable row totals).
   const commitEnergyCell = (rowKey: EnergyRowKey, field: EnergyField, rawText: string) => {
     if (!reportId) return;
@@ -9518,8 +9555,7 @@ export default function VsmeSectionClient() {
     const key = NumericCommitCoordinator.key(targetReportId, questionId);
     // Focus and blur without an edit commits nothing.
     if (!(key in numericDraftByKey)) return;
-    const accepted = answersById[questionId];
-    const acceptedText = field === 'total' ? String(accepted?.value_numeric ?? '') : String(accepted?.value_text ?? '');
+    const acceptedText = energyAcceptedTextFor(questionId, field);
     let energyResult = null as EnergyOperationResult | null;
     const { resolution, done } = numericCommitCoordinator.commit({
       reportId: targetReportId,
@@ -15886,6 +15922,7 @@ export default function VsmeSectionClient() {
                             editNumericDraft(questionId, v);
                           }}
                           onBlur={(e) => commitNumericDraft(questionId, q.answer_type, e.target.value)}
+                          enterConfirm={(raw) => confirmNumericDraftOnEnter(questionId, q.answer_type, raw)}
                           losslessDisplay
                           formatWhenBlurred={numericFeedback?.kind !== 'invalid'}
                           {...numericInputA11yProps(questionId)}
@@ -16315,6 +16352,7 @@ export default function VsmeSectionClient() {
                         editNumericDraft(questionId, v);
                       }}
                       onBlur={(e) => commitNumericDraft(questionId, q.answer_type, e.target.value)}
+                      enterConfirm={(raw) => confirmNumericDraftOnEnter(questionId, q.answer_type, raw)}
                       losslessDisplay
                       formatWhenBlurred={numericFeedback?.kind !== 'invalid'}
                       {...numericInputA11yProps(questionId)}
@@ -16588,6 +16626,7 @@ export default function VsmeSectionClient() {
                       editNumericDraft(questionId, v);
                     }}
                     onBlur={(e) => commitNumericDraft(questionId, q.answer_type, e.target.value)}
+                    enterConfirm={(raw) => confirmNumericDraftOnEnter(questionId, q.answer_type, raw)}
                     losslessDisplay
                     formatWhenBlurred={numericFeedback?.kind !== 'invalid'}
                     {...numericInputA11yProps(questionId)}
@@ -17842,6 +17881,7 @@ export default function VsmeSectionClient() {
                             if (input.questionId) editNumericDraft(input.questionId, e.target.value);
                           },
                           onBlur: (e: { target: { value: string } }) => commitEnergyCell(rowKey, field, e.target.value),
+                          enterConfirm: (raw: string) => confirmEnergyCellOnEnter(rowKey, field, raw),
                           losslessDisplay: true,
                           formatWhenBlurred: input.formatWhenBlurred,
                           ...(input.questionId ? numericInputA11yProps(input.questionId) : {}),
@@ -18209,6 +18249,7 @@ export default function VsmeSectionClient() {
                                                       e.target.value,
                                                       reportId ? energyManualTotalGuard(reportId) : undefined,
                                                     )}
+                                                    enterConfirm={(raw) => confirmNumericDraftOnEnter(totalEnergyQuestionId, totalEnergyQuestion?.answer_type ?? 'number', raw)}
                                                     losslessDisplay
                                                     formatWhenBlurred={getNumericFeedback(totalEnergyQuestionId)?.kind !== 'invalid'}
                                                     {...numericInputA11yProps(totalEnergyQuestionId)}
@@ -20110,6 +20151,7 @@ export default function VsmeSectionClient() {
                                               setB5Rows((prev) => prev.map((r) => b5RowKey(r) === b5RowKey(row) ? { ...r, area: newArea } : r));
                                             }}
                                             onBlur={(e) => { void saveB5Row(row, { area: e.target.value }); }}
+                                            enterConfirm={(raw) => numericEnterDecision(resolveB5AreaCommit(raw, row.hydratedAreaText), () => { void saveB5Row(row, { area: raw }); })}
                                             losslessDisplay
                                             formatWhenBlurred={!errorById[`b5:${b5RowKey(row)}:area`]}
                                             aria-invalid={errorById[`b5:${b5RowKey(row)}:area`] ? true : undefined}
@@ -21094,6 +21136,7 @@ export default function VsmeSectionClient() {
                                               value={row.amount}
                                               onChange={(e) => updateB4Row(row.id, { amount: e.target.value })}
                                               onBlur={() => { void saveB4Amount(row.id); }}
+                                              enterConfirm={(raw) => numericEnterDecision(resolveB4AmountCommit({ ...row, amount: raw }), () => { void saveB4Amount(row.id); })}
                                               // Numeric Input P2A: invalid / unsaved draft stays as typed.
                                               formatWhenBlurred={!errorById[`b4amount:${row.id}`]}
                                               losslessDisplay
@@ -21891,6 +21934,7 @@ export default function VsmeSectionClient() {
                                                     value={row.amount}
                                                     onChange={(e) => updateB4Row(row.id, { amount: e.target.value })}
                                                     onBlur={() => { void saveB4Amount(row.id); }}
+                                                    enterConfirm={(raw) => numericEnterDecision(resolveB4AmountCommit({ ...row, amount: raw }), () => { void saveB4Amount(row.id); })}
                                                     // Numeric Input P2A: an invalid / unsaved draft stays visibly
                                                     // as typed after blur instead of being shown as a valid number.
                                                     formatWhenBlurred={!errorById[`b4amount:${row.id}`]}
@@ -22561,6 +22605,7 @@ export default function VsmeSectionClient() {
                                             setB5Rows((prev) => prev.map((r) => b5RowKey(r) === b5RowKey(row) ? { ...r, area: newArea } : r));
                                           }}
                                           onBlur={(e) => { void saveB5Row(row, { area: e.target.value }); }}
+                                          enterConfirm={(raw) => numericEnterDecision(resolveB5AreaCommit(raw, row.hydratedAreaText), () => { void saveB5Row(row, { area: raw }); })}
                                           losslessDisplay
                                           formatWhenBlurred={!errorById[`b5:${b5RowKey(row)}:area`]}
                                           aria-invalid={errorById[`b5:${b5RowKey(row)}:area`] ? true : undefined}
