@@ -12,6 +12,7 @@ import PollutantSearchSelect from '@/components/PollutantSearchSelect';
 import FormattedNumberInput from '@/components/FormattedNumberInput';
 import { formatNumericDisplay } from '@/lib/formatNumericDisplay';
 import { parseNumericInput } from '@/lib/parseNumericInput';
+import { toExactJsonNumber } from '@/lib/exactNumericTransport';
 import {
   B5_ROW_FIELDS,
   B5_SYNC_FAILED_MESSAGE,
@@ -1028,38 +1029,8 @@ const B4_AMOUNT_INVALID_MESSAGE = 'Enter a valid number, for example 1 234,56.';
 const B4_AMOUNT_PRECISION_MESSAGE = 'This number has more digits than can be saved exactly.';
 const B4_AMOUNT_SAVE_FAILED_MESSAGE = 'The amount could not be saved. Please try again.';
 
-// Normalizes a plain or exponent-notation decimal string ("1.50", "1e-7",
-// "1.5e+21") to sign + integer + significant fraction, for exact comparison.
-const normalizeB4DecimalString = (input: string): string => {
-  const exponentMatch = /^(-?)(\d+)(?:\.(\d+))?e([+-]\d+)$/.exec(input);
-  let text = input;
-  if (exponentMatch) {
-    const [, sign, integerDigits, fractionDigits = '', exponentText] = exponentMatch;
-    const digits = `${integerDigits}${fractionDigits}`;
-    const point = integerDigits.length + Number(exponentText);
-    text = point <= 0
-      ? `${sign}0.${'0'.repeat(-point)}${digits}`
-      : point >= digits.length
-        ? `${sign}${digits}${'0'.repeat(point - digits.length)}`
-        : `${sign}${digits.slice(0, point)}.${digits.slice(point)}`;
-  }
-  const negative = text.startsWith('-');
-  const [integerPart = '', fractionPart = ''] = (negative ? text.slice(1) : text).split('.');
-  const integer = integerPart.replace(/^0+(?=\d)/, '') || '0';
-  const fraction = fractionPart.replace(/0+$/, '');
-  if (integer === '0' && fraction === '') return '0';
-  return `${negative ? '-' : ''}${integer}${fraction ? `.${fraction}` : ''}`;
-};
-
-// The B4 save RPC receives p_value_numeric as a JSON number, serialized with
-// the same shortest round-trip form as String(value). Returns the number only
-// when that serialization reproduces exactly the canonical decimal value;
-// otherwise null (the value must be rejected, never silently changed).
-const toExactB4TransportNumber = (canonical: string): number | null => {
-  const value = Number(canonical);
-  if (!Number.isFinite(value)) return null;
-  return normalizeB4DecimalString(String(value)) === normalizeB4DecimalString(canonical) ? value : null;
-};
+// The B4 save RPC receives p_value_numeric as a JSON number: exact transport
+// validation is shared (lib/exactNumericTransport.ts, unchanged behaviour).
 
 type B4AmountCommit =
   | { kind: 'empty' }
@@ -1074,7 +1045,7 @@ const resolveB4AmountCommit = (row: B4PollutantRow): B4AmountCommit => {
   const parsed = parseNumericInput(raw, { allowNegative: true });
   if (parsed.kind === 'empty') return { kind: 'empty' };
   if (parsed.kind === 'valid') {
-    const value = toExactB4TransportNumber(parsed.canonical);
+    const value = toExactJsonNumber(parsed.canonical);
     return value === null ? { kind: 'invalid', message: B4_AMOUNT_PRECISION_MESSAGE } : { kind: 'value', value };
   }
   if (row.hydratedAmountText !== undefined && raw === row.hydratedAmountText) {
@@ -1089,6 +1060,9 @@ type B5SiteRow = {
   // P2B.0B: stable logical row identity (the original draft id) kept when a
   // draft id becomes a persisted instance id; see b5RowKey().
   clientKey?: string;
+  // P2B.1: Area text exactly as hydrated (String(value_numeric), possibly
+  // exponent notation): the trusted seed of the accepted Area, never a draft.
+  hydratedAreaText?: string;
   linkedSiteInstanceId: string | null;
   linkedSiteLabel: string | null;
   relationChoice: 'in' | 'near' | null;
@@ -4629,6 +4603,10 @@ export default function VsmeSectionClient() {
           };
         });
       },
+      onFieldResolved: (key, field) => {
+        if (!isCurrent()) return;
+        setErrorById((prev) => ({ ...prev, [errorKeyOf(key, field)]: null }));
+      },
       onSyncError: (key, field, error) => {
         // Persistence succeeded; only the follow-up UI / refresh failed.
         console.error('B5 post-save synchronization failed', { error, rowKey: key, field });
@@ -5174,6 +5152,7 @@ export default function VsmeSectionClient() {
             linkedSiteLabel: String(inst?.label ?? '').trim() || null,
             relationChoice,
             area: areaAns.value_numeric != null ? String(areaAns.value_numeric) : '',
+            hydratedAreaText: areaAns.value_numeric != null ? String(areaAns.value_numeric) : '',
             isNa: !!(areaAns.value_jsonb?.na || inAns.value_jsonb?.na || nearAns.value_jsonb?.na),
             isOmitted,
           };
@@ -19729,11 +19708,17 @@ export default function VsmeSectionClient() {
                                             min="0"
                                             placeholder="e.g., 25.5"
                                             value={row.area ?? ''}
+                                            // P2B.1: onChange edits the local draft only; the draft is
+                                            // validated (shared parser) and committed on blur.
                                             onChange={(e) => {
                                               const newArea = e.target.value;
                                               setB5Rows((prev) => prev.map((r) => b5RowKey(r) === b5RowKey(row) ? { ...r, area: newArea } : r));
-                                              void saveB5Row(row, { area: newArea });
                                             }}
+                                            onBlur={(e) => { void saveB5Row(row, { area: e.target.value }); }}
+                                            losslessDisplay
+                                            formatWhenBlurred={!errorById[`b5:${b5RowKey(row)}:area`]}
+                                            aria-invalid={errorById[`b5:${b5RowKey(row)}:area`] ? true : undefined}
+                                            aria-describedby={errorById[`b5:${b5RowKey(row)}:area`] ? `b5-row-error-${b5RowKey(row)}` : undefined}
                                             disabled={row.isOmitted}
                                             className="w-full px-2 py-1 border border-gray-300 rounded text-xs focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-gray-50 disabled:text-gray-500 xl:h-9 xl:rounded-[6px] xl:border-[#86908A] xl:px-3 xl:text-[14px] xl:text-right xl:tabular-nums"
                                           />
@@ -19810,7 +19795,7 @@ export default function VsmeSectionClient() {
                                           ) : null}
                                         </div>
                                         {getB5RowErrorText(row) ? (
-                                          <div className="mt-1 text-[11px] text-red-600" title={getB5RowErrorText(row)}>
+                                          <div id={`b5-row-error-${b5RowKey(row)}`} role="alert" className="mt-1 text-[11px] text-red-600" title={getB5RowErrorText(row)}>
                                             {getB5RowErrorText(row)}
                                           </div>
                                         ) : null}
@@ -22175,11 +22160,16 @@ export default function VsmeSectionClient() {
                                           min="0"
                                           placeholder="e.g., 50"
                                           value={row.area ?? ''}
+                                          // P2B.1: draft on change, validated commit on blur.
                                           onChange={(e) => {
                                             const newArea = e.target.value;
                                             setB5Rows((prev) => prev.map((r) => b5RowKey(r) === b5RowKey(row) ? { ...r, area: newArea } : r));
-                                            void saveB5Row(row, { area: newArea });
                                           }}
+                                          onBlur={(e) => { void saveB5Row(row, { area: e.target.value }); }}
+                                          losslessDisplay
+                                          formatWhenBlurred={!errorById[`b5:${b5RowKey(row)}:area`]}
+                                          aria-invalid={errorById[`b5:${b5RowKey(row)}:area`] ? true : undefined}
+                                          aria-describedby={errorById[`b5:${b5RowKey(row)}:area`] ? `b5-row-error-${b5RowKey(row)}` : undefined}
                                           disabled={row.isOmitted}
                                           className="w-full px-2 py-1 border border-gray-300 rounded text-xs focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-gray-50 disabled:text-gray-500"
                                         />
@@ -22250,7 +22240,7 @@ export default function VsmeSectionClient() {
                                         ) : null}
                                       </div>
                                       {getB5RowErrorText(row) ? (
-                                        <div className="mt-1 text-[11px] text-red-600" title={getB5RowErrorText(row)}>
+                                        <div id={`b5-row-error-${b5RowKey(row)}`} role="alert" className="mt-1 text-[11px] text-red-600" title={getB5RowErrorText(row)}>
                                           {getB5RowErrorText(row)}
                                         </div>
                                       ) : null}

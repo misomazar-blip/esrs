@@ -19,6 +19,9 @@
  * caller and uses only the existing approved B5 contracts.
  */
 
+import { parseNumericInput } from '../parseNumericInput';
+import { toExactJsonNumber } from '../exactNumericTransport';
+
 export type B5Relation = 'in' | 'near' | null;
 
 /** Accepted (successfully persisted) state of a logical B5 row. */
@@ -34,7 +37,7 @@ export type B5PersistedRow = {
 export type B5RowAction =
   | { kind: 'site'; linkedSiteInstanceId: string | null }
   | { kind: 'relation'; relationChoice: B5Relation }
-  | { kind: 'area'; areaText: string }
+  | { kind: 'area'; areaText: string; hydratedAreaText?: string }
   | { kind: 'omit'; isOmitted: boolean }
   | { kind: 'na'; isNa: boolean };
 
@@ -47,6 +50,12 @@ export type B5RowLike = {
   area: string | null;
   isNa?: boolean;
   isOmitted?: boolean;
+  /**
+   * Area text exactly as hydrated from the persisted value
+   * (String(value_numeric), possibly exponent notation such as "1e-7").
+   * Authoritative seed of the accepted Area; never an unsaved draft.
+   */
+  hydratedAreaText?: string;
 };
 
 /**
@@ -105,17 +114,50 @@ export const isB5InstanceUuid = (value: string): boolean => B5_INSTANCE_UUID_RE.
 /** Stable logical identity of a B5 row. */
 export const b5RowKey = (row: { id: string; clientKey?: string }): string => row.clientKey ?? row.id;
 
-/** Existing Area parsing (parseFloat), unchanged in P2B.0B / P2B.0C. */
-const parseB5AreaText = (text: string): number | null => {
-  const trimmed = String(text ?? '').trim();
-  if (!trimmed) return null;
-  const parsed = parseFloat(trimmed);
-  return Number.isFinite(parsed) ? parsed : null;
+/** Field-level Area feedback (same wording as B4 Amount). */
+export const B5_AREA_INVALID_MESSAGE = 'Enter a valid number, for example 1 234,56.';
+export const B5_AREA_PRECISION_MESSAGE = 'This number has more digits than can be saved exactly.';
+
+export type B5AreaCommit =
+  | { kind: 'empty' }
+  | { kind: 'value'; value: number }
+  | { kind: 'invalid'; message: string };
+
+/**
+ * Resolves an Area draft with the shared numeric-input contract (comma or
+ * dot decimals, space grouping; existing permissive negative policy) and the
+ * exact JSON-number transport. An untouched hydrated value (which may be in
+ * exponent notation) is trusted persisted data, not re-validated as input.
+ */
+export const resolveB5AreaCommit = (text: string, hydratedAreaText?: string): B5AreaCommit => {
+  const raw = String(text ?? '');
+  const parsed = parseNumericInput(raw, { allowNegative: true });
+  if (parsed.kind === 'empty') return { kind: 'empty' };
+  if (parsed.kind === 'valid') {
+    const value = toExactJsonNumber(parsed.canonical);
+    return value === null ? { kind: 'invalid', message: B5_AREA_PRECISION_MESSAGE } : { kind: 'value', value };
+  }
+  if (hydratedAreaText !== undefined && raw === hydratedAreaText) {
+    const value = Number(raw);
+    if (Number.isFinite(value)) return { kind: 'value', value };
+  }
+  return { kind: 'invalid', message: B5_AREA_INVALID_MESSAGE };
+};
+
+/** Accepted Area from authoritative (hydrated, persisted) text only. */
+const trustedAreaValue = (text: string | null | undefined): number | null => {
+  const raw = String(text ?? '').trim();
+  if (!raw) return null;
+  const commit = resolveB5AreaCommit(raw, raw);
+  return commit.kind === 'value' ? commit.value : null;
 };
 
 /**
- * Seeds the accepted state from the UI row as it was before the first action
- * (a hydrated row mirrors the database; a draft has nothing persisted).
+ * Seeds the accepted state before the row's first action. A draft has
+ * nothing persisted. For a persisted row the Area comes from its HYDRATED
+ * text, never from the current (possibly unsaved) Area draft; Site and
+ * Relation drafts are committed immediately and reverted on failure, so the
+ * row snapshot carries their accepted values.
  */
 export const seedB5PersistedRow = (row: B5RowLike): B5PersistedRow => {
   if (!isB5InstanceUuid(row.id)) {
@@ -125,7 +167,9 @@ export const seedB5PersistedRow = (row: B5RowLike): B5PersistedRow => {
     instanceId: row.id,
     linkedSiteInstanceId: row.linkedSiteInstanceId ?? null,
     relationChoice: row.relationChoice ?? null,
-    area: parseB5AreaText(String(row.area ?? '')),
+    // Rows without hydrated text (none are produced by B5 hydration) keep the
+    // previous behaviour of reading the row's Area text.
+    area: trustedAreaValue(row.hydratedAreaText !== undefined ? row.hydratedAreaText : row.area),
   };
 };
 
@@ -156,7 +200,9 @@ export type B5UpsertParams = {
 };
 
 export type B5SavePlan =
-  | { kind: 'skip'; reason: 'untouched_draft' | 'unparseable_area' }
+  | { kind: 'skip'; reason: 'untouched_draft' | 'unchanged' }
+  /** Validation failure: nothing may be created or written. */
+  | { kind: 'invalid'; field: 'area'; message: string }
   /** set_b5_site_link (explicit NULL unlinks). */
   | { kind: 'site'; linkedSiteInstanceId: string | null; accepted: Partial<B5PersistedRow> }
   /** upsert_b5_repeatable_row. */
@@ -246,16 +292,22 @@ export const planB5RowSave = (
     };
   }
 
-  // Area
-  const areaText = String(action.areaText ?? '');
-  if (areaText.trim() === '') {
+  // Area (committed on blur)
+  const commit = resolveB5AreaCommit(action.areaText, action.hydratedAreaText);
+  if (commit.kind === 'invalid') return { kind: 'invalid', field: 'area', message: commit.message };
+  if (commit.kind === 'empty') {
     if (!persisted.instanceId) return { kind: 'skip', reason: 'untouched_draft' };
+    // Already empty: nothing to write (untouched field).
+    if (persisted.area === null) return { kind: 'skip', reason: 'unchanged' };
     if (!site && !persisted.relationChoice) return fullClear;
     // Standalone Area-only clear: no other parameter may accompany it.
     return { kind: 'upsert', params: { p_clear_area: true }, accepted: { area: null } };
   }
-  const area = parseB5AreaText(areaText);
-  if (area === null) return { kind: 'skip', reason: 'unparseable_area' };
+  const area = commit.value;
+  // Same value as already accepted: nothing to write (untouched field).
+  if (persisted.instanceId && persisted.area !== null && Object.is(persisted.area, area)) {
+    return { kind: 'skip', reason: 'unchanged' };
+  }
   return {
     kind: 'upsert',
     params: {
@@ -467,6 +519,11 @@ export type B5RowCallbacks = {
   /** The field's write failed: show the error for that field only. */
   onError?: (key: string, error: unknown, field: B5RowField) => void;
   /**
+   * The field needed no write (its draft equals the accepted value): clear
+   * that field's error only, without a refresh.
+   */
+  onFieldResolved?: (key: string, field: B5RowField) => void;
+  /**
    * After a failed Site / Relation / Omit / N/A write with no newer edit of
    * that field: restore the UI to the last accepted value. Never called for
    * Area (the unsaved draft stays visible with its error).
@@ -540,6 +597,10 @@ export const runB5RowActionCore = (
   callbacks: B5RowCallbacks = {},
 ): Promise<boolean> => {
   const key = b5RowKey(row);
+  // Area actions carry the row's hydrated text (trusted persisted value).
+  if (action.kind === 'area' && action.hydratedAreaText === undefined && row.hydratedAreaText !== undefined) {
+    action = { ...action, hydratedAreaText: row.hydratedAreaText };
+  }
   // Rejected only once a delete has completed; while a delete is pending the
   // edit is queued behind it and runs if that delete fails.
   if (coordinator.isDeleted(key) && !coordinator.isDeletePending(key)) return Promise.resolve(false);
@@ -555,7 +616,20 @@ export const runB5RowActionCore = (
     const persisted = coordinator.persistedRow(key);
     if (!persisted) return false;
     const plan = planB5RowSave(action, persisted, options);
-    if (plan.kind === 'skip') return true;
+    if (plan.kind === 'invalid') {
+      // Validation failure: no instance, no write; the draft stays visible.
+      await notify(callbacks, key, field, () => callbacks.onError?.(key, new Error(plan.message), field));
+      return false;
+    }
+    if (plan.kind === 'skip') {
+      // Nothing to persist and the field is consistent: an unchanged value,
+      // or an empty Area on a never-persisted draft. Resolve that field's
+      // error only (no instance, no RPC, no saved state, no refresh).
+      if (plan.reason === 'unchanged' || (field === 'area' && plan.reason === 'untouched_draft')) {
+        await notify(callbacks, key, field, () => callbacks.onFieldResolved?.(key, field));
+      }
+      return true;
+    }
 
     await notify(callbacks, key, field, () => callbacks.onSaving?.(key, field));
     // Instance of a write that may have partly reached the database.

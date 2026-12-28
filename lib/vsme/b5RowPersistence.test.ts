@@ -8,10 +8,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-// @ts-expect-error -- Node's native TypeScript runner needs the explicit .ts
-// extension, which this tsconfig does not enable; type checking of the
-// imported module is unaffected.
-import * as b5 from './b5RowPersistence.ts';
+import * as nodeModule from 'node:module';
 import type {
   B5PersistedRow,
   B5RowCallbacks,
@@ -21,17 +18,46 @@ import type {
   B5UpsertParams,
 } from './b5RowPersistence';
 
+// b5RowPersistence.ts imports '../parseNumericInput' and
+// '../exactNumericTransport' without an extension, as the Next.js bundler
+// expects; Node's ESM resolver needs the extension, so this test registers a
+// local resolve hook (no project configuration involved). module.registerHooks
+// exists at runtime in Node >= 22.15; the installed @types/node predates it.
+type ResolveResult = { url: string; format?: string | null; shortCircuit?: boolean };
+type ResolveNext = (specifier: string, context?: unknown) => ResolveResult;
+const { registerHooks } = nodeModule as unknown as {
+  registerHooks: (hooks: { resolve: (specifier: string, context: unknown, next: ResolveNext) => ResolveResult }) => void;
+};
+registerHooks({
+  resolve(specifier, context, next) {
+    try {
+      return next(specifier, context);
+    } catch (error) {
+      if (specifier.startsWith('.') && !/\.[cm]?[jt]sx?$/.test(specifier)) return next(`${specifier}.ts`, context);
+      throw error;
+    }
+  },
+});
+
+// @ts-expect-error -- Node's native TypeScript runner needs the explicit .ts
+// extension, which this tsconfig does not enable; type checking of the
+// imported module is unaffected.
+const b5: typeof import('./b5RowPersistence') = await import('./b5RowPersistence.ts');
+
 const {
   B5RowCoordinator,
+  B5_AREA_INVALID_MESSAGE,
+  B5_AREA_PRECISION_MESSAGE,
   B5_UNCONFIRMED_STATE_MESSAGE,
   b5ActionFromUpdates,
   b5ErrorTextFor,
   b5RowKey,
   interpretB5RowFlags,
   planB5RowSave,
+  resolveB5AreaCommit,
   runB5RowActionCore,
   runB5RowDeleteCore,
-} = b5 as typeof import('./b5RowPersistence');
+} = b5;
 
 const UUID_A = '11111111-1111-4111-8111-111111111111';
 const UUID_B = '22222222-2222-4222-8222-222222222222';
@@ -206,7 +232,7 @@ test('plan: Area-only clear, zero, and unparseable text', () => {
   assert.deepEqual(planB5RowSave({ kind: 'area', areaText: '' }, stateOf(), OPTS), { kind: 'upsert', params: { p_clear_area: true }, accepted: { area: null } });
   assert.deepEqual(planB5RowSave({ kind: 'area', areaText: '' }, stateOf({ instanceId: null }), OPTS), { kind: 'skip', reason: 'untouched_draft' });
   assert.equal(paramsOf(planB5RowSave({ kind: 'area', areaText: '0' }, stateOf(), OPTS)).p_area_numeric, 0);
-  assert.deepEqual(planB5RowSave({ kind: 'area', areaText: 'abc' }, stateOf(), OPTS), { kind: 'skip', reason: 'unparseable_area' });
+  assert.deepEqual(planB5RowSave({ kind: 'area', areaText: 'abc' }, stateOf(), OPTS), { kind: 'invalid', field: 'area', message: B5_AREA_INVALID_MESSAGE });
 });
 
 test('plan: genuine full-row clear only for a persisted row that becomes fully empty (not for Site)', () => {
@@ -696,6 +722,7 @@ const makeUiModel = (initial: UiRow) => {
   const callbacks: B5RowCallbacks = {
     onSaved: (_key, field) => { delete errors[field]; },
     onError: (_key, error, field) => { errors[field] = error instanceof Error ? error.message : String(error); },
+    onFieldResolved: (_key, field) => { delete errors[field]; },
     onRevert: (_key, field, value) => {
       reverts.push([field, value]);
       if (field === 'site') ui.site = (value as string | null);
@@ -1137,4 +1164,198 @@ test('real database failures keep their recovery behaviour even when callbacks t
   assert.deepEqual(c2.persistedFlags(UUID_A), { isNa: false, isOmitted: true });
   assert.ok(cb2.events.includes(`sync:${UUID_A}:omit:onReconciled refresh failed`));
   assert.ok(cb2.events.includes(`revert:${UUID_A}:omit`));
+});
+
+// ---------------------------------------------------------------------------
+// P2B.1: Area numeric input contract (shared parser, exact transport, blur)
+// ---------------------------------------------------------------------------
+
+const areaRun = (coordinator: InstanceType<typeof B5RowCoordinator>, row: B5RowLike, text: string, io: B5RowIo, callbacks?: B5RowCallbacks) => (
+  runB5RowActionCore(coordinator, row, { kind: 'area', areaText: text }, OPTS, io, callbacks)
+);
+
+test('Area: comma, dot and valid space grouping', () => {
+  const cases: Array<[string, number]> = [
+    ['12345', 12345], ['12 345', 12345], ['12 345,678', 12345.678], ['12 345.678', 12345.678],
+    ['3,5', 3.5], ['3.5', 3.5], ['1\u00a0234,5', 1234.5], ['1\u202f234', 1234],
+  ];
+  for (const [text, value] of cases) assert.deepEqual(resolveB5AreaCommit(text), { kind: 'value', value }, text);
+});
+
+test('Area: zero, empty and high fractional precision', () => {
+  assert.deepEqual(resolveB5AreaCommit('0'), { kind: 'value', value: 0 });
+  assert.deepEqual(resolveB5AreaCommit('0,000'), { kind: 'value', value: 0 });
+  assert.deepEqual(resolveB5AreaCommit('0,001'), { kind: 'value', value: 0.001 });
+  assert.deepEqual(resolveB5AreaCommit('12,345678901234'), { kind: 'value', value: 12.345678901234 });
+  assert.deepEqual(resolveB5AreaCommit(''), { kind: 'empty' });
+  assert.deepEqual(resolveB5AreaCommit('   '), { kind: 'empty' });
+  // Existing permissive negative policy is unchanged (no new B5 restriction).
+  assert.deepEqual(resolveB5AreaCommit('-5'), { kind: 'value', value: -5 });
+  // Zero is persisted as a value, never as a clear.
+  const plan = planB5RowSave({ kind: 'area', areaText: '0,000' }, stateOf(), OPTS);
+  assert.equal(plan.kind, 'upsert');
+  assert.equal((plan as { params: B5UpsertParams }).params.p_area_numeric, 0);
+  assert.equal((plan as { params: B5UpsertParams }).params.p_clear_area, undefined);
+});
+
+test('Area: invalid syntax and unrepresentable values are rejected', () => {
+  for (const text of ['12 34', '1.234,56', 'abc', '3,', '1e3', '1,2,3', '12abc', '-']) {
+    assert.deepEqual(resolveB5AreaCommit(text), { kind: 'invalid', message: B5_AREA_INVALID_MESSAGE }, text);
+  }
+  assert.deepEqual(resolveB5AreaCommit('9007199254740993'), { kind: 'invalid', message: B5_AREA_PRECISION_MESSAGE });
+  assert.deepEqual(resolveB5AreaCommit('0,1000000000000000055511'), { kind: 'invalid', message: B5_AREA_PRECISION_MESSAGE });
+});
+
+test('Area: invalid input makes no RPC, creates no instance and reports a failed validation', async () => {
+  const coordinator = new B5RowCoordinator('report-1');
+  const { io, calls } = makeIo();
+  const model = makeUiModel({ site: null, relation: null, area: '', isNa: false, isOmitted: false });
+  model.ui.area = '12 34';
+  assert.equal(await areaRun(coordinator, draftRow(), '12 34', io, model.callbacks), false);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(model.errors, { area: B5_AREA_INVALID_MESSAGE });
+  assert.equal(model.ui.area, '12 34');
+  assert.deepEqual(model.reverts, []);
+  assert.equal(coordinator.persistedRow('b5-row-draft-1')?.instanceId, null);
+});
+
+test('Area: the accepted value survives an invalid or failed edit', async () => {
+  const coordinator = new B5RowCoordinator('report-1');
+  const { io, calls, failNext } = makeIo();
+  const row = persistedRow({ hydratedAreaText: '25' });
+  assert.equal(await areaRun(coordinator, row, 'abc', io), false);
+  assert.equal(coordinator.persistedRow(UUID_A)?.area, 25);
+  assert.equal(calls.length, 0);
+  failNext('upsert');
+  assert.equal(await areaRun(coordinator, row, '30,5', io), false);
+  assert.equal(coordinator.persistedRow(UUID_A)?.area, 25);
+  assert.equal(ofOp(calls, 'upsert')[0].params.p_area_numeric, 30.5);
+});
+
+test('Area: accepted state is never seeded from a dirty Area draft', async () => {
+  // Hydrated 25, uncommitted draft 99: a Site action first must not promote 99.
+  const coordinator = new B5RowCoordinator('report-1');
+  const { io, calls } = makeIo();
+  const dirty = persistedRow({ area: '99', hydratedAreaText: '25' });
+  await runB5RowActionCore(coordinator, dirty, { kind: 'site', linkedSiteInstanceId: SITE_2 }, OPTS, io);
+  assert.equal(coordinator.persistedRow(UUID_A)?.area, 25);
+  assert.deepEqual(calls.map((c) => c.op), ['site']);
+
+  // Hydrated empty, dirty draft 50: clearing the Relation with no Site sees an
+  // empty accepted Area (the uncommitted 50 is not treated as persisted).
+  const c2 = new B5RowCoordinator('report-1');
+  const io2 = makeIo();
+  const dirtyEmpty = persistedRow({ linkedSiteInstanceId: null, area: '50', hydratedAreaText: '' });
+  await runB5RowActionCore(c2, dirtyEmpty, { kind: 'relation', relationChoice: null }, OPTS, io2.io);
+  assert.equal(ofOp(io2.calls, 'upsert')[0].params.p_clear_row, true);
+  assert.equal(c2.persistedRow(UUID_A)?.area, null);
+  // The draft is persisted only by its own commit.
+  assert.equal(await areaRun(c2, dirtyEmpty, '50', io2.io), true);
+  assert.equal(ofOp(io2.calls, 'upsert')[1].params.p_area_numeric, 50);
+  assert.equal(c2.persistedRow(UUID_A)?.area, 50);
+});
+
+test('Area: area-only clear preserves Site, Relation and the instance', async () => {
+  const coordinator = new B5RowCoordinator('report-1');
+  const { io, calls } = makeIo();
+  const row = persistedRow({ hydratedAreaText: '25' });
+  assert.equal(await areaRun(coordinator, row, '', io), true);
+  assert.deepEqual(calls, [{ op: 'upsert', instanceId: UUID_A, params: { p_clear_area: true } }]);
+  assert.deepEqual(coordinator.persistedRow(UUID_A), { instanceId: UUID_A, linkedSiteInstanceId: SITE_1, relationChoice: 'in', area: null });
+  // A second blur on the now-empty field writes nothing (untouched).
+  assert.equal(await areaRun(coordinator, row, '', io), true);
+  assert.equal(calls.length, 1);
+});
+
+test('Area: clearing an untouched draft creates no instance', async () => {
+  const coordinator = new B5RowCoordinator('report-1');
+  const { io, calls } = makeIo();
+  assert.equal(await areaRun(coordinator, draftRow(), '', io), true);
+  assert.equal(await areaRun(coordinator, draftRow(), '   ', io), true);
+  assert.deepEqual(calls, []);
+});
+
+test('Area: trusted hydrated exponent values stay valid and untouched', async () => {
+  const coordinator = new B5RowCoordinator('report-1');
+  const { io, calls } = makeIo();
+  const model = makeUiModel(uiOfPersisted());
+  const row = persistedRow({ area: '1e-7', hydratedAreaText: '1e-7' });
+  assert.deepEqual(resolveB5AreaCommit('1e-7', '1e-7'), { kind: 'value', value: 1e-7 });
+  // Blur without editing: accepted value, no write, no error.
+  assert.equal(await areaRun(coordinator, row, '1e-7', io, model.callbacks), true);
+  assert.deepEqual(calls, []);
+  assert.equal(coordinator.persistedRow(UUID_A)?.area, 1e-7);
+  assert.deepEqual(model.errors, {});
+  // Editing it into a different exponent form is user input: rejected.
+  assert.equal(await areaRun(coordinator, row, '1e-8', io, model.callbacks), false);
+  assert.deepEqual(model.errors, { area: B5_AREA_INVALID_MESSAGE });
+  assert.deepEqual(calls, []);
+});
+
+test('Area: rapid commits keep the existing queue order', async () => {
+  const coordinator = new B5RowCoordinator('report-1');
+  const { io, calls } = makeIo();
+  const row = persistedRow({ hydratedAreaText: '25' });
+  assert.deepEqual(await Promise.all([
+    areaRun(coordinator, row, '1 000,5', io),
+    areaRun(coordinator, row, '2 000.25', io),
+    areaRun(coordinator, row, '0,001', io),
+  ]), [true, true, true]);
+  assert.deepEqual(ofOp(calls, 'upsert').map((u) => u.params.p_area_numeric), [1000.5, 2000.25, 0.001]);
+  assert.equal(coordinator.persistedRow(UUID_A)?.area, 0.001);
+});
+
+test('Area: correcting an invalid or failed draft clears only the Area error', async () => {
+  const coordinator = new B5RowCoordinator('report-1');
+  const { io, failNext } = makeIo();
+  const model = makeUiModel(uiOfPersisted());
+  const row = persistedRow({ hydratedAreaText: '25' });
+  failNext('site');
+  await runB5RowActionCore(coordinator, row, { kind: 'site', linkedSiteInstanceId: SITE_2 }, OPTS, io, model.callbacks);
+  await areaRun(coordinator, row, 'abc', io, model.callbacks);
+  assert.deepEqual(model.errors, { site: 'site failed', area: B5_AREA_INVALID_MESSAGE });
+  // Unrelated successful writes keep the Area error.
+  await runB5RowActionCore(coordinator, row, { kind: 'relation', relationChoice: 'near' }, OPTS, io, model.callbacks);
+  await runB5RowActionCore(coordinator, row, { kind: 'omit', isOmitted: false }, OPTS, io, model.callbacks);
+  assert.deepEqual(model.errors, { site: 'site failed', area: B5_AREA_INVALID_MESSAGE });
+  // Correction persists and clears only the Area error.
+  assert.equal(await areaRun(coordinator, row, '12,5', io, model.callbacks), true);
+  assert.deepEqual(model.errors, { site: 'site failed' });
+
+  // Correcting back to the accepted value: no write, Area error cleared.
+  const c2 = new B5RowCoordinator('report-1');
+  const io2 = makeIo();
+  const m2 = makeUiModel(uiOfPersisted());
+  await areaRun(c2, row, 'abc', io2.io, m2.callbacks);
+  assert.deepEqual(m2.errors, { area: B5_AREA_INVALID_MESSAGE });
+  assert.equal(await areaRun(c2, row, '25', io2.io, m2.callbacks), true);
+  assert.deepEqual(io2.calls, []);
+  assert.deepEqual(m2.errors, {});
+});
+
+test('Area: invalid on a new draft, then emptied: the Area error clears with zero persistence calls', async () => {
+  const coordinator = new B5RowCoordinator('report-1');
+  const { io, calls } = makeIo();
+  const model = makeUiModel({ site: null, relation: null, area: '', isNa: false, isOmitted: false });
+  const saved: string[] = [];
+  const callbacks: B5RowCallbacks = {
+    ...model.callbacks,
+    onSaving: (key, field) => { saved.push(`saving:${key}:${field}`); },
+    onSaved: (key, field) => { saved.push(`saved:${key}:${field}`); },
+  };
+  // An unrelated outstanding error on the same row must be preserved.
+  model.errors.site = 'site failed';
+  const row = draftRow();
+  // 1-2. Invalid Area on a new draft: validation error.
+  assert.equal(await areaRun(coordinator, row, '12 34', io, callbacks), false);
+  assert.deepEqual(model.errors, { site: 'site failed', area: B5_AREA_INVALID_MESSAGE });
+  // 3. Clear the Area completely and commit again.
+  assert.equal(await areaRun(coordinator, row, '', io, callbacks), true);
+  // 4. Only the Area error is resolved.
+  assert.deepEqual(model.errors, { site: 'site failed' });
+  // Zero persistence calls throughout: no instance, no RPC, no save, no refresh.
+  assert.deepEqual(calls, []);
+  assert.deepEqual(saved, []);
+  assert.equal(coordinator.persistedRow('b5-row-draft-1')?.instanceId, null);
+  assert.equal(coordinator.resolvedInstanceId('b5-row-draft-1'), null);
 });
