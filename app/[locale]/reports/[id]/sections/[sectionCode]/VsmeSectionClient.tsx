@@ -14,6 +14,16 @@ import { formatNumericDisplay } from '@/lib/formatNumericDisplay';
 import { parseNumericInput } from '@/lib/parseNumericInput';
 import { toExactJsonNumber } from '@/lib/exactNumericTransport';
 import {
+  NUMERIC_NON_FINITE_MESSAGE,
+  NUMERIC_SYNC_FAILED_MESSAGE,
+  NumericCommitChainClosedError,
+  NumericCommitCoordinator,
+  isRefusedNonFiniteNumericValue,
+  planNumericCommitSettlement,
+  reportScopedUpdate,
+} from '@/lib/numericAnswerCommit';
+import type { NumericSaveOutcome } from '@/lib/numericAnswerCommit';
+import {
   B5_ROW_FIELDS,
   B5_SYNC_FAILED_MESSAGE,
   B5_UNCONFIRMED_STATE_MESSAGE,
@@ -991,6 +1001,22 @@ const EFRAG_COUNTRY_AXIS_CODES = [
   'VA', 'VC', 'VE', 'VG', 'VI', 'VN', 'VU', 'WF', 'WS', 'YE', 'YT', 'YU', 'ZA', 'ZM', 'ZR', 'ZW',
 ] as const;
 
+type SaveAnswerOptions = {
+  /**
+   * Migrated numeric commit (P3A.1): the report captured at commit time.
+   * The save is skipped if this view no longer shows that report, and
+   * the outcome separates the database write from later synchronization.
+   */
+  numericCommit?: { reportId: string };
+};
+type SaveAnswerFn = (
+  questionId: string,
+  answerType: string,
+  value: string | boolean | undefined,
+  options?: SaveAnswerOptions,
+) => Promise<NumericSaveOutcome>;
+type NumericFieldFeedback = { kind: 'invalid' | 'sync'; message: string };
+
 type LocalAnswer = {
   value_text?: string;
   value_numeric?: string; // stored as string in UI
@@ -1469,7 +1495,7 @@ export default function VsmeSectionClient() {
     );
   }, []);
 
-  const recalculateB8TemporaryContractEmployees = useCallback(async () => {
+  const recalculateB8TemporaryContractEmployees = useCallback(async (isViewActive?: () => boolean) => {
     if (!reportId) return false;
 
     const supabase = createSupabaseBrowserClient();
@@ -1484,18 +1510,18 @@ export default function VsmeSectionClient() {
         details: (rpcError as any).details ?? null,
         hint: (rpcError as any).hint ?? null,
       });
-      setErrorById((prev) => ({
+      if (!isViewActive || isViewActive()) setErrorById((prev) => ({
         ...prev,
         b8_contract_recalc: 'Failed to recalculate temporary contract employees. Please try again.',
       }));
       return false;
     }
 
-    setErrorById((prev) => ({ ...prev, b8_contract_recalc: null }));
+    if (!isViewActive || isViewActive()) setErrorById((prev) => ({ ...prev, b8_contract_recalc: null }));
     return true;
   }, [reportId]);
 
-  const refreshB8ContractAnswers = useCallback(async () => {
+  const refreshB8ContractAnswers = useCallback(async (isViewActive?: () => boolean) => {
     if (!reportId) return;
 
     const all = allQuestionsRef.current as any[];
@@ -1550,6 +1576,10 @@ export default function VsmeSectionClient() {
       rowByQuestionId.set(questionId, row);
     }
 
+    // Migrated numeric follow-up whose report is no longer shown: the
+    // server recalculation stands; only this view's state is untouched.
+    if (isViewActive && !isViewActive()) return;
+
     setAllQuestions((prev) => prev.map((q: any) => {
       const questionId = String(q?.question_id ?? '').trim();
       if (!questionId || !questionIds.includes(questionId)) return q;
@@ -1588,7 +1618,7 @@ export default function VsmeSectionClient() {
     });
   }, [reportId]);
 
-  const recalculateB8NonReportedGenderEmployees = useCallback(async () => {
+  const recalculateB8NonReportedGenderEmployees = useCallback(async (isViewActive?: () => boolean) => {
     if (!reportId) return false;
 
     const supabase = createSupabaseBrowserClient();
@@ -1603,19 +1633,19 @@ export default function VsmeSectionClient() {
         details: (rpcError as any).details ?? null,
         hint: (rpcError as any).hint ?? null,
       });
-      setErrorById((prev) => ({
+      if (!isViewActive || isViewActive()) setErrorById((prev) => ({
         ...prev,
         b8_gender_recalc: 'Failed to recalculate the "Not reported" gender value. Please try again.',
       }));
       return false;
     }
 
-    setErrorById((prev) => ({ ...prev, b8_gender_recalc: null }));
+    if (!isViewActive || isViewActive()) setErrorById((prev) => ({ ...prev, b8_gender_recalc: null }));
 
     return true;
   }, [reportId]);
 
-  const refreshB8GenderAnswers = useCallback(async () => {
+  const refreshB8GenderAnswers = useCallback(async (isViewActive?: () => boolean) => {
     if (!reportId) return;
 
     const all = allQuestionsRef.current as any[];
@@ -1680,6 +1710,10 @@ export default function VsmeSectionClient() {
       rowByQuestionId.set(questionId, row);
     }
 
+    // Migrated numeric follow-up whose report is no longer shown: the
+    // server recalculation stands; only this view's state is untouched.
+    if (isViewActive && !isViewActive()) return;
+
     setAllQuestions((prev) => prev.map((q: any) => {
       const questionId = String(q?.question_id ?? '').trim();
       if (!questionId || !questionIds.includes(questionId)) return q;
@@ -1718,23 +1752,23 @@ export default function VsmeSectionClient() {
     });
   }, [reportId]);
 
-  const maybeRecalculateB8TemporaryContracts = useCallback(async (question: any) => {
+  const maybeRecalculateB8TemporaryContracts = useCallback(async (question: any, isViewActive?: () => boolean) => {
     const shouldRecalculateContract = isB8ContractRecalcTriggerQuestion(question);
     const shouldRecalculateGender = isB8GenderRecalcTriggerQuestion(question);
 
     if (!shouldRecalculateContract && !shouldRecalculateGender) return;
 
     if (shouldRecalculateContract) {
-      const recalculatedContract = await recalculateB8TemporaryContractEmployees();
+      const recalculatedContract = await recalculateB8TemporaryContractEmployees(isViewActive);
       if (recalculatedContract) {
-        await refreshB8ContractAnswers();
+        await refreshB8ContractAnswers(isViewActive);
       }
     }
 
     if (shouldRecalculateGender) {
-      const recalculatedGender = await recalculateB8NonReportedGenderEmployees();
+      const recalculatedGender = await recalculateB8NonReportedGenderEmployees(isViewActive);
       if (recalculatedGender) {
-        await refreshB8GenderAnswers();
+        await refreshB8GenderAnswers(isViewActive);
       }
     }
   }, [
@@ -1755,7 +1789,7 @@ export default function VsmeSectionClient() {
     );
   }, []);
 
-  const persistB9AccidentRateFromInputs = useCallback(async (options?: { hoursPerFteOverride?: number }) => {
+  const persistB9AccidentRateFromInputs = useCallback(async (options?: { hoursPerFteOverride?: number; isViewActive?: () => boolean }) => {
     if (!reportId) return;
 
     const findQuestionByDatapoint = (targetDatapointId: string, sectionCodeFilter?: string) => {
@@ -1925,6 +1959,14 @@ export default function VsmeSectionClient() {
       }
     }
 
+    // Migrated numeric follow-up whose report is no longer shown: the rate
+    // is persisted for its own report; this view's state is untouched and
+    // only that report's CTA is refreshed.
+    if (options?.isViewActive && !options.isViewActive()) {
+      await refreshCta(reportId);
+      return;
+    }
+
     setAnswersById((prev) => ({
       ...prev,
       [rateQuestionId]: {
@@ -1954,10 +1996,10 @@ export default function VsmeSectionClient() {
     await refreshCta();
   }, [allQuestions, refreshCta, reportId]);
 
-  const maybeRecalculateB9AccidentRate = useCallback(async (question: any) => {
+  const maybeRecalculateB9AccidentRate = useCallback(async (question: any, isViewActive?: () => boolean) => {
     if (!isB9AccidentRateRecalcTriggerQuestion(question)) return;
 
-    await persistB9AccidentRateFromInputs();
+    await persistB9AccidentRateFromInputs(isViewActive ? { isViewActive } : undefined);
   }, [isB9AccidentRateRecalcTriggerQuestion, persistB9AccidentRateFromInputs]);
 
   const persistFlatDisclosureAnswer = useCallback(async (payload: Record<string, any>) => {
@@ -2101,6 +2143,31 @@ export default function VsmeSectionClient() {
   const footerNavRef = useRef<HTMLDivElement | null>(null);
   const allQuestionsRef = useRef<VsmeQuestion[]>([]);
   const reportIdRef = useRef<string | null>(null);
+  // P3A.1 migrated numeric inputs: drafts and field feedback keyed by
+  // report + question (NumericCommitCoordinator.key). answersById and
+  // allQuestions keep only accepted values for these inputs.
+  const [numericDraftByKey, setNumericDraftByKey] = useState<Record<string, string>>({});
+  const [numericFeedbackByKey, setNumericFeedbackByKey] = useState<Record<string, NumericFieldFeedback>>({});
+  // Render barrier for the ordered chain: an operation that waited for an
+  // earlier one of the same report/question first forces a render and
+  // resumes after that commit's effects, so the latest saveAnswer/toggle
+  // closures (and synced refs) reflect the accepted state the earlier
+  // operation produced.
+  const [, setNumericBarrierTick] = useState(0);
+  const numericBarrierWaitersRef = useRef<(() => void)[]>([]);
+  const [numericCommitCoordinator] = useState(() => new NumericCommitCoordinator({
+    beforeQueuedOperation: () => new Promise<void>((resolve) => {
+      numericBarrierWaitersRef.current.push(resolve);
+      setNumericBarrierTick((tick) => tick + 1);
+    }),
+  }));
+  const saveAnswerRef = useRef<SaveAnswerFn | null>(null);
+  const toggleNARef = useRef<((questionId: string, nextNa: boolean, admittedToNumericChain?: boolean) => Promise<void>) | null>(null);
+  const toggleSensitiveRef = useRef<((
+    questionId: string,
+    nextSensitive: boolean,
+    options?: { clearNaOnMark?: boolean; admittedToNumericChain?: boolean },
+  ) => Promise<void>) | null>(null);
 
   // B3 derived-value synchronization itself now lives entirely in the
   // module-level coordinator above, so it survives this component's own
@@ -2281,6 +2348,25 @@ export default function VsmeSectionClient() {
   useEffect(() => {
     reportIdRef.current = reportId ?? null;
   }, [reportId]);
+
+  // Releases render-barrier waiters (see numericCommitCoordinator) after
+  // every commit, once the ref-sync effects above have run.
+  useEffect(() => {
+    if (numericBarrierWaitersRef.current.length === 0) return;
+    const waiters = numericBarrierWaitersRef.current;
+    numericBarrierWaitersRef.current = [];
+    for (const resolve of waiters) resolve();
+  });
+
+  // Unmount: queued (not yet started) migrated operations never run and no
+  // render-barrier wait stays pending. Re-opened if React re-runs the mount.
+  useEffect(() => {
+    numericCommitCoordinator.reopen();
+    return () => {
+      numericCommitCoordinator.close();
+      numericBarrierWaitersRef.current = [];
+    };
+  }, [numericCommitCoordinator]);
 
   useEffect(() => {
     sitePrefillDoneRef.current = false;
@@ -8786,11 +8872,33 @@ export default function VsmeSectionClient() {
     }
   };
 
-  const saveAnswer = async (questionId: string, answerType: string, value: string | boolean | undefined) => {
-    if (!reportId) return;
+  const saveAnswer: SaveAnswerFn = async (questionId, answerType, value, options) => {
+    if (!reportId) return { status: 'not_saved' };
 
-    setSavingById((prev) => ({ ...prev, [questionId]: true }));
-    setErrorById((prev) => ({ ...prev, [questionId]: null }));
+    // Migrated numeric commits carry the report captured at commit time:
+    // never write to a different report, and every UI update below (saving
+    // indicator, errors, accepted state, B8/B9 follow-up state) runs only
+    // while that report is still active. Legacy callers (no numericCommit)
+    // keep their existing behaviour: `ui` then always runs the update.
+    const numericCommit = options?.numericCommit;
+    if (numericCommit && numericCommit.reportId !== reportId) return { status: 'skipped' };
+    const ui = reportScopedUpdate(numericCommit?.reportId, () => reportIdRef.current);
+    const isCommitViewActive = () => !numericCommit || reportIdRef.current === numericCommit.reportId;
+    const followUpGuard = numericCommit ? isCommitViewActive : undefined;
+
+    // Numeric data-loss guard for every caller, before any persistence
+    // work: a non-empty numeric value whose Number() is NaN or Infinity
+    // would be serialized as null and clear the saved answer. Refuse it,
+    // keep the persisted answer, and run no recalculation or CTA refresh.
+    if (isRefusedNonFiniteNumericValue(answerType, value)) {
+      ui(() => setErrorById((prev) => ({ ...prev, [questionId]: NUMERIC_NON_FINITE_MESSAGE })));
+      return { status: 'not_saved' };
+    }
+
+    ui(() => {
+      setSavingById((prev) => ({ ...prev, [questionId]: true }));
+      setErrorById((prev) => ({ ...prev, [questionId]: null }));
+    });
 
     const supabase = createSupabaseBrowserClient();
     const t = String(answerType ?? '').toLowerCase();
@@ -8847,12 +8955,14 @@ export default function VsmeSectionClient() {
         && totalNumeric !== null
         && permanentNumeric > totalNumeric
       ) {
-        setSavingById((prev) => ({ ...prev, [questionId]: false }));
-        setErrorById((prev) => ({
-          ...prev,
-          [questionId]: 'The number of permanent employees cannot be higher than your total workforce.',
-        }));
-        return;
+        ui(() => {
+          setSavingById((prev) => ({ ...prev, [questionId]: false }));
+          setErrorById((prev) => ({
+            ...prev,
+            [questionId]: 'The number of permanent employees cannot be higher than your total workforce.',
+          }));
+        });
+        return { status: 'not_saved' };
       }
     }
 
@@ -8936,14 +9046,21 @@ export default function VsmeSectionClient() {
         && otherNumeric !== null;
 
       if (canValidate && (maleNumeric + femaleNumeric + otherNumeric) > totalNumeric) {
-        setSavingById((prev) => ({ ...prev, [questionId]: false }));
-        setErrorById((prev) => ({
-          ...prev,
-          [questionId]: 'The gender breakdown cannot be higher than your total workforce.',
-        }));
-        return;
+        ui(() => {
+          setSavingById((prev) => ({ ...prev, [questionId]: false }));
+          setErrorById((prev) => ({
+            ...prev,
+            [questionId]: 'The gender breakdown cannot be higher than your total workforce.',
+          }));
+        });
+        return { status: 'not_saved' };
       }
     }
+
+    let writeSucceeded = false;
+    let acceptedApplied = false;
+    let syncFailed = false;
+    let applyAcceptedLocally: (() => void) | null = null;
 
     try {
       if (!isNumericType && (value === undefined || value === '')) {
@@ -8993,7 +9110,7 @@ export default function VsmeSectionClient() {
             return next;
           });
         }, 1500);
-        return;
+        return { status: 'saved' };
       }
 
       const currentJson = (((currentQuestion as any)?.value_jsonb ?? {}) as any) || {};
@@ -9088,6 +9205,8 @@ export default function VsmeSectionClient() {
         );
       };
 
+      applyAcceptedLocally = applyOptimisticSourceUpdate;
+
       const b3Dp = normalizeDatapointId(currentQuestion?.vsme_datapoint_id);
       const isB3Source = Boolean(reportId) && B3_DERIVED_RECOMPUTE_TRIGGER_DATAPOINT_IDS.has(b3Dp);
 
@@ -9114,36 +9233,203 @@ export default function VsmeSectionClient() {
           isB3TargetReportActive,
         );
         await persisted;
-        await maybeRecalculateB8TemporaryContracts(currentQuestion);
-        await maybeRecalculateB9AccidentRate(currentQuestion);
+        // The queue owns this source's local application (report-guarded).
+        writeSucceeded = true;
+        acceptedApplied = true;
+        await maybeRecalculateB8TemporaryContracts(currentQuestion, followUpGuard);
+        await maybeRecalculateB9AccidentRate(currentQuestion, followUpGuard);
         // No separate trailing refreshCta() here -- the queued tail above
         // already performs the authoritative CTA refresh for this save.
       } else {
         await persistFlatDisclosureAnswer(payload);
-        await maybeRecalculateB8TemporaryContracts(currentQuestion);
-        await maybeRecalculateB9AccidentRate(currentQuestion);
-        applyOptimisticSourceUpdate();
-        await refreshCta();
+        writeSucceeded = true;
+        await maybeRecalculateB8TemporaryContracts(currentQuestion, followUpGuard);
+        await maybeRecalculateB9AccidentRate(currentQuestion, followUpGuard);
+        ui(() => applyOptimisticSourceUpdate());
+        acceptedApplied = true;
+        // A migrated commit whose report is no longer shown refreshes only
+        // its own report's CTA (no view update); legacy unchanged.
+        const ctaRefreshed = numericCommit ? await refreshCta(numericCommit.reportId) : await refreshCta();
+        if (numericCommit && ctaRefreshed === false) syncFailed = true;
       }
 
-      setSavingById((prev) => ({ ...prev, [questionId]: false }));
-      setSavedAtById((prev) => ({ ...prev, [questionId]: Date.now() }));
-      setTimeout(() => {
-        setSavedAtById((prev) => {
-          if ((prev[questionId] ?? 0) === 0) return prev;
-          const next = { ...prev };
-          if (Date.now() - (next[questionId] ?? 0) >= 1500) delete next[questionId];
-          return next;
-        });
-      }, 1500);
+      if (isCommitViewActive()) {
+        setSavingById((prev) => ({ ...prev, [questionId]: false }));
+        setSavedAtById((prev) => ({ ...prev, [questionId]: Date.now() }));
+        setTimeout(() => {
+          setSavedAtById((prev) => {
+            if ((prev[questionId] ?? 0) === 0) return prev;
+            const next = { ...prev };
+            if (Date.now() - (next[questionId] ?? 0) >= 1500) delete next[questionId];
+            return next;
+          });
+        }, 1500);
+      }
+      return syncFailed ? { status: 'saved_sync_failed' } : { status: 'saved' };
     } catch (e: any) {
-      setSavingById((prev) => ({ ...prev, [questionId]: false }));
-      setErrorById((prev) => ({ ...prev, [questionId]: e?.message ?? 'Save failed' }));
+      if (numericCommit && writeSucceeded) {
+        // Migrated numeric commit: the database write succeeded and only a
+        // later step failed. The value stays accepted (applied locally if
+        // not yet applied); no rollback, no automatic retry and no
+        // "Not saved" claim -- the caller shows synchronization feedback.
+        console.error('Numeric save: synchronization failed after successful persistence', e);
+        if (isCommitViewActive()) {
+          if (!acceptedApplied && applyAcceptedLocally) {
+            try {
+              applyAcceptedLocally();
+            } catch (applyError) {
+              console.error('Numeric save: local application failed after successful persistence', applyError);
+            }
+          }
+          setSavingById((prev) => ({ ...prev, [questionId]: false }));
+        }
+        return { status: 'saved_sync_failed' };
+      }
+      ui(() => {
+        setSavingById((prev) => ({ ...prev, [questionId]: false }));
+        setErrorById((prev) => ({ ...prev, [questionId]: e?.message ?? 'Save failed' }));
+      });
+      return writeSucceeded ? { status: 'saved_sync_failed' } : { status: 'not_saved' };
     }
   };
+  saveAnswerRef.current = saveAnswer;
 
-  const toggleNA = async (questionId: string, nextNa: boolean) => {
+  // P3A.1 migrated numeric inputs (standard question cards and manual
+  // TotalEnergyConsumption). onChange edits a draft only; onBlur resolves it
+  // with the shared parser and commits through saveAnswer(). Drafts never
+  // enter answersById / allQuestions, which keep accepted values only, so
+  // completion, cross-field checks and calculations never read a draft.
+  const getNumericDraft = (questionId: string): string | undefined => (
+    reportId ? numericDraftByKey[NumericCommitCoordinator.key(reportId, questionId)] : undefined
+  );
+  const getNumericFeedback = (questionId: string): NumericFieldFeedback | undefined => (
+    reportId ? numericFeedbackByKey[NumericCommitCoordinator.key(reportId, questionId)] : undefined
+  );
+  const numericFeedbackElementId = (questionId: string) => `numeric-feedback-${questionId}`;
+  const setNumericFeedback = (key: string, feedback: NumericFieldFeedback | null) => {
+    setNumericFeedbackByKey((prev) => {
+      if (feedback) return { ...prev, [key]: feedback };
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+  const editNumericDraft = (questionId: string, text: string) => {
     if (!reportId) return;
+    numericCommitCoordinator.noteEdit(reportId, questionId);
+    const key = NumericCommitCoordinator.key(reportId, questionId);
+    setNumericDraftByKey((prev) => ({ ...prev, [key]: text }));
+  };
+  const commitNumericDraft = (questionId: string, answerType: string, rawText: string) => {
+    if (!reportId) return;
+    const targetReportId = reportId;
+    const key = NumericCommitCoordinator.key(targetReportId, questionId);
+    const question = allQuestions.find((candidate) => String(candidate?.question_id ?? '') === questionId);
+    // Same classification as saveAnswer(): B3 recompute sources are admitted
+    // directly to the existing B3 mutation queue, never chained here.
+    const isB3Source = B3_DERIVED_RECOMPUTE_TRIGGER_DATAPOINT_IDS.has(normalizeDatapointId(question?.vsme_datapoint_id));
+    // Accepted (persisted) value only -- drafts are kept elsewhere.
+    const acceptedAnswer = answersById[questionId];
+    const acceptedText = hasOwn(acceptedAnswer, 'value_numeric')
+      ? String(acceptedAnswer?.value_numeric ?? '')
+      : (question?.value_numeric != null ? String(question.value_numeric) : '');
+    const { resolution, done } = numericCommitCoordinator.commit({
+      reportId: targetReportId,
+      questionId,
+      rawText,
+      acceptedText,
+      directAdmission: isB3Source,
+      isReportActive: (candidateReportId) => reportIdRef.current === candidateReportId,
+      write: (canonical) => {
+        const save = saveAnswerRef.current;
+        if (!save) return Promise.resolve<NumericSaveOutcome>({ status: 'not_saved' });
+        return save(questionId, answerType, canonical, { numericCommit: { reportId: targetReportId } });
+      },
+    });
+    if (!done) {
+      // Invalid: the draft stays visible with its error; nothing is
+      // persisted, cleared, recalculated or refreshed.
+      if (resolution.kind === 'invalid') setNumericFeedback(key, { kind: 'invalid', message: resolution.message });
+      return;
+    }
+    setNumericFeedback(key, null);
+    void done.then((result) => {
+      // planNumericCommitSettlement does nothing for a report that is no
+      // longer active; the extra check also covers the render/effect gap.
+      if (reportIdRef.current !== targetReportId) return;
+      const settlement = planNumericCommitSettlement(result);
+      if (settlement.clearDraft) {
+        setNumericDraftByKey((prev) => {
+          if (!(key in prev)) return prev;
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
+      }
+      if (settlement.feedback === 'sync') {
+        setNumericFeedback(key, { kind: 'sync', message: NUMERIC_SYNC_FAILED_MESSAGE });
+      }
+    });
+  };
+  const renderNumericFeedback = (questionId: string) => {
+    const feedback = getNumericFeedback(questionId);
+    if (!feedback) return null;
+    return (
+      <div
+        id={numericFeedbackElementId(questionId)}
+        role={feedback.kind === 'invalid' ? 'alert' : 'status'}
+        className={feedback.kind === 'invalid' ? 'mt-1 text-xs text-red-600' : 'mt-1 text-xs text-amber-700'}
+      >
+        {feedback.message}
+      </div>
+    );
+  };
+  const numericInputA11yProps = (questionId: string) => {
+    const feedback = getNumericFeedback(questionId);
+    return {
+      'aria-invalid': feedback?.kind === 'invalid' ? true : undefined,
+      'aria-describedby': feedback ? numericFeedbackElementId(questionId) : undefined,
+    };
+  };
+
+  // P3A.1: for migrated numeric questions outside the B3 queue, N/A and
+  // Omit are admitted to the SAME ordered per-report/question chain as the
+  // numeric commits, reserving their position at the moment of the request.
+  // B3-relevant questions keep the existing B3 mutation queue unchanged.
+  const sharesNumericCommitChain = (questionId: string) => {
+    // Only fields rendered through a P3A.1 migrated numeric path (registered
+    // by those renderers); specialised B8/B9/B10 cells and other legacy
+    // numeric renderers keep their existing toggle behaviour.
+    if (!reportId || !numericCommitCoordinator.isMigratedField(reportId, questionId)) return false;
+    const question = allQuestions.find((candidate) => String(candidate?.question_id ?? '') === questionId);
+    const dp = normalizeDatapointId(question?.vsme_datapoint_id);
+    return !B3_DERIVED_RECOMPUTE_TRIGGER_DATAPOINT_IDS.has(dp)
+      && !B3_DERIVED_TOTAL_DATAPOINT_IDS.has(dp)
+      && !B3_DERIVED_INTENSITY_DATAPOINT_IDS.has(dp);
+  };
+
+  const toggleNA = async (questionId: string, nextNa: boolean, admittedToNumericChain = false) => {
+    if (!reportId) return;
+    if (!admittedToNumericChain && sharesNumericCommitChain(questionId)) {
+      // Runs after every earlier numeric commit / answer-state action of
+      // this report/question, as the latest toggle (current accepted state,
+      // existing eligibility rules); the admitted run never re-admits.
+      const admittedReportId = reportId;
+      await numericCommitCoordinator.enqueue(admittedReportId, questionId, async () => {
+        if (reportIdRef.current !== admittedReportId) return;
+        await toggleNARef.current?.(questionId, nextNa, true);
+      }).catch((error: unknown) => {
+        // The view unmounted before this action started: it never runs.
+        if (!(error instanceof NumericCommitChainClosedError)) throw error;
+      });
+      return;
+    }
+    // Admitted (migrated) runs update this view, and run view follow-ups,
+    // only while the admitted report is still shown; legacy runs unchanged.
+    const ui = reportScopedUpdate(admittedToNumericChain ? reportId : undefined, () => reportIdRef.current);
+    const followUpGuard = admittedToNumericChain ? () => reportIdRef.current === reportId : undefined;
+    const refreshScopedCta = () => (admittedToNumericChain ? refreshCta(reportId) : refreshCta());
     const targetReportId = reportId;
     // Captured HERE, synchronously, at admission -- never read from a
     // live ref later inside a queued sync tail, which could by then be
@@ -9267,11 +9553,11 @@ export default function VsmeSectionClient() {
       if (error) {
         console.error('toggle NA on failed', error);
       } else {
-        await maybeRecalculateB9AccidentRate(currentQuestion);
-        applyOptimisticUpdate(persistedValueJsonb);
-        await maybeRecalculateB8TemporaryContracts(currentQuestion);
-        await maybeRecalculateB9AccidentRate(currentQuestion);
-        await refreshCta();
+        await maybeRecalculateB9AccidentRate(currentQuestion, followUpGuard);
+        ui(() => applyOptimisticUpdate(persistedValueJsonb));
+        await maybeRecalculateB8TemporaryContracts(currentQuestion, followUpGuard);
+        await maybeRecalculateB9AccidentRate(currentQuestion, followUpGuard);
+        await refreshScopedCta();
       }
       return;
     }
@@ -9349,15 +9635,15 @@ export default function VsmeSectionClient() {
 
     try {
       const nextValueJsonb = await doReadAndUpdate();
-      applyOptimisticUpdate(nextValueJsonb);
-      await maybeRecalculateB8TemporaryContracts(currentQuestion);
-      await refreshCta();
+      ui(() => applyOptimisticUpdate(nextValueJsonb));
+      await maybeRecalculateB8TemporaryContracts(currentQuestion, followUpGuard);
+      await refreshScopedCta();
     } catch (error) {
       console.error('toggle NA off failed', error);
     }
   };
 
-  const syncOmittedSensitiveSummary = useCallback(async () => {
+  const syncOmittedSensitiveSummary = useCallback(async (isViewActive?: () => boolean) => {
     if (!reportId) return;
 
     const supabase = createSupabaseBrowserClient();
@@ -9449,6 +9735,10 @@ export default function VsmeSectionClient() {
       throw upsertErr;
     }
 
+    // Migrated (admitted) Omit action whose report is no longer shown: the
+    // summary is persisted for its own report; this view is untouched.
+    if (isViewActive && !isViewActive()) return;
+
     setAnswersById((prev) => ({
       ...prev,
       [summaryQuestionId]: {
@@ -9477,12 +9767,30 @@ export default function VsmeSectionClient() {
     );
   }, [persistFlatDisclosureAnswer, reportId]);
 
+  toggleNARef.current = toggleNA;
+
   const toggleSensitive = async (
     questionId: string,
     nextSensitive: boolean,
-    options?: { clearNaOnMark?: boolean },
+    options?: { clearNaOnMark?: boolean; admittedToNumericChain?: boolean },
   ) => {
     if (!reportId) return;
+    // P3A.1: same shared ordered chain as toggleNA (see sharesNumericCommitChain).
+    if (!options?.admittedToNumericChain && sharesNumericCommitChain(questionId)) {
+      const admittedReportId = reportId;
+      await numericCommitCoordinator.enqueue(admittedReportId, questionId, async () => {
+        if (reportIdRef.current !== admittedReportId) return;
+        await toggleSensitiveRef.current?.(questionId, nextSensitive, { ...options, admittedToNumericChain: true });
+      }).catch((error: unknown) => {
+        // The view unmounted before this action started: it never runs.
+        if (!(error instanceof NumericCommitChainClosedError)) throw error;
+      });
+      return;
+    }
+    // Admitted (migrated) runs: report-scoped view updates (see toggleNA).
+    const admitted = options?.admittedToNumericChain === true;
+    const ui = reportScopedUpdate(admitted ? reportId : undefined, () => reportIdRef.current);
+    const followUpGuard = admitted ? () => reportIdRef.current === reportId : undefined;
     const clearNaOnMark = options?.clearNaOnMark === true;
 
     if (nextSensitive) {
@@ -9495,8 +9803,10 @@ export default function VsmeSectionClient() {
       }
     }
 
-    setSavingById((prev) => ({ ...prev, [questionId]: true }));
-    setErrorById((prev) => ({ ...prev, [questionId]: null }));
+    ui(() => {
+      setSavingById((prev) => ({ ...prev, [questionId]: true }));
+      setErrorById((prev) => ({ ...prev, [questionId]: null }));
+    });
 
     const targetReportId = reportId;
     // Captured HERE, synchronously, at admission -- never read from a
@@ -9593,37 +9903,46 @@ export default function VsmeSectionClient() {
         // the queued tail above already performs it.
       } else {
         const nextValueJsonb = await doReadAndPersist();
-        applyOptimisticUpdate(nextValueJsonb);
+        ui(() => applyOptimisticUpdate(nextValueJsonb));
       }
-      await maybeRecalculateB8TemporaryContracts(currentQuestion);
-      await maybeRecalculateB9AccidentRate(currentQuestion);
-      await syncOmittedSensitiveSummary();
+      await maybeRecalculateB8TemporaryContracts(currentQuestion, followUpGuard);
+      await maybeRecalculateB9AccidentRate(currentQuestion, followUpGuard);
+      await syncOmittedSensitiveSummary(followUpGuard);
       if (!isB3Relevant) {
-        await refreshCta();
+        if (admitted) {
+          await refreshCta(targetReportId);
+        } else {
+          await refreshCta();
+        }
       }
 
-      setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
-      setNaRemovedInfoById((prev) => ({
-        ...prev,
-        [questionId]: nextSensitive && clearNaOnMark,
-      }));
-      setOpenQuestionOptionsId((current) => (current === questionId ? null : current));
-      setSavingById((prev) => ({ ...prev, [questionId]: false }));
-      setSavedAtById((prev) => ({ ...prev, [questionId]: Date.now() }));
-      setTimeout(() => {
-        setSavedAtById((prev) => {
-          if ((prev[questionId] ?? 0) === 0) return prev;
-          const next = { ...prev };
-          if (Date.now() - (next[questionId] ?? 0) >= 1500) delete next[questionId];
-          return next;
-        });
-      }, 1500);
+      ui(() => {
+        setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
+        setNaRemovedInfoById((prev) => ({
+          ...prev,
+          [questionId]: nextSensitive && clearNaOnMark,
+        }));
+        setOpenQuestionOptionsId((current) => (current === questionId ? null : current));
+        setSavingById((prev) => ({ ...prev, [questionId]: false }));
+        setSavedAtById((prev) => ({ ...prev, [questionId]: Date.now() }));
+        setTimeout(() => {
+          setSavedAtById((prev) => {
+            if ((prev[questionId] ?? 0) === 0) return prev;
+            const next = { ...prev };
+            if (Date.now() - (next[questionId] ?? 0) >= 1500) delete next[questionId];
+            return next;
+          });
+        }, 1500);
+      });
     } catch (e: any) {
-      setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
-      setSavingById((prev) => ({ ...prev, [questionId]: false }));
-      setErrorById((prev) => ({ ...prev, [questionId]: e?.message ?? 'Update failed' }));
+      ui(() => {
+        setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
+        setSavingById((prev) => ({ ...prev, [questionId]: false }));
+        setErrorById((prev) => ({ ...prev, [questionId]: e?.message ?? 'Update failed' }));
+      });
     }
   };
+  toggleSensitiveRef.current = toggleSensitive;
 
   const setB8CountryEmploymentTableState = useCallback(async (
     questionId: string,
@@ -14840,6 +15159,9 @@ export default function VsmeSectionClient() {
     const showNaRemovedInfo = naRemovedInfoById[questionId] === true;
     const isSaving = savingById[questionId] === true;
     const saveError = errorById[questionId];
+    // P3A.1 migrated numeric input of this card: unsaved draft and feedback.
+    const numericDraft = getNumericDraft(questionId);
+    const numericFeedback = getNumericFeedback(questionId);
     const recentlySaved = Date.now() - (savedAtById[questionId] ?? 0) < 1500;
     const guidanceText = String(q.guidance_text ?? '').trim();
     const isPrefilledFromCompanyProfile = String(q?.value_jsonb?.source ?? '') === 'company_profile';
@@ -14894,6 +15216,16 @@ export default function VsmeSectionClient() {
       )
     );
     const primaryOpsCountryCode = String(a.value_text ?? '').trim().toUpperCase();
+    // P3A.1: this card renders its numeric answer through a migrated path
+    // (persisted inline row or a standard numeric branch) -- including while
+    // N/A / Omit hides the input -- so its N/A / Omit share the commit chain.
+    if (
+      reportId
+      && (t === 'number' || t === 'integer' || t === 'numeric')
+      && (inlineRow ? !isInlineUiOnly : (!isPrimaryOperationsCountryQuestion && !isB8TurnoverQuestion))
+    ) {
+      numericCommitCoordinator.registerMigratedField(reportId, questionId);
+    }
 
     const optionsMenuIsOpen = isInlineUiOnly
       ? openSubsidiaryFieldOptionsKey === inlineStateKey
@@ -15299,26 +15631,52 @@ export default function VsmeSectionClient() {
                   )}
 
                   {(t === 'number' || t === 'integer' || t === 'numeric') && (
+                    <>
                     <div className="flex items-center gap-2">
-                      <FormattedNumberInput
-                        value={a.value_numeric ?? ''}
-                        onChange={(e) => {
-                          const v = e.target.value;
-                          if (
-                            normalizedSectionCode === 'B3' &&
-                            String(q?.code ?? '').trim().toUpperCase() === 'TOTALENERGYCONSUMPTION'
-                          ) {
-                            setB3TotalEnergyUserInteracted(true);
-                          }
-                          updateInlineAnswer({ value_numeric: v });
-                        }}
-                        onBlur={(e) => persistInline(e.target.value)}
-                        className={numberInputClass}
-                        placeholder={getPlaceholder(q, a)}
-                        disabled={isReadOnly}
-                      />
+                      {isInlineUiOnly ? (
+                        <FormattedNumberInput
+                          value={a.value_numeric ?? ''}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            if (
+                              normalizedSectionCode === 'B3' &&
+                              String(q?.code ?? '').trim().toUpperCase() === 'TOTALENERGYCONSUMPTION'
+                            ) {
+                              setB3TotalEnergyUserInteracted(true);
+                            }
+                            updateInlineAnswer({ value_numeric: v });
+                          }}
+                          onBlur={(e) => persistInline(e.target.value)}
+                          className={numberInputClass}
+                          placeholder={getPlaceholder(q, a)}
+                          disabled={isReadOnly}
+                        />
+                      ) : (
+                        <FormattedNumberInput
+                          value={numericDraft !== undefined ? numericDraft : (a.value_numeric ?? '')}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            if (
+                              normalizedSectionCode === 'B3' &&
+                              String(q?.code ?? '').trim().toUpperCase() === 'TOTALENERGYCONSUMPTION'
+                            ) {
+                              setB3TotalEnergyUserInteracted(true);
+                            }
+                            editNumericDraft(questionId, v);
+                          }}
+                          onBlur={(e) => commitNumericDraft(questionId, q.answer_type, e.target.value)}
+                          losslessDisplay
+                          formatWhenBlurred={numericFeedback?.kind !== 'invalid'}
+                          {...numericInputA11yProps(questionId)}
+                          className={numberInputClass}
+                          placeholder={getPlaceholder(q, a)}
+                          disabled={isReadOnly}
+                        />
+                      )}
                       {displayUnit ? <span className="text-xs text-gray-500 shrink-0">{displayUnit}</span> : null}
                     </div>
+                    {isInlineUiOnly ? null : renderNumericFeedback(questionId)}
+                    </>
                   )}
 
                   {t === 'date' && (
@@ -15716,6 +16074,7 @@ export default function VsmeSectionClient() {
                   {renderB8TurnoverDerivedInputs()}
                 </div>
               ) : (
+                <>
                 <div className={[
                   `${inputBlockSpacingClass} flex items-center gap-4 ${naInInputRow ? 'flex-wrap' : ''}`.trim(),
                   b3DesktopLayout === 'row' ? 'xl:flex-nowrap xl:gap-6' : '',
@@ -15723,7 +16082,7 @@ export default function VsmeSectionClient() {
                 ].filter(Boolean).join(' ')}>
                   <div className={isB3DesktopColumn ? 'min-w-0 flex flex-1 items-center gap-3 xl:flex-none' : 'min-w-0 flex flex-1 items-center gap-3'}>
                     <FormattedNumberInput
-                      value={a.value_numeric ?? ''}
+                      value={numericDraft !== undefined ? numericDraft : (a.value_numeric ?? '')}
                       onChange={(e) => {
                         const v = e.target.value;
                         if (
@@ -15732,12 +16091,12 @@ export default function VsmeSectionClient() {
                         ) {
                           setB3TotalEnergyUserInteracted(true);
                         }
-                        setAnswersById((prev) => ({
-                          ...prev,
-                          [questionId]: { ...(prev[questionId] ?? {}), value_numeric: v },
-                        }));
+                        editNumericDraft(questionId, v);
                       }}
-                      onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
+                      onBlur={(e) => commitNumericDraft(questionId, q.answer_type, e.target.value)}
+                      losslessDisplay
+                      formatWhenBlurred={numericFeedback?.kind !== 'invalid'}
+                      {...numericInputA11yProps(questionId)}
                       className={[numberInputClass, autoGeneratedReadonlyFieldClass].join(' ').trim()}
                       placeholder={getPlaceholder(q, a)}
                       disabled={isReadOnly}
@@ -15748,6 +16107,8 @@ export default function VsmeSectionClient() {
                     ? renderB3DesktopControls(naInInputRow && !isSensitive ? answerStateToggle : null)
                     : (naInInputRow && !isSensitive ? <div className="shrink-0 flex items-center">{answerStateToggle}</div> : null)}
                 </div>
+                {renderNumericFeedback(questionId)}
+                </>
               )
             )}
 
@@ -15991,9 +16352,10 @@ export default function VsmeSectionClient() {
                   {renderB8TurnoverDerivedInputs()}
                 </div>
               ) : (
+                <>
                 <div className={`${inputBlockSpacingClass} flex items-center gap-2`}>
                   <FormattedNumberInput
-                    value={a.value_numeric ?? ''}
+                    value={numericDraft !== undefined ? numericDraft : (a.value_numeric ?? '')}
                     onChange={(e) => {
                       const v = e.target.value;
                       if (
@@ -16002,18 +16364,20 @@ export default function VsmeSectionClient() {
                       ) {
                         setB3TotalEnergyUserInteracted(true);
                       }
-                      setAnswersById((prev) => ({
-                        ...prev,
-                        [questionId]: { ...(prev[questionId] ?? {}), value_numeric: v },
-                      }));
+                      editNumericDraft(questionId, v);
                     }}
-                    onBlur={(e) => saveAnswer(questionId, q.answer_type, e.target.value)}
+                    onBlur={(e) => commitNumericDraft(questionId, q.answer_type, e.target.value)}
+                    losslessDisplay
+                    formatWhenBlurred={numericFeedback?.kind !== 'invalid'}
+                    {...numericInputA11yProps(questionId)}
                     className={numberInputClass}
                     placeholder={getPlaceholder(q, a)}
                     disabled={isReadOnly}
                   />
                   {displayUnit ? <span className={isB1CompanySizeCard ? 'text-[10px] font-normal text-gray-400 shrink-0' : 'text-xs text-gray-500 shrink-0'}>{displayUnit}</span> : null}
                 </div>
+                {renderNumericFeedback(questionId)}
+                </>
               )
             )}
 
@@ -17471,12 +17835,22 @@ export default function VsmeSectionClient() {
                         const totalEnergyQuestionTitle = String(totalEnergyQuestion?.question_text ?? totalEnergyQuestion?.title ?? '').trim();
                         const totalEnergyGuidance = String(totalEnergyQuestion?.guidance_text ?? '').trim();
                         const totalEnergyAnswer = totalEnergyQuestionId ? (answersById[totalEnergyQuestionId] ?? {}) : {};
+                        // P3A.1: the manual total's unsaved draft (if any). Mode
+                        // detection below still reacts to typing exactly as
+                        // before; answer state reads the accepted value.
+                        const totalEnergyDraft = totalEnergyQuestionId ? getNumericDraft(totalEnergyQuestionId) : undefined;
+                        // Specialised desktop manual total: a migrated path too.
+                        if (reportId && totalEnergyQuestionId) {
+                          numericCommitCoordinator.registerMigratedField(reportId, totalEnergyQuestionId);
+                        }
                         const totalEnergyNa = totalEnergyAnswer.na === true;
                         const totalEnergySensitive = totalEnergyAnswer.omitted_sensitive === true;
                         const totalEnergyOptionsOpen = totalEnergyQuestionId ? openQuestionOptionsId === totalEnergyQuestionId : false;
                         const showTotalEnergySensitiveConfirm = totalEnergyQuestionId ? pendingSensitiveConfirmById[totalEnergyQuestionId] === true : false;
                         const hasEnteredTotalEnergy = totalEnergyQuestionId
-                          ? b3TotalEnergyUserInteracted && hasAnyValue(totalEnergyAnswer) && totalEnergyAnswer.na !== true
+                          ? b3TotalEnergyUserInteracted
+                            && hasAnyValue(totalEnergyDraft !== undefined ? { ...totalEnergyAnswer, value_numeric: totalEnergyDraft } : totalEnergyAnswer)
+                            && totalEnergyAnswer.na !== true
                           : false;
 
                         const isDetailDrivenMode = hasBreakdownValues;
@@ -17778,6 +18152,7 @@ export default function VsmeSectionClient() {
                                         ) : totalEnergyNa ? (
                                           <div className="mt-2 text-xs text-slate-700 font-medium xl:hidden">Marked as Not applicable (answer preserved)</div>
                                         ) : (
+                                          <>
                                           <div className="mt-2 flex items-center gap-3 xl:mt-2.5 xl:gap-6">
                                             <div className="min-w-0 flex-1 flex items-center">
                                               {(() => {
@@ -17809,16 +18184,16 @@ export default function VsmeSectionClient() {
                                                 }
                                                 return renderTotalValueWithUnit(
                                                   <FormattedNumberInput
-                                                    value={totalEnergyAnswer.value_numeric ?? ''}
+                                                    value={totalEnergyDraft !== undefined ? totalEnergyDraft : (totalEnergyAnswer.value_numeric ?? '')}
                                                     onChange={(e) => {
                                                       const v = e.target.value;
                                                       setB3TotalEnergyUserInteracted(true);
-                                                      setAnswersById((prev) => ({
-                                                        ...prev,
-                                                        [totalEnergyQuestionId]: { ...(prev[totalEnergyQuestionId] ?? {}), value_numeric: v },
-                                                      }));
+                                                      editNumericDraft(totalEnergyQuestionId, v);
                                                     }}
-                                                    onBlur={(e) => saveAnswer(totalEnergyQuestionId, totalEnergyQuestion?.answer_type ?? 'number', e.target.value)}
+                                                    onBlur={(e) => commitNumericDraft(totalEnergyQuestionId, totalEnergyQuestion?.answer_type ?? 'number', e.target.value)}
+                                                    losslessDisplay
+                                                    formatWhenBlurred={getNumericFeedback(totalEnergyQuestionId)?.kind !== 'invalid'}
+                                                    {...numericInputA11yProps(totalEnergyQuestionId)}
                                                     className="h-8 flex-1 w-full px-2.5 py-1 text-sm text-gray-900 border border-gray-300 rounded placeholder:text-xs placeholder:italic placeholder:text-gray-400 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] xl:h-9 xl:px-3 xl:border-[#86908A] xl:rounded-[6px]"
                                                     placeholder=""
                                                   />,
@@ -17835,6 +18210,8 @@ export default function VsmeSectionClient() {
                                               ) : null}
                                             </div>
                                           </div>
+                                          {!isDetailDrivenMode ? renderNumericFeedback(totalEnergyQuestionId) : null}
+                                          </>
                                         )}
                                         {(totalEnergySensitive || totalEnergyNa) ? (
                                           // B3 redesign, xl only: the existing state message takes
