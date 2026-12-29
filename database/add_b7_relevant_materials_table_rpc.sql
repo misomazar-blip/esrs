@@ -425,7 +425,8 @@ BEGIN
         WHEN lower(coalesce(q.vsme_datapoint_id, q.code, '')) = lower('WeightOfMaterialUsed') THEN 'mass'
         WHEN lower(coalesce(q.vsme_datapoint_id, q.code, '')) = lower('VolumeOfMaterialUsed') THEN 'volume'
         ELSE NULL
-      END AS mode
+      END AS mode,
+      coalesce((da.value_jsonb ->> 'omitted_sensitive')::boolean, false) AS is_omitted
     FROM public.disclosure_answer da
     JOIN public.disclosure_question q
       ON q.id = da.question_id
@@ -437,12 +438,13 @@ BEGIN
         lower('WeightOfMaterialUsed'),
         lower('VolumeOfMaterialUsed')
       )
-      AND coalesce((da.value_jsonb ->> 'omitted_sensitive')::boolean, false) = false
       AND coalesce((da.value_jsonb ->> 'na')::boolean, false) = false
   )
   SELECT
-    SUM(value_numeric) FILTER (WHERE mode = 'mass'),
-    SUM(value_numeric) FILTER (WHERE mode = 'volume'),
+    CASE WHEN COUNT(*) FILTER (WHERE mode = 'mass' AND is_omitted AND value_numeric IS NULL) > 0
+      THEN NULL ELSE SUM(value_numeric) FILTER (WHERE mode = 'mass') END,
+    CASE WHEN COUNT(*) FILTER (WHERE mode = 'volume' AND is_omitted AND value_numeric IS NULL) > 0
+      THEN NULL ELSE SUM(value_numeric) FILTER (WHERE mode = 'volume') END,
     COUNT(*) FILTER (WHERE mode = 'mass') > 0,
     COUNT(*) FILTER (WHERE mode = 'volume') > 0
   INTO
@@ -584,7 +586,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION public.recalculate_b7_relevant_material_totals(UUID)
-IS 'Recomputes B7 relevant material totals: mass (tonnes) and volume (m3), excluding omitted/NA row values.';
+IS 'Recomputes B7 relevant material totals, including stored omitted values and excluding N/A values. Missing omitted values prevent a complete numeric total.';
 
 GRANT EXECUTE ON FUNCTION public.recalculate_b7_relevant_material_totals(UUID) TO authenticated;
 

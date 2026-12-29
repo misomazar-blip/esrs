@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useLayoutEffect, useMemo, useState, useCallback, useRef, useSyncExternalStore } from 'react';
-import type { ReactNode } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { createPortal } from 'react-dom';
@@ -23,7 +23,7 @@ import {
   reportScopedUpdate,
   resolveNumericAnswerCommit,
 } from '@/lib/numericAnswerCommit';
-import { numericEnterDecision } from '@/lib/numericEnterKey';
+import { createNumericKeyDownHandler, numericEnterDecision } from '@/lib/numericEnterKey';
 import {
   B7_UNIT_CHANGE_FAILED_MESSAGE,
   B7_UNIT_CONFLICT_MESSAGE,
@@ -58,6 +58,53 @@ import type {
   B7WasteField,
   B7WasteRowState,
 } from '@/lib/vsme/b7WasteNumeric';
+import {
+  B7_MATERIAL_AMOUNT_SAVE_FAILED_MESSAGE,
+  B7_MATERIAL_LOAD_FAILED_MESSAGE,
+  B7_MATERIAL_NAME_PARTIAL_MESSAGE,
+  B7_MATERIAL_NAME_SAVE_FAILED_MESSAGE,
+  B7_MATERIAL_NAME_UNSAVED_MESSAGE,
+  B7_MATERIAL_OMIT_FAILED_MESSAGE,
+  B7_MATERIAL_ROW_DELETE_FAILED_MESSAGE,
+  B7_MATERIAL_SYNC_FAILED_MESSAGE,
+  B7_MATERIAL_TABLE_NA_FAILED_MESSAGE,
+  B7_MATERIAL_UNIT_CHANGE_FAILED_MESSAGE,
+  B7_MATERIAL_UNIT_PENDING_MESSAGE,
+  b7MaterialBranchPending,
+  b7MaterialRowDeletable,
+  b7MaterialRowIssueMessage,
+  b7MaterialRowProtectsBranch,
+  b7MaterialOmitRequestToken,
+  b7MaterialTokenNarrowed,
+  b7MaterialTokenReleased,
+  b7MaterialTokenUnconfirmed,
+  b7MaterialTokensAfterRefresh,
+  b7MaterialTokensAfterRowConfirmed,
+  b7MaterialTokensAfterRowDeleted,
+  b7MaterialTotalPresentation,
+  runOmittedSummarySync,
+  b7HydrationAttemptCurrent,
+  b7PublishedTableNaState,
+  b7RepeatableTableReady,
+  decideB7MaterialTableNa,
+  interpretB7MaterialRow,
+  nextB7MaterialPlaceholderRowId,
+  planB7MaterialUnitChange,
+  resolveB7MaterialAmountCommit,
+  runB7MaterialAmountCommit,
+  runB7MaterialNameCommit,
+  runB7MaterialOmitToggle,
+  runB7MaterialUnitChange,
+} from '@/lib/vsme/b7MaterialsNumeric';
+import type {
+  B7MaterialConcealToken,
+  B7MaterialContextResult,
+  B7MaterialPersistedAnswer,
+  B7MaterialPersistedRow,
+  B7MaterialRowIssue,
+  B7MaterialRowState,
+  B7MaterialWriteResult,
+} from '@/lib/vsme/b7MaterialsNumeric';
 import type { NumericEnterDecision } from '@/lib/numericEnterKey';
 import type { NumericSaveOutcome } from '@/lib/numericAnswerCommit';
 import {
@@ -1276,12 +1323,65 @@ const b7RowIssueFromInterpretation = (issue: B7RowInterpretation['issue']): B7Ro
 type B7MaterialDraftRow = {
   rowId: string;
   instanceId: string | null;
+  // P5A.2b: CONFIRMED (persisted) values only -- hydrated, read back or
+  // written successfully. Name and amount drafts live in the shared draft map.
   materialName: string;
+  /**
+   * P5A.2c: the instance has a meaningful context label but no stored name
+   * answer; the label is offered only as an unsaved name draft.
+   */
+  unsavedLabel?: boolean;
+  /** Selected unit (persisted with the amount; local only while there is no amount). */
   unit: string;
+  /** Confirmed amount text (exact persisted / committed text, never a draft). */
   amount: string;
+  /** Persisted unit of the confirmed amount. */
+  amountUnit?: string;
+  /** Ambiguous history (amounts in both branches) or an unconfirmed persisted state. */
+  issue?: B7MaterialRowIssue | null;
   isNa?: boolean;
   isOmitted?: boolean;
 };
+
+// P5A.2b: confirmed Materials row state for the pure helper.
+const toB7MaterialRowState = (row: B7MaterialDraftRow, isUuid: (value: string) => boolean, tableNa = false): B7MaterialRowState => {
+  const instanceId = String(row.instanceId ?? '').trim();
+  const amountText = String(row.amount ?? '').trim();
+  const unit = normalizeB7Unit(row.unit);
+  return {
+    instanceId: instanceId && isUuid(instanceId) ? instanceId : null,
+    name: String(row.materialName ?? '').trim(),
+    hasUnsavedLabel: row.unsavedLabel === true,
+    unit,
+    amount: amountText ? { text: amountText, unit: (normalizeB7Unit(row.amountUnit) || unit) as B7Unit } : null,
+    issue: row.issue ?? null,
+    isNa: row.isNa === true,
+    isOmitted: row.isOmitted === true,
+    tableNa,
+  };
+};
+// P5A.2b: confirmed row fields from an authoritative interpretation.
+const b7MaterialRowPatchFromPersisted = (persisted: B7MaterialPersistedRow): Partial<B7MaterialDraftRow> => ({
+  materialName: persisted.name,
+  unsavedLabel: persisted.unsavedLabel !== null,
+  unit: persisted.unit,
+  amount: persisted.amount?.text ?? '',
+  amountUnit: persisted.amount?.unit,
+  issue: persisted.issue,
+  isNa: persisted.isNa,
+  isOmitted: persisted.isOmitted,
+});
+// P5A.2b: empty, unpersisted Materials placeholder with a FRESH identity
+// (never a deleted row's); the initial render uses a fixed id.
+const B7_MATERIAL_INITIAL_PLACEHOLDER_ROW_ID = 'b7-material-initial-placeholder';
+// P5A.2b/c: the Materials draft / feedback id of one row field (shared by
+// hydration and the render-scope handlers).
+const b7MaterialFieldId = (rowId: string, field: 'name' | 'amount' | 'unit' | 'row') => `b7mat:${rowId}:${field}`;
+// P5A.2c: Waste Generated hydration failure (readiness is then not reached).
+const B7_WASTE_LOAD_FAILED_MESSAGE = 'The waste rows of this report could not be loaded. Refresh the page to try again.';
+const makeB7MaterialPlaceholderRow = (rowId: string = nextB7MaterialPlaceholderRowId()): B7MaterialDraftRow => ({
+  rowId, instanceId: null, materialName: '', unit: '', amount: '', isNa: false,
+});
 
 type B1QuestionGroup = {
   id?: string;
@@ -1481,15 +1581,43 @@ export default function VsmeSectionClient() {
   // carry na in answersById -- the existing accepted model), published by the
   // B7 render for the report it was computed for. Read by queued operations.
   const b7WasteTableNaRef = useRef<{ reportId: string | null; na: boolean }>({ reportId: null, na: false });
+  // P5A.2c: the report whose Waste rows were hydrated successfully (one of
+  // the two readiness conditions, with the section answers), and a failed load.
+  const [b7WasteHydratedFor, setB7WasteHydratedFor] = useState<string | null>(null);
+  const [b7WasteLoadErrorFor, setB7WasteLoadErrorFor] = useState<string | null>(null);
   const [b7OpenWasteTypeRowId, setB7OpenWasteTypeRowId] = useState<string | null>(null);
   const [b7TypedWasteTypeRowId, setB7TypedWasteTypeRowId] = useState<string | null>(null);
   const [b7OpenRowMenuId, setB7OpenRowMenuId] = useState<string | null>(null);
   const [b7WasteDeletingRowId, setB7WasteDeletingRowId] = useState<string | null>(null);
   const b7WasteTypeInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const [b7WasteTypeDropdownPos, setB7WasteTypeDropdownPos] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
-  const [b7MaterialDraftRows, setB7MaterialDraftRows] = useState<B7MaterialDraftRow[]>([
-    { rowId: '1', instanceId: null, materialName: '', unit: '', amount: '' },
+  const [b7MaterialDraftRows, setB7MaterialDraftRows] = useState<B7MaterialDraftRow[]>(() => [
+    makeB7MaterialPlaceholderRow(B7_MATERIAL_INITIAL_PLACEHOLDER_ROW_ID),
   ]);
+  // P5A.2b: latest rendered Materials rows, for operations queued on the
+  // Materials chain (they run after the render barrier, never from a stale closure).
+  const b7MaterialDraftRowsRef = useRef(b7MaterialDraftRows);
+  b7MaterialDraftRowsRef.current = b7MaterialDraftRows;
+  // P5A.2b: Materials synchronization error (recompute / refresh failed after
+  // a persisted mutation), per report.
+  const [b7MaterialSyncErrorFor, setB7MaterialSyncErrorFor] = useState<string | null>(null);
+  // P5A.2b: confirmed Materials table N/A (both derived totals carry na in
+  // answersById), published by the B7 render for the report it was computed for.
+  const b7MaterialTableNaRef = useRef<{ reportId: string | null; na: boolean }>({ reportId: null, na: false });
+  // P5A.2b: the report whose Materials rows were loaded successfully; until
+  // then the table accepts no edits and totals stay concealed.
+  const [b7MaterialHydratedFor, setB7MaterialHydratedFor] = useState<string | null>(null);
+  const [b7MaterialLoadErrorFor, setB7MaterialLoadErrorFor] = useState<string | null>(null);
+  // P5A.2c: in-page hydration Retry -- each attempt has a sequence; only the
+  // latest attempt of the still-active report may apply its response.
+  const [b7MaterialHydrationAttempt, setB7MaterialHydrationAttempt] = useState(0);
+  const b7MaterialHydrationSeqRef = useRef(0);
+  // P5A.2b: pending-concealment tokens of Omit / unomit requests (the
+  // dependent total stays concealed until an authoritative refresh confirms it).
+  const [b7MaterialConcealTokens, setB7MaterialConcealTokens] = useState<B7MaterialConcealToken[]>([]);
+  const b7MaterialConcealSeqRef = useRef(0);
+  // P5A.2b: Material Name draft generations (a settlement only clears the draft it committed).
+  const b7MaterialNameGenerationRef = useRef<Record<string, number>>({});
   const [b7OpenMaterialRowMenuId, setB7OpenMaterialRowMenuId] = useState<string | null>(null);
   const [b7MaterialDeletingRowId, setB7MaterialDeletingRowId] = useState<string | null>(null);
 
@@ -2260,8 +2388,6 @@ export default function VsmeSectionClient() {
   const b7DerivedTotalsRerunNeededRef = useRef(false);
   const b7CreateRowPromiseByRowIdRef = useRef<Record<string, Promise<string | null> | null>>({});
   const b7MaterialRowsHydratedRef = useRef(false);
-  const b7MaterialDerivedTotalsReconcilingRef = useRef(false);
-  const b7MaterialDerivedTotalsRerunNeededRef = useRef(false);
   const b7CreateMaterialRowPromiseByRowIdRef = useRef<Record<string, Promise<string | null> | null>>({});
   const b8CountryRowsHydratedRef = useRef(false);
   const b8CountryCreatePromiseByRowIdRef = useRef<Record<string, Promise<string | null> | null>>({});
@@ -2527,12 +2653,16 @@ export default function VsmeSectionClient() {
     b7RowsHydratedRef.current = false;
     b7CreateRowPromiseByRowIdRef.current = {};
     setB7WasteDraftRows([makeB7WastePlaceholderRow()]);
+    // P5A.2c: no Waste edits until THIS report's rows are hydrated again.
+    setB7WasteHydratedFor(null);
     setB7OpenWasteTypeRowId(null);
     setB7TypedWasteTypeRowId(null);
     setB7WasteTypeDropdownPos(null);
     b7MaterialRowsHydratedRef.current = false;
     b7CreateMaterialRowPromiseByRowIdRef.current = {};
-    setB7MaterialDraftRows([{ rowId: '1', instanceId: null, materialName: '', unit: '', amount: '', isNa: false }]);
+    setB7MaterialDraftRows([makeB7MaterialPlaceholderRow()]);
+    // P5A.2b: no Materials edits until THIS report's rows are loaded again.
+    setB7MaterialHydratedFor(null);
     setB7OpenMaterialRowMenuId(null);
   }, [normalizedSectionCode, reportId]);
 
@@ -3765,13 +3895,15 @@ export default function VsmeSectionClient() {
     return instanceId;
   }, [reportId]);
 
+  // P5A.2b: distinguishes the axis duplicate validation (the RPC's "already
+  // exists" refusal) from any other failure.
   const updateB7RelevantMaterialRowContext = useCallback(async (params: {
     repeatableInstanceId: string;
     axisIdentifier: string;
     label: string;
     sortOrder?: number | null;
-  }) => {
-    if (!reportId) return false;
+  }): Promise<B7MaterialContextResult> => {
+    if (!reportId) return 'failed';
 
     const supabase = createSupabaseBrowserClient();
     const payload = {
@@ -3785,10 +3917,10 @@ export default function VsmeSectionClient() {
     const { error: rpcError } = await supabase.rpc('update_b7_relevant_material_row_context', payload);
     if (rpcError) {
       console.error('B7 update_b7_relevant_material_row_context failed', { error: rpcError, payload });
-      return false;
+      return /already exists/i.test(String(rpcError.message ?? '')) ? 'duplicate' : 'failed';
     }
 
-    return true;
+    return 'ok';
   }, [reportId]);
 
   const deleteB7RelevantMaterialRow = useCallback(async (instanceId: string) => {
@@ -3863,109 +3995,12 @@ export default function VsmeSectionClient() {
     return true;
   }, [reportId]);
 
-  const syncB7MaterialDerivedTotalsOmittedState = useCallback(async () => {
-    if (!reportId || normalizedSectionCode !== 'B7') return false;
-
-    const supabase = createSupabaseBrowserClient();
-
-    const questionIdByDatapoint = new Map<string, string>();
-    for (const q of sectionQuestions as any[]) {
-      const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
-      const questionId = String((q as any)?.question_id ?? '').trim();
-      if (!questionId) continue;
-      if (B7_MATERIAL_DERIVED_TOTAL_DATAPOINT_IDS.includes(datapointId as any)
-        || datapointId === B7_MATERIAL_WEIGHT_DATAPOINT_ID
-        || datapointId === B7_MATERIAL_VOLUME_DATAPOINT_ID) {
-        questionIdByDatapoint.set(datapointId, questionId);
-      }
-    }
-
-    const massDerivedQuestionId = questionIdByDatapoint.get(B7_MATERIAL_TOTAL_MASS_DATAPOINT_ID) ?? '';
-    const volumeDerivedQuestionId = questionIdByDatapoint.get(B7_MATERIAL_TOTAL_VOLUME_DATAPOINT_ID) ?? '';
-    const derivedQuestionIds = [massDerivedQuestionId, volumeDerivedQuestionId].filter(Boolean);
-    if (derivedQuestionIds.length === 0) return false;
-
-    const massInputQuestionId = questionIdByDatapoint.get(B7_MATERIAL_WEIGHT_DATAPOINT_ID) ?? '';
-    const volumeInputQuestionId = questionIdByDatapoint.get(B7_MATERIAL_VOLUME_DATAPOINT_ID) ?? '';
-
-    let shouldOmitMass = false;
-    if (massInputQuestionId) {
-      const { data: omittedMassRows } = await supabase
-        .from('disclosure_answer')
-        .select('id')
-        .eq('report_id', reportId)
-        .not('repeatable_instance_id', 'is', null)
-        .eq('question_id', massInputQuestionId)
-        .contains('value_jsonb', { omitted_sensitive: true })
-        .limit(1);
-      shouldOmitMass = (omittedMassRows?.length ?? 0) > 0;
-    }
-
-    let shouldOmitVolume = false;
-    if (volumeInputQuestionId) {
-      const { data: omittedVolumeRows } = await supabase
-        .from('disclosure_answer')
-        .select('id')
-        .eq('report_id', reportId)
-        .not('repeatable_instance_id', 'is', null)
-        .eq('question_id', volumeInputQuestionId)
-        .contains('value_jsonb', { omitted_sensitive: true })
-        .limit(1);
-      shouldOmitVolume = (omittedVolumeRows?.length ?? 0) > 0;
-    }
-
-    const { data: derivedRows, error: derivedRowsError } = await supabase
-      .from('disclosure_answer')
-      .select('id, question_id, value_jsonb')
-      .eq('report_id', reportId)
-      .is('repeatable_instance_id', null)
-      .in('question_id', derivedQuestionIds);
-
-    if (derivedRowsError) {
-      console.error('B7 material derived omitted sync failed to load derived rows', derivedRowsError);
-      return false;
-    }
-
-    for (const row of (derivedRows as any[]) ?? []) {
-      const id = String(row?.id ?? '').trim();
-      const questionId = String(row?.question_id ?? '').trim();
-      if (!id || !questionId) continue;
-
-      const shouldOmit = questionId === massDerivedQuestionId ? shouldOmitMass : shouldOmitVolume;
-      const existingJson =
-        row?.value_jsonb && typeof row.value_jsonb === 'object' && !Array.isArray(row.value_jsonb)
-          ? row.value_jsonb
-          : {};
-      const nextJson: Record<string, any> = { ...existingJson };
-
-      if (shouldOmit) {
-        nextJson.omitted_sensitive = true;
-        delete nextJson.na;
-      } else {
-        delete nextJson.omitted_sensitive;
-      }
-
-      const isSame = JSON.stringify(existingJson) === JSON.stringify(nextJson);
-      if (isSame) continue;
-
-      const { error: updateError } = await supabase
-        .from('disclosure_answer')
-        .update({ value_jsonb: nextJson })
-        .eq('id', id);
-      if (updateError) {
-        console.error('B7 material derived omitted sync failed to update derived row', {
-          updateError,
-          rowId: id,
-          questionId,
-          shouldOmit,
-        });
-        return false;
-      }
-    }
-
-    return true;
-  }, [normalizedSectionCode, reportId, sectionQuestions]);
-
+  // P5A.2b: one atomic RPC (deployed: SECURITY INVOKER, RLS applies), as for
+  // Waste Generated. Activation sets na on every repeatable raw answer and
+  // ensures both derived totals exist and are N/A (Omitted replaced by N/A);
+  // removal clears na and runs recalculate_b7_relevant_material_totals itself.
+  // Success only for a returned true without error; nothing is written
+  // client-side and there is no fallback.
   const saveB7RelevantMaterialsTableNa = useCallback(async (nextNa: boolean) => {
     if (!reportId) return false;
 
@@ -3986,129 +4021,31 @@ export default function VsmeSectionClient() {
     }
 
     const supabase = createSupabaseBrowserClient();
-    const repeatableQuestionIds: string[] = [];
-    const derivedTotalQuestionIds: string[] = [];
-
-    for (const q of sectionQuestions as any[]) {
-      const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
-      const questionId = String((q as any)?.question_id ?? '').trim();
-      if (!questionId) continue;
-
-      if (
-        datapointId === B7_MATERIAL_NAME_DATAPOINT_ID
-        || datapointId === B7_MATERIAL_WEIGHT_DATAPOINT_ID
-        || datapointId === B7_MATERIAL_VOLUME_DATAPOINT_ID
-      ) {
-        repeatableQuestionIds.push(questionId);
-      }
-
-      if (B7_MATERIAL_DERIVED_TOTAL_DATAPOINT_IDS.includes(datapointId as any)) {
-        derivedTotalQuestionIds.push(questionId);
-      }
-    }
-
-    const applyNaMetadata = (valueJsonb: any) => {
-      const nextJson: Record<string, any> =
-        valueJsonb && typeof valueJsonb === 'object' && !Array.isArray(valueJsonb)
-          ? { ...valueJsonb }
-          : {};
-
-      if (nextNa) {
-        nextJson.na = true;
-        delete nextJson.omitted_sensitive;
-      } else {
-        delete nextJson.na;
-      }
-
-      return nextJson;
-    };
-
-    try {
-      if (repeatableQuestionIds.length > 0) {
-        const { data: existingRepeatableRows, error: existingRepeatableRowsError } = await supabase
-          .from('disclosure_answer')
-          .select('id, value_jsonb')
-          .eq('report_id', reportId)
-          .in('question_id', repeatableQuestionIds)
-          .not('repeatable_instance_id', 'is', null);
-
-        if (existingRepeatableRowsError) throw existingRepeatableRowsError;
-
-        for (const row of (existingRepeatableRows as any[]) ?? []) {
-          const id = String(row?.id ?? '').trim();
-          if (!id) continue;
-          const nextJson = applyNaMetadata(row?.value_jsonb);
-          const { error: updateError } = await supabase
-            .from('disclosure_answer')
-            .update({ value_jsonb: nextJson })
-            .eq('id', id);
-          if (updateError) throw updateError;
-        }
-      }
-
-      if (derivedTotalQuestionIds.length > 0) {
-        const { data: existingDerivedRows, error: existingDerivedRowsError } = await supabase
-          .from('disclosure_answer')
-          .select('id, question_id, value_jsonb')
-          .eq('report_id', reportId)
-          .in('question_id', derivedTotalQuestionIds)
-          .is('repeatable_instance_id', null);
-
-        if (existingDerivedRowsError) throw existingDerivedRowsError;
-
-        const existingByQuestionId = new Map<string, any>();
-        for (const row of (existingDerivedRows as any[]) ?? []) {
-          const questionId = String(row?.question_id ?? '').trim();
-          if (!questionId) continue;
-          existingByQuestionId.set(questionId, row);
-        }
-
-        for (const questionId of derivedTotalQuestionIds) {
-          const existing = existingByQuestionId.get(questionId);
-          if (existing) {
-            const id = String(existing?.id ?? '').trim();
-            if (!id) continue;
-            const nextJson = applyNaMetadata(existing?.value_jsonb);
-            const { error: updateError } = await supabase
-              .from('disclosure_answer')
-              .update({ value_jsonb: nextJson })
-              .eq('id', id);
-            if (updateError) throw updateError;
-            continue;
-          }
-
-          if (nextNa) {
-            const { error: insertError } = await supabase
-              .from('disclosure_answer')
-              .insert({
-                report_id: reportId,
-                question_id: questionId,
-                repeatable_instance_id: null,
-                value_jsonb: { na: true },
-              });
-            if (insertError) throw insertError;
-          }
-        }
-      }
-
-      return true;
-    } catch (err) {
-      console.error('B7 relevant materials save table-level N/A failed', {
-        reportId,
-        nextNa,
-        repeatableQuestionCount: repeatableQuestionIds.length,
-        derivedQuestionCount: derivedTotalQuestionIds.length,
-        message: (err as any)?.message,
-        code: (err as any)?.code,
-        details: (err as any)?.details,
-        hint: (err as any)?.hint,
+    const payload = { p_report_id: reportId, p_set_na: nextNa };
+    const { data, error: rpcError } = await supabase.rpc('save_b7_relevant_materials_table_na', payload);
+    if (rpcError) {
+      console.error('B7 save_b7_relevant_materials_table_na failed', {
+        payload,
+        message: rpcError.message,
+        code: (rpcError as { code?: string }).code ?? null,
+        details: (rpcError as { details?: string }).details ?? null,
+        hint: (rpcError as { hint?: string }).hint ?? null,
       });
       return false;
     }
+    if (data !== true) {
+      console.error('B7 save_b7_relevant_materials_table_na returned a non-true result', { payload, data });
+      return false;
+    }
+    return true;
   }, [reportId, sectionQuestions]);
 
-  const refreshB7MaterialDerivedTotalsAnswers = useCallback(async () => {
-    if (!reportId || normalizedSectionCode !== 'B7') return;
+  // P5A.2b: reports whether the authoritative refresh succeeded and applies
+  // it only while its report is still the active one (question ids are shared
+  // across reports, so a late refresh must never paint another report).
+  const refreshB7MaterialDerivedTotalsAnswers = useCallback(async (): Promise<boolean> => {
+    if (!reportId || normalizedSectionCode !== 'B7') return false;
+    const targetReportId = reportId;
 
     const totalsByDatapoint = new Map<string, string>();
     for (const q of sectionQuestions as any[]) {
@@ -4120,62 +4057,78 @@ export default function VsmeSectionClient() {
     }
 
     const questionIds = Array.from(totalsByDatapoint.values());
-    if (questionIds.length === 0) return;
+    if (questionIds.length === 0) return false;
 
-    const supabase = createSupabaseBrowserClient();
-    const { data, error: answersError } = await supabase
-      .from('disclosure_answer')
-      .select('question_id, value_text, value_numeric, value_date, value_boolean, value_jsonb')
-      .eq('report_id', reportId)
-      .is('repeatable_instance_id', null)
-      .in('question_id', questionIds);
+    try {
+      const supabase = createSupabaseBrowserClient();
+      const { data, error: answersError } = await supabase
+        .from('disclosure_answer')
+        .select('question_id, value_text, value_numeric, value_date, value_boolean, value_jsonb')
+        .eq('report_id', targetReportId)
+        .is('repeatable_instance_id', null)
+        .in('question_id', questionIds);
 
-    if (answersError) {
-      console.error('B7 refresh material derived totals failed', answersError);
-      return;
-    }
-
-    const rowByQuestionId = new Map<string, any>();
-    for (const row of (data as any[]) ?? []) {
-      const questionId = String(row?.question_id ?? '').trim();
-      if (!questionId) continue;
-      rowByQuestionId.set(questionId, row);
-    }
-
-    setAnswersById((prev) => {
-      const next = { ...prev };
-      for (const questionId of questionIds) {
-        const row = rowByQuestionId.get(questionId);
-        next[questionId] = {
-          value_text: typeof row?.value_text === 'string' ? row.value_text : '',
-          value_numeric: row?.value_numeric != null ? String(row.value_numeric) : '',
-          value_date: typeof row?.value_date === 'string' ? row.value_date : '',
-          value_boolean: typeof row?.value_boolean === 'boolean' ? row.value_boolean : null,
-          na: row?.value_jsonb?.na === true,
-          omitted_sensitive: row?.value_jsonb?.omitted_sensitive === true,
-          source: row?.value_jsonb?.source === 'company_profile' ? 'company_profile' : 'user',
-        };
+      if (answersError) {
+        console.error('B7 refresh material derived totals failed', answersError);
+        return false;
       }
-      return next;
-    });
+      if (reportIdRef.current !== targetReportId) return true;
+
+      const rowByQuestionId = new Map<string, any>();
+      for (const row of (data as any[]) ?? []) {
+        const questionId = String(row?.question_id ?? '').trim();
+        if (!questionId) continue;
+        rowByQuestionId.set(questionId, row);
+      }
+
+      setAnswersById((prev) => {
+        const next = { ...prev };
+        for (const questionId of questionIds) {
+          const row = rowByQuestionId.get(questionId);
+          next[questionId] = {
+            value_text: typeof row?.value_text === 'string' ? row.value_text : '',
+            value_numeric: row?.value_numeric != null ? String(row.value_numeric) : '',
+            value_date: typeof row?.value_date === 'string' ? row.value_date : '',
+            value_boolean: typeof row?.value_boolean === 'boolean' ? row.value_boolean : null,
+            na: row?.value_jsonb?.na === true,
+            omitted_sensitive: row?.value_jsonb?.omitted_sensitive === true,
+            source: row?.value_jsonb?.source === 'company_profile' ? 'company_profile' : 'user',
+          };
+        }
+        return next;
+      });
+      return true;
+    } catch (refreshError) {
+      console.error('B7 refresh material derived totals failed', refreshError);
+      return false;
+    }
   }, [normalizedSectionCode, reportId, sectionQuestions]);
 
-  const recalculateAndRefreshB7MaterialTotals = useCallback(async () => {
-    if (normalizedSectionCode !== 'B7') return;
+  // P5A.2b: true only when the server recompute, the authoritative refresh
+  // and the progress refresh all succeeded (a raw write before it stands
+  // either way). No client-side derived metadata write: the server recompute
+  // derives and persists the derived Omitted state itself.
+  const recalculateAndRefreshB7MaterialTotals = useCallback(async (): Promise<boolean> => {
+    if (normalizedSectionCode !== 'B7' || !reportId) return false;
+    const targetReportId = reportId;
     const recalculated = await recalculateB7RelevantMaterialTotals();
-    if (!recalculated) return;
-    await syncB7MaterialDerivedTotalsOmittedState();
-    await refreshB7MaterialDerivedTotalsAnswers();
-    await refreshCta();
-  }, [normalizedSectionCode, recalculateB7RelevantMaterialTotals, syncB7MaterialDerivedTotalsOmittedState, refreshB7MaterialDerivedTotalsAnswers, refreshCta]);
+    if (!recalculated) return false;
+    const refreshed = await refreshB7MaterialDerivedTotalsAnswers();
+    let ctaRefreshed = false;
+    try {
+      ctaRefreshed = await refreshCta(targetReportId);
+    } catch {
+      ctaRefreshed = false;
+    }
+    return refreshed && ctaRefreshed;
+  }, [normalizedSectionCode, reportId, recalculateB7RelevantMaterialTotals, refreshB7MaterialDerivedTotalsAnswers, refreshCta]);
 
-  const ensureB7MaterialRowInstanceId = useCallback(async (
-    rowId: string,
-    sortOrder: number,
-    axisIdentifier?: string | null,
-    label?: string | null,
-  ) => {
-    const existingRow = b7MaterialDraftRows.find((row) => row.rowId === rowId);
+  // P5A.2b: latest rows (ref). The instance gets the RPC's generated, unique
+  // axis and no label -- the name context is written (and duplicate-checked)
+  // by the name commit only. Attached only while its report is still active.
+  const ensureB7MaterialRowInstanceId = useCallback(async (rowId: string, sortOrder: number | null): Promise<string | null> => {
+    const targetReportId = reportId;
+    const existingRow = b7MaterialDraftRowsRef.current.find((row) => row.rowId === rowId);
     const existingInstanceId = String(existingRow?.instanceId ?? '').trim();
     if (existingInstanceId && isUuidValue(existingInstanceId)) return existingInstanceId;
 
@@ -4183,18 +4136,12 @@ export default function VsmeSectionClient() {
     if (inFlight) return await inFlight;
 
     const createPromise = (async () => {
-      const createdId = await createB7RelevantMaterialRow({
-        sortOrder,
-        axisIdentifier: axisIdentifier ?? null,
-        label: label ?? null,
-      });
-
-      if (createdId) {
+      const createdId = await createB7RelevantMaterialRow({ sortOrder, axisIdentifier: null, label: null });
+      if (createdId && reportIdRef.current === targetReportId) {
         setB7MaterialDraftRows((prev) => prev.map((row) => (
           row.rowId === rowId ? { ...row, instanceId: createdId } : row
         )));
       }
-
       return createdId;
     })();
 
@@ -4204,7 +4151,7 @@ export default function VsmeSectionClient() {
     } finally {
       b7CreateMaterialRowPromiseByRowIdRef.current[rowId] = null;
     }
-  }, [b7MaterialDraftRows, createB7RelevantMaterialRow, isUuidValue]);
+  }, [reportId, createB7RelevantMaterialRow, isUuidValue]);
 
   const syncB7DerivedTotalsOmittedState = useCallback(async () => {
     if (!reportId || normalizedSectionCode !== 'B7') return false;
@@ -5375,7 +5322,9 @@ export default function VsmeSectionClient() {
 
         if (rowsError) throw rowsError;
 
-        if (cancelled) return;
+        // P5A.2c: every await is followed by a report check, so a late
+        // response never paints or publishes readiness for another report.
+        if (cancelled || reportIdRef.current !== reportId) return;
 
         const instanceIds = ((data as any[]) ?? [])
           .map((row: any) => String(row?.id ?? '').trim())
@@ -5404,6 +5353,7 @@ export default function VsmeSectionClient() {
             ]);
 
           if (divertedQuestionsError) throw divertedQuestionsError;
+          if (cancelled || reportIdRef.current !== reportId) return;
 
           const divertedQuestionIds = ((divertedQuestions as any[]) ?? [])
             .map((row: any) => {
@@ -5424,6 +5374,7 @@ export default function VsmeSectionClient() {
               .not('repeatable_instance_id', 'is', null);
 
             if (divertedAnswersError) throw divertedAnswersError;
+            if (cancelled || reportIdRef.current !== reportId) return;
 
             for (const answer of ((divertedAnswers as any[]) ?? [])) {
               const instanceId = String(answer?.repeatable_instance_id ?? '').trim();
@@ -5598,13 +5549,17 @@ export default function VsmeSectionClient() {
         }
 
         b7RowsHydratedRef.current = true;
+        setB7WasteLoadErrorFor((prev) => (prev === reportId ? null : prev));
+        setB7WasteHydratedFor(reportId);
       } catch (error) {
         if (process.env.NODE_ENV !== 'production') {
           console.error('[B7] Failed to hydrate repeatable rows:', error);
         }
-        if (!cancelled) {
+        if (!cancelled && reportIdRef.current === reportId) {
           setB7WasteDraftRows([makeB7WastePlaceholderRow()]);
           b7RowsHydratedRef.current = true;
+          // P5A.2c: a failed load never reaches readiness (writes stay blocked).
+          setB7WasteLoadErrorFor(reportId);
         }
       }
     };
@@ -5685,11 +5640,26 @@ export default function VsmeSectionClient() {
     })();
   }, [answersById, b7WasteDraftRows, normalizedSectionCode, refreshB7DerivedTotalsAnswers, reportId, sectionQuestions, syncB7DerivedTotalsOmittedState]);
 
+  // P5A.2b: Materials rows from the persisted answers -- the exact stored
+  // numeric value (no extra Number() round trip), the stored name answer as
+  // the factual name (generated labels are never names), ambiguous history
+  // surfaced and never repaired. Applied only while its report is active; a
+  // failed load blocks Materials edits (rows of an unknown table state are
+  // never written blindly).
   useEffect(() => {
     if (normalizedSectionCode !== 'B7' || !reportId) return;
     if (b7MaterialRowsHydratedRef.current) return;
 
     let cancelled = false;
+    const targetReportId = reportId;
+    // P5A.2c: only the latest attempt (initial load or in-page Retry) of the
+    // still-active report may apply its response.
+    b7MaterialHydrationSeqRef.current += 1;
+    const attempt = { reportId: targetReportId, seq: b7MaterialHydrationSeqRef.current };
+    const isCurrent = () => !cancelled && b7HydrationAttemptCurrent(attempt, {
+      reportId: reportIdRef.current,
+      seq: b7MaterialHydrationSeqRef.current,
+    });
 
     const hydrateB7MaterialRows = async () => {
       try {
@@ -5697,29 +5667,20 @@ export default function VsmeSectionClient() {
         const { data, error: rowsError } = await supabase
           .from('report_repeatable_instance')
           .select('id, axis_identifier, label, sort_order')
-          .eq('report_id', reportId)
+          .eq('report_id', targetReportId)
           .eq('section_code', 'B7')
           .eq('group_code', B7_MATERIALS_GROUP_CODE)
           .order('sort_order', { ascending: true })
           .order('id', { ascending: true });
 
         if (rowsError) throw rowsError;
-        if (cancelled) return;
+        if (!isCurrent()) return;
 
         const instanceIds = ((data as any[]) ?? [])
           .map((row: any) => String(row?.id ?? '').trim())
           .filter(Boolean);
 
-        const qidToDatapointId = new Map<string, string>();
-        const answersByInstanceId = new Map<string, Array<{
-          datapointId: string;
-          valueText: string | null;
-          valueNumeric: number | null;
-          unit: string | null;
-          isNa: boolean;
-          isOmitted: boolean;
-          updatedAt: string | null;
-        }>>();
+        const answersByInstanceId = new Map<string, B7MaterialPersistedAnswer[]>();
 
         if (instanceIds.length > 0) {
           const { data: materialQuestions, error: materialQuestionsError } = await supabase
@@ -5733,38 +5694,39 @@ export default function VsmeSectionClient() {
             ]);
 
           if (materialQuestionsError) throw materialQuestionsError;
+          if (!isCurrent()) return;
 
-          const materialQuestionIds = ((materialQuestions as any[]) ?? [])
-            .map((row: any) => {
-              const qid = String(row?.id ?? '').trim();
-              const datapointId = normalizeDatapointId(row?.vsme_datapoint_id);
-              if (qid && datapointId) qidToDatapointId.set(qid, datapointId);
-              return qid;
-            })
-            .filter(Boolean);
+          const kindByQuestionId = new Map<string, B7MaterialPersistedAnswer['kind']>();
+          for (const row of ((materialQuestions as any[]) ?? [])) {
+            const qid = String(row?.id ?? '').trim();
+            const datapointId = normalizeDatapointId(row?.vsme_datapoint_id);
+            if (!qid) continue;
+            if (datapointId === B7_MATERIAL_NAME_DATAPOINT_ID) kindByQuestionId.set(qid, 'name');
+            else if (datapointId === B7_MATERIAL_WEIGHT_DATAPOINT_ID) kindByQuestionId.set(qid, 'mass');
+            else if (datapointId === B7_MATERIAL_VOLUME_DATAPOINT_ID) kindByQuestionId.set(qid, 'volume');
+          }
 
-          if (materialQuestionIds.length > 0) {
+          if (kindByQuestionId.size > 0) {
             const { data: materialAnswers, error: materialAnswersError } = await supabase
               .from('disclosure_answer')
               .select('repeatable_instance_id, question_id, value_text, value_numeric, unit, value_jsonb, updated_at')
-              .eq('report_id', reportId)
+              .eq('report_id', targetReportId)
               .in('repeatable_instance_id', instanceIds)
-              .in('question_id', materialQuestionIds)
+              .in('question_id', Array.from(kindByQuestionId.keys()))
               .not('repeatable_instance_id', 'is', null);
 
             if (materialAnswersError) throw materialAnswersError;
+            if (!isCurrent()) return;
 
             for (const answer of ((materialAnswers as any[]) ?? [])) {
               const instanceId = String(answer?.repeatable_instance_id ?? '').trim();
-              const questionId = String(answer?.question_id ?? '').trim();
-              const datapointId = qidToDatapointId.get(questionId) ?? '';
-              if (!instanceId || !datapointId) continue;
-
+              const kind = kindByQuestionId.get(String(answer?.question_id ?? '').trim());
+              if (!instanceId || !kind) continue;
               const existing = answersByInstanceId.get(instanceId) ?? [];
               existing.push({
-                datapointId,
+                kind,
                 valueText: answer?.value_text == null ? null : String(answer.value_text),
-                valueNumeric: answer?.value_numeric == null ? null : Number(answer.value_numeric),
+                valueNumeric: answer?.value_numeric ?? null,
                 unit: answer?.unit == null ? null : String(answer.unit),
                 isNa: answer?.value_jsonb?.na === true,
                 isOmitted: answer?.value_jsonb?.omitted_sensitive === true,
@@ -5775,80 +5737,52 @@ export default function VsmeSectionClient() {
           }
         }
 
-        const isInternalMaterialIdentifier = (value: string) => (
-          /^material_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(value ?? '').trim())
-        );
-
+        const unsavedLabelByRowId = new Map<string, string>();
         const rows = ((data as any[]) ?? []).map((row: any) => {
           const id = String(row?.id ?? '').trim();
-          const axisIdentifier = String(row?.axis_identifier ?? '').trim();
-          const label = String(row?.label ?? '').trim();
-          const allCandidates = answersByInstanceId.get(id) ?? [];
-
-          const nameAnswer = allCandidates
-            .find((candidate) => candidate.datapointId === B7_MATERIAL_NAME_DATAPOINT_ID);
-
-          const massAnswer = allCandidates
-            .filter((candidate) => candidate.datapointId === B7_MATERIAL_WEIGHT_DATAPOINT_ID)
-            .sort((a, b) => Date.parse(String(b.updatedAt ?? '')) - Date.parse(String(a.updatedAt ?? '')))[0] ?? null;
-
-          const volumeAnswer = allCandidates
-            .filter((candidate) => candidate.datapointId === B7_MATERIAL_VOLUME_DATAPOINT_ID)
-            .sort((a, b) => Date.parse(String(b.updatedAt ?? '')) - Date.parse(String(a.updatedAt ?? '')))[0] ?? null;
-
-          const selectedNumericAnswer = [massAnswer, volumeAnswer]
-            .filter(Boolean)
-            .sort((a, b) => {
-              const aTs = Date.parse(String(a?.updatedAt ?? ''));
-              const bTs = Date.parse(String(b?.updatedAt ?? ''));
-              const aValid = Number.isFinite(aTs);
-              const bValid = Number.isFinite(bTs);
-              if (aValid && bValid && aTs !== bTs) return bTs - aTs;
-              if (aValid && !bValid) return -1;
-              if (!aValid && bValid) return 1;
-              if ((a as any)?.datapointId === (b as any)?.datapointId) return 0;
-              return (a as any)?.datapointId === B7_MATERIAL_WEIGHT_DATAPOINT_ID ? -1 : 1;
-            })[0] as any;
-
-          const unitFallback = selectedNumericAnswer
-            ? (selectedNumericAnswer.datapointId === B7_MATERIAL_VOLUME_DATAPOINT_ID ? 'm3' : 'kg')
-            : '';
-          const selectedUnit = selectedNumericAnswer
-            ? (String(selectedNumericAnswer.unit ?? '').trim() || unitFallback)
-            : '';
-          const selectedAmount = selectedNumericAnswer && selectedNumericAnswer.valueNumeric != null
-            ? String(selectedNumericAnswer.valueNumeric)
-            : '';
-          const selectedBranch = String(selectedUnit ?? '').trim().toLowerCase() === 'm3' ? 'volume' : 'mass';
-          const rowBranchCandidates = selectedBranch === 'volume'
-            ? allCandidates.filter((candidate) => candidate.datapointId === B7_MATERIAL_VOLUME_DATAPOINT_ID)
-            : allCandidates.filter((candidate) => candidate.datapointId === B7_MATERIAL_WEIGHT_DATAPOINT_ID);
-
+          const persisted = interpretB7MaterialRow(row?.label, answersByInstanceId.get(id) ?? []);
+          if (id && persisted.unsavedLabel) unsavedLabelByRowId.set(id, persisted.unsavedLabel);
           return {
             rowId: id,
             instanceId: id || null,
-            materialName: String(nameAnswer?.valueText ?? (!isInternalMaterialIdentifier(label) ? label : '')).trim(),
-            unit: selectedUnit,
-            amount: selectedAmount,
-            isNa: allCandidates.length > 0 && allCandidates.every((candidate) => candidate.isNa === true),
-            isOmitted: rowBranchCandidates.some((candidate) => candidate.isOmitted === true),
+            ...b7MaterialRowPatchFromPersisted(persisted),
           } as B7MaterialDraftRow;
         }).filter((row: B7MaterialDraftRow) => !!row.rowId);
 
-        if (rows.length > 0) {
-          setB7MaterialDraftRows(rows);
-        } else {
-          setB7MaterialDraftRows([{ rowId: '1', instanceId: null, materialName: '', unit: '', amount: '', isNa: false }]);
+        setB7MaterialDraftRows(rows.length > 0 ? rows : [makeB7MaterialPlaceholderRow()]);
+        // P5A.2c: a meaningful context label without a stored name answer is
+        // offered as an UNSAVED name draft with a not-saved notice -- never as
+        // the confirmed name, and never persisted here (blur / Enter confirms).
+        if (unsavedLabelByRowId.size > 0) {
+          const draftKeyOf = (rowId: string) => NumericCommitCoordinator.key(targetReportId, b7MaterialFieldId(rowId, 'name'));
+          setNumericDraftByKey((prev) => {
+            const next = { ...prev };
+            for (const [rowId, label] of unsavedLabelByRowId) {
+              if (!(draftKeyOf(rowId) in next)) next[draftKeyOf(rowId)] = label;
+            }
+            return next;
+          });
+          setNumericFeedbackByKey((prev) => {
+            const next = { ...prev };
+            for (const rowId of unsavedLabelByRowId.keys()) {
+              next[draftKeyOf(rowId)] = { kind: 'sync', message: B7_MATERIAL_NAME_UNSAVED_MESSAGE };
+            }
+            return next;
+          });
         }
-
         b7MaterialRowsHydratedRef.current = true;
+        setB7MaterialLoadErrorFor((prev) => (prev === targetReportId ? null : prev));
+        // P5A.2d: authoritative rows -> unconfirmed Omit outcomes are confirmed.
+        setB7MaterialConcealTokens((prev) => b7MaterialTokensAfterRowConfirmed(prev, targetReportId));
+        setB7MaterialHydratedFor(targetReportId);
       } catch (error) {
         if (process.env.NODE_ENV !== 'production') {
           console.error('[B7] Failed to hydrate relevant material rows:', error);
         }
-        if (!cancelled) {
-          setB7MaterialDraftRows([{ rowId: '1', instanceId: null, materialName: '', unit: '', amount: '', isNa: false }]);
+        if (isCurrent()) {
+          setB7MaterialDraftRows([makeB7MaterialPlaceholderRow()]);
           b7MaterialRowsHydratedRef.current = true;
+          setB7MaterialLoadErrorFor(targetReportId);
         }
       }
     };
@@ -5858,60 +5792,7 @@ export default function VsmeSectionClient() {
     return () => {
       cancelled = true;
     };
-  }, [normalizedSectionCode, reportId]);
-
-  useEffect(() => {
-    if (normalizedSectionCode !== 'B7' || !reportId) return;
-    if (!b7MaterialRowsHydratedRef.current) return;
-    if (b7MaterialDerivedTotalsReconcilingRef.current) {
-      b7MaterialDerivedTotalsRerunNeededRef.current = true;
-      return;
-    }
-
-    const isMassRow = (unit: string | null | undefined) => {
-      const normalized = String(unit ?? '').trim().toLowerCase();
-      return normalized === 'kg' || normalized === 't';
-    };
-    const isVolumeRow = (unit: string | null | undefined) => String(unit ?? '').trim().toLowerCase() === 'm3';
-
-    const shouldOmitMass = b7MaterialDraftRows.some((row) => (
-      row.isOmitted === true && isMassRow(row.unit)
-    ));
-    const shouldOmitVolume = b7MaterialDraftRows.some((row) => (
-      row.isOmitted === true && isVolumeRow(row.unit)
-    ));
-
-    const derivedQuestionIdByDatapoint = new Map<string, string>();
-    for (const q of sectionQuestions as any[]) {
-      const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
-      if (!B7_MATERIAL_DERIVED_TOTAL_DATAPOINT_IDS.includes(datapointId as any)) continue;
-      const questionId = String((q as any)?.question_id ?? '').trim();
-      if (!questionId) continue;
-      derivedQuestionIdByDatapoint.set(datapointId, questionId);
-    }
-
-    const massQuestionId = derivedQuestionIdByDatapoint.get(B7_MATERIAL_TOTAL_MASS_DATAPOINT_ID) ?? '';
-    const volumeQuestionId = derivedQuestionIdByDatapoint.get(B7_MATERIAL_TOTAL_VOLUME_DATAPOINT_ID) ?? '';
-    const derivedMassOmitted = massQuestionId ? answersById[massQuestionId]?.omitted_sensitive === true : false;
-    const derivedVolumeOmitted = volumeQuestionId ? answersById[volumeQuestionId]?.omitted_sensitive === true : false;
-
-    if (derivedMassOmitted === shouldOmitMass && derivedVolumeOmitted === shouldOmitVolume) return;
-
-    b7MaterialDerivedTotalsReconcilingRef.current = true;
-    void (async () => {
-      try {
-        do {
-          b7MaterialDerivedTotalsRerunNeededRef.current = false;
-          const synced = await syncB7MaterialDerivedTotalsOmittedState();
-          if (synced) {
-            await refreshB7MaterialDerivedTotalsAnswers();
-          }
-        } while (b7MaterialDerivedTotalsRerunNeededRef.current);
-      } finally {
-        b7MaterialDerivedTotalsReconcilingRef.current = false;
-      }
-    })();
-  }, [answersById, b7MaterialDraftRows, normalizedSectionCode, refreshB7MaterialDerivedTotalsAnswers, reportId, sectionQuestions, syncB7MaterialDerivedTotalsOmittedState]);
+  }, [normalizedSectionCode, reportId, b7MaterialHydrationAttempt]);
 
   // Load report header info + all questions (for report-wide stats + sections aggregates)
   useEffect(() => {
@@ -9942,128 +9823,131 @@ export default function VsmeSectionClient() {
     }
   };
 
-  const syncOmittedSensitiveSummary = useCallback(async (isViewActive?: () => boolean) => {
-    if (!reportId) return;
+  // P5A.2h: returns an explicit outcome (runOmittedSummarySync): true only once
+  // the summary is persisted (also when this view is no longer active);
+  // false when the summary question cannot be resolved. Database failures
+  // still throw. The calculation and persistence below are unchanged.
+  const syncOmittedSensitiveSummary = useCallback(async (isViewActive?: () => boolean): Promise<boolean> => {
+    if (!reportId) return false;
 
     const supabase = createSupabaseBrowserClient();
     const summaryQuestionFromCatalog = allQuestionsRef.current.find(
       (q: any) => normalizeDatapointId(q?.vsme_datapoint_id) === OMITTED_SENSITIVE_SUMMARY_DATAPOINT_ID,
     );
 
-    let summaryQuestionId = String((summaryQuestionFromCatalog as any)?.question_id ?? '').trim();
-
-    if (!summaryQuestionId) {
-      const { data: summaryQuestionRow, error: summaryQuestionErr } = await supabase
-        .from('disclosure_question')
-        .select('id')
-        .eq('framework', 'VSME')
-        .eq('vsme_datapoint_id', 'ListOfOmittedDisclosuresDeemedToBeClassifiedOrSensitiveInformation')
-        .maybeSingle();
-
-      if (summaryQuestionErr || !(summaryQuestionRow as any)?.id) return;
-
-      summaryQuestionId = String((summaryQuestionRow as any).id ?? '').trim();
-    }
-
-    if (!summaryQuestionId) return;
-
-    const { data: omittedAnswers, error: omittedAnswersErr } = await supabase
-      .from('disclosure_answer')
-      .select('question_id')
-      .eq('report_id', reportId)
-      .contains('value_jsonb', { omitted_sensitive: true });
-
-    if (omittedAnswersErr) throw omittedAnswersErr;
-
-    const omittedQuestionIds = ((omittedAnswers as any[]) ?? [])
-      .map((row: any) => String(row?.question_id ?? '').trim())
-      .filter((questionId) => Boolean(questionId) && questionId !== summaryQuestionId);
-
-    let serialized = OMITTED_DISCLOSURES_NONE_TEXT;
-
-    if (omittedQuestionIds.length > 0) {
-      const { data: omittedQuestions, error: omittedQuestionsErr } = await supabase
-        .from('disclosure_question')
-        .select('id, section_code')
-        .in('id', omittedQuestionIds);
-
-      if (omittedQuestionsErr) throw omittedQuestionsErr;
-
-      const omittedSectionCodes = new Set(
-        ((omittedQuestions as any[]) ?? [])
-          .map((row: any) => String(row?.section_code ?? '').trim().toUpperCase())
-          .filter(Boolean),
-      );
-
-      const sectionLabels = OMITTED_DISCLOSURES_SECTION_ORDER
-        .filter((sectionCode) => omittedSectionCodes.has(sectionCode))
-        .map((sectionCode) => OMITTED_DISCLOSURES_SECTION_LABELS[sectionCode] ?? sectionCode);
-
-      if (sectionLabels.length > 0) {
-        serialized = sectionLabels.join('\n');
-      }
-    }
-
-    const { data: existingSummaryAnswer, error: existingSummaryErr } = await supabase
-      .from('disclosure_answer')
-      .select('value_jsonb')
-      .eq('report_id', reportId)
-      .eq('question_id', summaryQuestionId)
-      .is('repeatable_instance_id', null)
-      .maybeSingle();
-
-    if (existingSummaryErr) throw existingSummaryErr;
-
-    const baseJson = ((existingSummaryAnswer as any)?.value_jsonb ?? {}) as Record<string, any>;
-    const nextValueJsonb = { ...baseJson };
-    delete nextValueJsonb.na;
-    delete nextValueJsonb.omitted_sensitive;
-
-    try {
-      await persistFlatDisclosureAnswer({
-        report_id: reportId,
-        question_id: summaryQuestionId,
-        value_text: serialized,
-        value_numeric: null,
-        value_date: null,
-        value_boolean: null,
-        value_jsonb: Object.keys(nextValueJsonb).length > 0 ? nextValueJsonb : {},
-      });
-    } catch (upsertErr) {
-      console.error('[syncOmittedSensitiveSummary] persistFlatDisclosureAnswer failed', upsertErr);
-      throw upsertErr;
-    }
-
-    // Migrated (admitted) Omit action whose report is no longer shown: the
-    // summary is persisted for its own report; this view is untouched.
-    if (isViewActive && !isViewActive()) return;
-
-    setAnswersById((prev) => ({
-      ...prev,
-      [summaryQuestionId]: {
-        ...(prev[summaryQuestionId] ?? {}),
-        value_text: serialized,
-        value_numeric: '',
-        value_date: '',
-        value_boolean: null,
-        na: false,
-        omitted_sensitive: false,
+    return runOmittedSummarySync({
+      catalogQuestionId: String((summaryQuestionFromCatalog as any)?.question_id ?? '').trim(),
+      lookupQuestionId: async () => {
+        const { data: summaryQuestionRow, error: summaryQuestionErr } = await supabase
+          .from('disclosure_question')
+          .select('id')
+          .eq('framework', 'VSME')
+          .eq('vsme_datapoint_id', 'ListOfOmittedDisclosuresDeemedToBeClassifiedOrSensitiveInformation')
+          .maybeSingle();
+        return { id: (summaryQuestionRow as any)?.id ? String((summaryQuestionRow as any).id) : null, error: summaryQuestionErr };
       },
-    }));
+      isViewActive,
+      persist: async (summaryQuestionId: string) => {
+        const { data: omittedAnswers, error: omittedAnswersErr } = await supabase
+          .from('disclosure_answer')
+          .select('question_id')
+          .eq('report_id', reportId)
+          .contains('value_jsonb', { omitted_sensitive: true });
 
-    setAllQuestions((prev) =>
-      prev.map((q: any) => {
-        if (String(q?.question_id ?? '') !== summaryQuestionId) return q;
-        return {
-          ...q,
-          value_text: serialized,
-          value_numeric: null,
-          value_date: '',
-          value_boolean: null,
-          value_jsonb: Object.keys(nextValueJsonb).length > 0 ? nextValueJsonb : {},
+        if (omittedAnswersErr) throw omittedAnswersErr;
+
+        const omittedQuestionIds = ((omittedAnswers as any[]) ?? [])
+          .map((row: any) => String(row?.question_id ?? '').trim())
+          .filter((questionId) => Boolean(questionId) && questionId !== summaryQuestionId);
+
+        let serialized = OMITTED_DISCLOSURES_NONE_TEXT;
+
+        if (omittedQuestionIds.length > 0) {
+          const { data: omittedQuestions, error: omittedQuestionsErr } = await supabase
+            .from('disclosure_question')
+            .select('id, section_code')
+            .in('id', omittedQuestionIds);
+
+          if (omittedQuestionsErr) throw omittedQuestionsErr;
+
+          const omittedSectionCodes = new Set(
+            ((omittedQuestions as any[]) ?? [])
+              .map((row: any) => String(row?.section_code ?? '').trim().toUpperCase())
+              .filter(Boolean),
+          );
+
+          const sectionLabels = OMITTED_DISCLOSURES_SECTION_ORDER
+            .filter((sectionCode) => omittedSectionCodes.has(sectionCode))
+            .map((sectionCode) => OMITTED_DISCLOSURES_SECTION_LABELS[sectionCode] ?? sectionCode);
+
+          if (sectionLabels.length > 0) {
+            serialized = sectionLabels.join('\n');
+          }
+        }
+
+        const { data: existingSummaryAnswer, error: existingSummaryErr } = await supabase
+          .from('disclosure_answer')
+          .select('value_jsonb')
+          .eq('report_id', reportId)
+          .eq('question_id', summaryQuestionId)
+          .is('repeatable_instance_id', null)
+          .maybeSingle();
+
+        if (existingSummaryErr) throw existingSummaryErr;
+
+        const baseJson = ((existingSummaryAnswer as any)?.value_jsonb ?? {}) as Record<string, any>;
+        const nextValueJsonb = { ...baseJson };
+        delete nextValueJsonb.na;
+        delete nextValueJsonb.omitted_sensitive;
+
+        try {
+          await persistFlatDisclosureAnswer({
+            report_id: reportId,
+            question_id: summaryQuestionId,
+            value_text: serialized,
+            value_numeric: null,
+            value_date: null,
+            value_boolean: null,
+            value_jsonb: Object.keys(nextValueJsonb).length > 0 ? nextValueJsonb : {},
+          });
+        } catch (upsertErr) {
+          console.error('[syncOmittedSensitiveSummary] persistFlatDisclosureAnswer failed', upsertErr);
+          throw upsertErr;
+        }
+
+        // Applied only while the view that started it is still active
+        // (runOmittedSummarySync): a migrated (admitted) Omit action whose
+        // report is no longer shown persists for its own report only.
+        return () => {
+          setAnswersById((prev) => ({
+            ...prev,
+            [summaryQuestionId]: {
+              ...(prev[summaryQuestionId] ?? {}),
+              value_text: serialized,
+              value_numeric: '',
+              value_date: '',
+              value_boolean: null,
+              na: false,
+              omitted_sensitive: false,
+            },
+          }));
+
+          setAllQuestions((prev) =>
+            prev.map((q: any) => {
+              if (String(q?.question_id ?? '') !== summaryQuestionId) return q;
+              return {
+                ...q,
+                value_text: serialized,
+                value_numeric: null,
+                value_date: '',
+                value_boolean: null,
+                value_jsonb: Object.keys(nextValueJsonb).length > 0 ? nextValueJsonb : {},
+              };
+            }),
+          );
         };
-      }),
-    );
+      },
+    });
   }, [persistFlatDisclosureAnswer, reportId]);
 
   toggleNARef.current = toggleNA;
@@ -12216,6 +12100,16 @@ export default function VsmeSectionClient() {
     // read the latest rows (ref) when they RUN and never admit another
     // operation (no recursion into the chain).
     const B7_WASTE_CHAIN_ID = 'b7:waste-generated';
+    // P5A.2c: rows hydrated for this report AND section answers loaded for
+    // this report / section; until then the table N/A state is unknown (every
+    // queued write is refused), controls are disabled and totals concealed.
+    const b7WasteReady = b7RepeatableTableReady({
+      reportId,
+      sectionCode,
+      hydratedFor: b7WasteHydratedFor,
+      sectionReadyFor: b3SectionReadyFor,
+    });
+    const b7WasteTableStateKnownFor = (targetReportId: string) => b7WasteTableNaRef.current.reportId === targetReportId;
     const b7WasteDraftId = (rowId: string, field: B7WasteField | 'unit' | 'row') => `b7waste:${rowId}:${field}`;
     const isB7WasteReportActive = (targetReportId: string) => reportIdRef.current === targetReportId;
     // Confirmed table N/A when the operation RUNS; a value published for
@@ -12394,6 +12288,8 @@ export default function VsmeSectionClient() {
 
       void enqueueB7Waste(async (targetReportId) => {
         if (!latestB7WasteRow(rowId)) return;
+        // P5A.2c: execution-time readiness (unknown table state blocks writes).
+        if (!b7WasteTableStateKnownFor(targetReportId)) return;
         const instanceId = await ensureB7RowInstanceId(rowId, rowIndex + 1, code, label);
         if (!instanceId || !isB7WasteReportActive(targetReportId)) return;
 
@@ -12581,6 +12477,8 @@ export default function VsmeSectionClient() {
       void enqueueB7Waste(async (targetReportId) => {
         const row = latestB7WasteRow(rowId);
         if (!row) return;
+        // P5A.2c: a persisted row is never deleted while readiness is unknown.
+        if (!b7WasteTableStateKnownFor(targetReportId) && toB7WasteRowState(row, isUuidValue).instanceId) return;
         // A persisted row (a saved waste type only, or quantities incl. 0) is
         // deleted through the existing RPC; an unpersisted row only locally.
         const result = await runB7RowDelete(toB7WasteRowState(row, isUuidValue).instanceId, {
@@ -12644,6 +12542,8 @@ export default function VsmeSectionClient() {
     const getB7DerivedDisplayValue = (datapointId: string) => {
       const questionId = b7DerivedTotalQuestionIdByDatapoint.get(datapointId);
       if (!questionId) return '—';
+      // P5A.2c: never a total of a previous report / an unloaded section.
+      if (!b7WasteReady) return '—';
       const local = answersById[questionId] ?? {};
       const branchHasCurrentOmitted = (
         datapointId === B7_TOTAL_HAZARDOUS_VOLUME_DATAPOINT_ID
@@ -12682,8 +12582,10 @@ export default function VsmeSectionClient() {
         return String((q as any)?.question_id ?? '').trim();
       })
       .filter(Boolean);
-    const b7TableNaActive = b7WasteTableNaActive(answersById, b7DerivedTotalQuestionIdsForNa, B7_DERIVED_TOTAL_DATAPOINT_IDS.length);
-    b7WasteTableNaRef.current = { reportId: reportId ?? null, na: b7TableNaActive };
+    const b7TableNaActive = b7WasteReady
+      && b7WasteTableNaActive(answersById, b7DerivedTotalQuestionIdsForNa, B7_DERIVED_TOTAL_DATAPOINT_IDS.length);
+    // P5A.2c: unknown (reportId null) until ready.
+    b7WasteTableNaRef.current = b7PublishedTableNaState(reportId, b7WasteReady, b7TableNaActive);
     const b7MassDerivedOmitted = b7WasteDraftRows.some((row) => {
       const normalizedUnit = String(row.unit ?? '').trim().toLowerCase();
       return row.isOmitted === true && (normalizedUnit === 'kg' || normalizedUnit === 't');
@@ -12704,6 +12606,8 @@ export default function VsmeSectionClient() {
       setB7WasteDraftRows((prev) => prev.map((row) => b7RowAfterTableNa(row, persistedNa)));
     };
     const toggleB7TableNa = (nextNa: boolean) => enqueueB7Waste(async (targetReportId) => {
+      // P5A.2c: execution-time readiness.
+      if (!b7WasteTableStateKnownFor(targetReportId)) return;
       const result = await runB7TableNaToggle(nextNa, {
         persist: saveB7WasteGeneratedTableNa,
         applyConfirmed: (persistedNa) => applyConfirmedB7TableNa(targetReportId, persistedNa),
@@ -12854,6 +12758,8 @@ export default function VsmeSectionClient() {
     const toggleB7RowOmitted = (requestedRow: B7WasteDraftRow, nextOmitted: boolean) => enqueueB7Waste(async (targetReportId) => {
       const row = latestB7WasteRow(requestedRow.rowId);
       if (!row || !row.instanceId || !isB7WasteReportActive(targetReportId)) return;
+      // P5A.2c: execution-time readiness.
+      if (!b7WasteTableStateKnownFor(targetReportId)) return;
 
       const supabase = createSupabaseBrowserClient();
       try {
@@ -12925,8 +12831,179 @@ export default function VsmeSectionClient() {
       }
     });
 
-    const updateB7MaterialDraftRow = (rowId: string, patch: Partial<B7MaterialDraftRow>) => {
+    // --- P5A.2b Relevant Materials: ordering, drafts, commits ----------------
+    // ONE ordered chain per report for every operation that can interfere with
+    // Materials persistence (name / amount commits, unit changes, add / delete
+    // row, row Omit, table N/A, their recompute / refresh and the explicit
+    // retries). Operations re-resolve the latest confirmed row by its stable id
+    // when they RUN (never a stale index or draft closure) and never admit
+    // another operation (no recursion into the chain).
+    const B7_MATERIALS_CHAIN_ID = 'b7:relevant-materials';
+    const b7MaterialDraftId = b7MaterialFieldId;
+    const B7_MATERIAL_TABLE_FEEDBACK_ID = b7MaterialDraftId('table', 'row');
+    const isB7MaterialReportActive = (targetReportId: string) => reportIdRef.current === targetReportId;
+    // Confirmed table N/A when the operation RUNS; a state published for
+    // another report is unknown and blocks writes like N/A.
+    const b7MaterialTableStateKnownFor = (targetReportId: string) => b7MaterialTableNaRef.current.reportId === targetReportId;
+    const confirmedB7MaterialTableNaFor = (targetReportId: string) => (
+      !b7MaterialTableStateKnownFor(targetReportId) || b7MaterialTableNaRef.current.na
+    );
+    const latestB7MaterialRow = (rowId: string) => b7MaterialDraftRowsRef.current.find((candidate) => candidate.rowId === rowId) ?? null;
+    const b7MaterialStateFor = (targetReportId: string, row: B7MaterialDraftRow) => (
+      toB7MaterialRowState(row, isUuidValue, confirmedB7MaterialTableNaFor(targetReportId))
+    );
+    const patchB7MaterialRowFor = (targetReportId: string, rowId: string, patch: Partial<B7MaterialDraftRow>) => {
+      if (!isB7MaterialReportActive(targetReportId)) return;
       setB7MaterialDraftRows((prev) => prev.map((row) => (row.rowId === rowId ? { ...row, ...patch } : row)));
+    };
+    const setB7MaterialFeedbackFor = (targetReportId: string, feedbackId: string, message: string | null) => {
+      if (!isB7MaterialReportActive(targetReportId)) return;
+      setNumericFeedback(NumericCommitCoordinator.key(targetReportId, feedbackId), message ? { kind: 'invalid', message } : null);
+    };
+    // Confirmed row fields from an authoritative read-back; without a
+    // persisted amount the local (unpersisted) unit selection is kept.
+    const b7MaterialPatchFromReadBack = (row: B7MaterialDraftRow | null, confirmed: B7MaterialPersistedRow): Partial<B7MaterialDraftRow> => {
+      const patch = b7MaterialRowPatchFromPersisted(confirmed);
+      if (!confirmed.amount && row?.unit) patch.unit = row.unit;
+      return patch;
+    };
+    // Synchronization outcome of a mutation whose persistence is confirmed:
+    // failure keeps the table-level retry; success clears it and releases the
+    // pending concealment of every operation admitted up to this one.
+    const noteB7MaterialSyncFor = (targetReportId: string, admissionSeq: number, syncFailed: boolean) => {
+      if (!isB7MaterialReportActive(targetReportId)) return;
+      setB7MaterialSyncErrorFor(syncFailed ? targetReportId : null);
+      if (!syncFailed) setB7MaterialConcealTokens((prev) => b7MaterialTokensAfterRefresh(prev, targetReportId, admissionSeq));
+    };
+    const enqueueB7Materials = (operation: (targetReportId: string, admissionSeq: number) => Promise<void>): Promise<void> => {
+      if (!reportId) return Promise.resolve();
+      const targetReportId = reportId;
+      const admissionSeq = b7MaterialConcealSeqRef.current;
+      return numericCommitCoordinator.enqueue(targetReportId, B7_MATERIALS_CHAIN_ID, async () => {
+        if (!isB7MaterialReportActive(targetReportId)) return;
+        await operation(targetReportId, admissionSeq);
+      }).catch((error: unknown) => {
+        if (!(error instanceof NumericCommitChainClosedError)) console.error('B7 Materials operation failed', error);
+      });
+    };
+    // P5A.2c: rows hydrated for this report AND section answers loaded for
+    // this report / section (the existing section-load marker).
+    const b7MaterialsReady = b7RepeatableTableReady({
+      reportId,
+      sectionCode,
+      hydratedFor: b7MaterialHydratedFor,
+      sectionReadyFor: b3SectionReadyFor,
+    });
+    // P5A.2c: in-page Retry of a failed Materials hydration (reads only).
+    const retryB7MaterialHydration = () => {
+      if (!reportId) return;
+      b7MaterialRowsHydratedRef.current = false;
+      setB7MaterialLoadErrorFor(null);
+      setB7MaterialHydrationAttempt((attempt) => attempt + 1);
+    };
+
+    // Answer-state policy (existing rules, unchanged).
+    const b7MaterialsTableNaQuestions = (sectionQuestions as any[]).filter((q: any) => {
+      const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
+      return (
+        datapointId === B7_MATERIAL_NAME_DATAPOINT_ID
+        || datapointId === B7_MATERIAL_WEIGHT_DATAPOINT_ID
+        || datapointId === B7_MATERIAL_VOLUME_DATAPOINT_ID
+        || B7_MATERIAL_DERIVED_TOTAL_DATAPOINT_IDS.includes(datapointId as any)
+      );
+    });
+    const b7MaterialsTableNaAllowed = b7MaterialsTableNaQuestions.every((q: any) => getAnswerStatePolicy(q).allowNa);
+    const b7MaterialRowOmitAllowedByBranch = (unit: string): boolean => {
+      const normalized = String(unit ?? '').trim().toLowerCase();
+      const branchDatapointIds = normalized === 'm3' ? [B7_MATERIAL_VOLUME_DATAPOINT_ID] : (normalized === 'kg' || normalized === 't') ? [B7_MATERIAL_WEIGHT_DATAPOINT_ID] : [];
+      if (branchDatapointIds.length === 0) return true;
+      const branchQuestions = (sectionQuestions as any[]).filter((q: any) => {
+        const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
+        return branchDatapointIds.includes(datapointId);
+      });
+      return branchQuestions.every((q: any) => getAnswerStatePolicy(q).allowOmit);
+    };
+
+    // Raw question ids by kind (render dataset; the existing Omit path uses the same).
+    const b7MaterialKindByQuestionId = new Map<string, B7MaterialPersistedAnswer['kind']>();
+    for (const q of sectionQuestions as any[]) {
+      const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
+      const questionId = String((q as any)?.question_id ?? '').trim();
+      if (!questionId) continue;
+      if (datapointId === B7_MATERIAL_NAME_DATAPOINT_ID) b7MaterialKindByQuestionId.set(questionId, 'name');
+      else if (datapointId === B7_MATERIAL_WEIGHT_DATAPOINT_ID) b7MaterialKindByQuestionId.set(questionId, 'mass');
+      else if (datapointId === B7_MATERIAL_VOLUME_DATAPOINT_ID) b7MaterialKindByQuestionId.set(questionId, 'volume');
+    }
+    const b7MaterialBranchQuestionId = (branch: 'mass' | 'volume') => (
+      Array.from(b7MaterialKindByQuestionId.entries()).find(([, kind]) => kind === branch)?.[0] ?? ''
+    );
+
+    // Authoritative read-back of one row: its instance context (label) and
+    // its name / amount answers, interpreted like hydration.
+    const readBackB7MaterialRow = async (targetReportId: string, instanceId: string): Promise<B7MaterialPersistedRow | null> => {
+      const questionIds = Array.from(b7MaterialKindByQuestionId.keys());
+      if (questionIds.length < 3) return null;
+      try {
+        const supabase = createSupabaseBrowserClient();
+        const [instanceResult, answersResult] = await Promise.all([
+          supabase
+            .from('report_repeatable_instance')
+            .select('id, label')
+            .eq('id', instanceId)
+            .eq('report_id', targetReportId)
+            .eq('section_code', 'B7')
+            .eq('group_code', B7_MATERIALS_GROUP_CODE)
+            .maybeSingle(),
+          supabase
+            .from('disclosure_answer')
+            .select('question_id, value_text, value_numeric, unit, value_jsonb, updated_at')
+            .eq('report_id', targetReportId)
+            .eq('repeatable_instance_id', instanceId)
+            .in('question_id', questionIds),
+        ]);
+        if (instanceResult.error || answersResult.error || !instanceResult.data) return null;
+        const answers = ((answersResult.data ?? []) as any[]).flatMap((answer): B7MaterialPersistedAnswer[] => {
+          const kind = b7MaterialKindByQuestionId.get(String(answer?.question_id ?? ''));
+          if (!kind) return [];
+          return [{
+            kind,
+            valueText: answer?.value_text == null ? null : String(answer.value_text),
+            valueNumeric: answer?.value_numeric ?? null,
+            unit: answer?.unit == null ? null : String(answer.unit),
+            isNa: answer?.value_jsonb?.na === true,
+            isOmitted: answer?.value_jsonb?.omitted_sensitive === true,
+            updatedAt: answer?.updated_at == null ? null : String(answer.updated_at),
+          }];
+        });
+        return interpretB7MaterialRow((instanceResult.data as any)?.label, answers);
+      } catch (readBackError) {
+        console.error('B7 Materials row read-back failed', readBackError);
+        return null;
+      }
+    };
+
+    // Never recompute through a confirmed (or unknown) table N/A -- the
+    // recompute would drop the derived na; refresh only.
+    const recomputeB7MaterialsFor = async (targetReportId: string): Promise<boolean> => {
+      if (!confirmedB7MaterialTableNaFor(targetReportId)) return recalculateAndRefreshB7MaterialTotals();
+      const refreshed = await refreshB7MaterialDerivedTotalsAnswers();
+      let ctaRefreshed = false;
+      try {
+        ctaRefreshed = await refreshCta(targetReportId);
+      } catch {
+        ctaRefreshed = false;
+      }
+      return refreshed && ctaRefreshed;
+    };
+    const syncB7MaterialOmittedSummaryFor = async (targetReportId: string): Promise<boolean> => {
+      try {
+        // P5A.2h: the actual outcome -- an unresolved summary question is a
+        // synchronization failure (existing sync-error / Retry path).
+        return (await syncOmittedSensitiveSummary(() => isB7MaterialReportActive(targetReportId))) === true;
+      } catch (summaryError) {
+        console.error('B7 Materials omitted summary sync failed', summaryError);
+        return false;
+      }
     };
 
     const toMaterialAxisIdentifier = (value: string) => {
@@ -12936,109 +13013,416 @@ export default function VsmeSectionClient() {
       return compact || '';
     };
 
-    const addB7MaterialDraftRow = async () => {
-      const createdId = await createB7RelevantMaterialRow({ sortOrder: b7MaterialDraftRows.length + 1 });
-      if (!createdId) return;
-
-      setB7MaterialDraftRows((prev) => ([
-        ...prev,
-        {
-          rowId: createdId,
-          instanceId: createdId,
-          materialName: '',
-          unit: '',
-          amount: '',
-          isNa: false,
-        },
-      ]));
-    };
-
-    const persistB7MaterialName = async (rowId: string, nextName: string, rowIndex: number) => {
-      const trimmed = String(nextName ?? '').trim();
-      const instanceId = await ensureB7MaterialRowInstanceId(rowId, rowIndex + 1, toMaterialAxisIdentifier(trimmed) || null, trimmed || null);
-      if (!instanceId) return;
-
-      const updated = await updateB7RelevantMaterialRowContext({
+    // Amount writes pass the latest CONFIRMED name (save_b7_relevant_material_answer
+    // deletes the name answer for a NULL / empty p_name_text).
+    const b7MaterialAmountIoFor = (targetReportId: string, rowId: string) => ({
+      ensureInstance: () => ensureB7MaterialRowInstanceId(rowId, null),
+      save: (instanceId: string, write: { name: string | null; value: number; unit: B7Unit }) => saveB7RelevantMaterialAnswer({
         repeatableInstanceId: instanceId,
-        axisIdentifier: toMaterialAxisIdentifier(trimmed) || `material_${rowIndex + 1}`,
-        label: trimmed || `Material ${rowIndex + 1}`,
-        sortOrder: rowIndex + 1,
-      });
-      if (!updated) return;
-
-      await saveB7RelevantMaterialAnswer({
-        repeatableInstanceId: instanceId,
-        materialName: trimmed,
+        materialName: write.name,
+        valueNumeric: write.value,
+        unit: write.unit,
         clearNumeric: false,
+      }),
+      clear: (instanceId: string, name: string | null) => saveB7RelevantMaterialAnswer({
+        repeatableInstanceId: instanceId,
+        materialName: name,
+        clearNumeric: true,
+      }),
+      readBack: (instanceId: string) => readBackB7MaterialRow(targetReportId, instanceId),
+      recompute: () => recomputeB7MaterialsFor(targetReportId),
+    });
+
+    // Name writes: context first (axis duplicate validation; a cleared name
+    // gets a generated, instance-unique axis and a generated label, neither
+    // ever read as a name), then the name-only answer save.
+    const b7MaterialNameIoFor = (targetReportId: string, rowId: string) => ({
+      ensureInstance: () => ensureB7MaterialRowInstanceId(rowId, null),
+      updateContext: (instanceId: string, name: string) => {
+        const rowIndex = b7MaterialDraftRowsRef.current.findIndex((candidate) => candidate.rowId === rowId);
+        return updateB7RelevantMaterialRowContext({
+          repeatableInstanceId: instanceId,
+          axisIdentifier: toMaterialAxisIdentifier(name) || `material_${instanceId}`,
+          label: name || `Material ${Math.max(1, rowIndex + 1)}`,
+          sortOrder: null,
+        });
+      },
+      saveName: (instanceId: string, name: string | null) => saveB7RelevantMaterialAnswer({
+        repeatableInstanceId: instanceId,
+        materialName: name,
+        clearNumeric: false,
+      }),
+      readBack: (instanceId: string) => readBackB7MaterialRow(targetReportId, instanceId),
+    });
+
+    // Existing branch-specific Omitted flag write (metadata merged, na
+    // removed on Omit). A flag-only answer keeps the selected unit so the
+    // branch can be restored; the stored amount is never touched.
+    const persistB7MaterialOmitFlag = async (
+      targetReportId: string,
+      instanceId: string,
+      branch: 'mass' | 'volume',
+      unit: B7Unit,
+      nextOmitted: boolean,
+    ): Promise<boolean> => {
+      const questionId = b7MaterialBranchQuestionId(branch);
+      if (!questionId) return false;
+      const supabase = createSupabaseBrowserClient();
+      const { data: existing, error: existingError } = await supabase
+        .from('disclosure_answer')
+        .select('id, value_jsonb')
+        .eq('report_id', targetReportId)
+        .eq('repeatable_instance_id', instanceId)
+        .eq('question_id', questionId)
+        .maybeSingle();
+      if (existingError) {
+        console.error('B7 Materials omitted flag read failed', existingError);
+        return false;
+      }
+      const existingJsonb = (existing as any)?.value_jsonb;
+      const existingJson = existingJsonb && typeof existingJsonb === 'object' && !Array.isArray(existingJsonb) ? existingJsonb : {};
+      const nextJson: Record<string, any> = { ...existingJson };
+      if (nextOmitted) {
+        nextJson.omitted_sensitive = true;
+        delete nextJson.na;
+      } else {
+        delete nextJson.omitted_sensitive;
+      }
+      const existingId = String((existing as any)?.id ?? '').trim();
+      if (existingId) {
+        const { error: updateError } = await supabase.from('disclosure_answer').update({ value_jsonb: nextJson }).eq('id', existingId);
+        if (updateError) console.error('B7 Materials omitted flag update failed', updateError);
+        return !updateError;
+      }
+      if (!nextOmitted) return true;
+      const { error: insertError } = await supabase.from('disclosure_answer').insert({
+        report_id: targetReportId,
+        question_id: questionId,
+        repeatable_instance_id: instanceId,
+        unit,
+        value_jsonb: nextJson,
       });
+      if (insertError) console.error('B7 Materials omitted flag insert failed', insertError);
+      return !insertError;
     };
 
-    const persistB7MaterialAmount = async (rowId: string, nextAmount: string, nextUnit: string, rowIndex: number) => {
-      const amountRaw = String(nextAmount ?? '').trim();
-      const unit = String(nextUnit ?? '').trim();
-      const row = b7MaterialDraftRows.find((candidate) => candidate.rowId === rowId);
-      const materialName = String(row?.materialName ?? '').trim();
-      const existingInstanceId = String(row?.instanceId ?? '').trim();
-
-      if (!amountRaw) {
-        if (!existingInstanceId || !isUuidValue(existingInstanceId)) return;
-        const cleared = await saveB7RelevantMaterialAnswer({
-          repeatableInstanceId: existingInstanceId,
-          materialName,
-          clearNumeric: true,
+    // Applies an amount / unit write result to the confirmed row; the
+    // returned outcome drives the draft settlement.
+    const applyB7MaterialWriteResult = (
+      targetReportId: string,
+      rowId: string,
+      admissionSeq: number,
+      result: B7MaterialWriteResult,
+    ): NumericSaveOutcome => {
+      if (result.kind === 'skipped') return { status: 'skipped' };
+      if (result.kind === 'unchanged') return { status: 'saved' };
+      if (result.kind === 'refused') return { status: 'not_saved' };
+      if (result.kind === 'saved') {
+        patchB7MaterialRowFor(targetReportId, rowId, {
+          instanceId: result.instanceId,
+          amount: result.amount?.text ?? '',
+          amountUnit: result.amount?.unit,
+          ...(result.amount ? { unit: result.amount.unit } : {}),
         });
-        if (cleared !== false) {
-          await recalculateAndRefreshB7MaterialTotals();
+        // The raw value is persisted either way; a refresh failure is shown at table level.
+        noteB7MaterialSyncFor(targetReportId, admissionSeq, result.syncFailed);
+        return { status: 'saved' };
+      }
+      if (result.kind === 'unconfirmed') {
+        patchB7MaterialRowFor(targetReportId, rowId, { instanceId: result.instanceId, issue: 'unconfirmed' });
+        noteB7MaterialSyncFor(targetReportId, admissionSeq, result.syncFailed);
+        return { status: 'not_saved' };
+      }
+      // not_saved: the confirmed state is what the read-back found (if any).
+      if (result.instanceId) patchB7MaterialRowFor(targetReportId, rowId, { instanceId: result.instanceId });
+      const confirmed = result.confirmed;
+      if (confirmed && isB7MaterialReportActive(targetReportId)) {
+        setB7MaterialDraftRows((prev) => prev.map((row) => (
+          row.rowId === rowId ? { ...row, ...b7MaterialPatchFromReadBack(row, confirmed) } : row
+        )));
+      }
+      return { status: 'not_saved' };
+    };
+
+    // Material Name draft (local text; written only on blur / Enter).
+    const editB7MaterialNameDraft = (rowId: string, text: string) => {
+      if (!reportId) return;
+      const key = NumericCommitCoordinator.key(reportId, b7MaterialDraftId(rowId, 'name'));
+      b7MaterialNameGenerationRef.current[key] = (b7MaterialNameGenerationRef.current[key] ?? 0) + 1;
+      setNumericDraftByKey((prev) => ({ ...prev, [key]: text }));
+    };
+    const dropB7MaterialDraftKey = (key: string) => {
+      setNumericDraftByKey((prev) => {
+        if (!(key in prev)) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    };
+    // Blur / Enter commit of the Material Name. Focus and blur without an
+    // edit commits nothing; an unchanged name writes nothing.
+    const commitB7MaterialName = (rowId: string, rawText: string) => {
+      if (!reportId) return;
+      const targetReportId = reportId;
+      const feedbackId = b7MaterialDraftId(rowId, 'name');
+      const key = NumericCommitCoordinator.key(targetReportId, feedbackId);
+      if (!(key in numericDraftByKey)) return;
+      const generation = b7MaterialNameGenerationRef.current[key] ?? 0;
+      setNumericFeedback(key, null);
+      void enqueueB7Materials(async () => {
+        const latest = latestB7MaterialRow(rowId);
+        const result = await runB7MaterialNameCommit(
+          latest ? b7MaterialStateFor(targetReportId, latest) : null,
+          rawText,
+          b7MaterialNameIoFor(targetReportId, rowId),
+        );
+        if (!isB7MaterialReportActive(targetReportId)) return;
+        // A newer edit of this name owns the draft and its feedback.
+        const isLatest = (b7MaterialNameGenerationRef.current[key] ?? 0) === generation;
+        if (result.kind === 'skipped') return;
+        if (result.kind === 'unchanged') {
+          if (isLatest) dropB7MaterialDraftKey(key);
+          return;
         }
+        if (result.kind === 'saved') {
+          patchB7MaterialRowFor(targetReportId, rowId, { instanceId: result.instanceId, materialName: result.name, unsavedLabel: false });
+          if (isLatest) dropB7MaterialDraftKey(key);
+          return;
+        }
+        if ((result.kind === 'refused' || result.kind === 'not_saved') && result.instanceId) {
+          patchB7MaterialRowFor(targetReportId, rowId, { instanceId: result.instanceId });
+        }
+        if (result.kind === 'partial') {
+          // Never claim the name: the stored name answer stays authoritative.
+          patchB7MaterialRowFor(targetReportId, rowId, { instanceId: result.instanceId, materialName: result.confirmed.name });
+        }
+        if (result.kind === 'unconfirmed') {
+          // Unknown confirmed name: amount / unit writes (which pass the
+          // name) stay blocked until the row is confirmed again.
+          patchB7MaterialRowFor(targetReportId, rowId, { instanceId: result.instanceId, issue: 'unconfirmed' });
+        }
+        if (!isLatest) return;
+        setB7MaterialFeedbackFor(targetReportId, feedbackId, result.kind === 'refused'
+          ? result.message
+          : result.kind === 'partial' ? B7_MATERIAL_NAME_PARTIAL_MESSAGE : B7_MATERIAL_NAME_SAVE_FAILED_MESSAGE);
+      });
+    };
+    // Enter confirms through the shared mechanism: a real blur, so onBlur
+    // stays the only commit path (no duplicate commit, no form submission).
+    const b7MaterialNameKeyDown = createNumericKeyDownHandler<ReactKeyboardEvent<HTMLInputElement>>(undefined, () => 'commit');
+
+    // Blur / Enter commit of the amount (shared numeric draft, coordinator
+    // generations and settlement).
+    const commitB7MaterialAmount = (rowId: string, rawText: string) => {
+      if (!reportId) return;
+      const targetReportId = reportId;
+      const draftId = b7MaterialDraftId(rowId, 'amount');
+      const key = NumericCommitCoordinator.key(targetReportId, draftId);
+      // Focus and blur without an edit commits nothing.
+      if (!(key in numericDraftByKey)) return;
+      const row = b7MaterialDraftRows.find((candidate) => candidate.rowId === rowId);
+      if (!row) return;
+      const acceptedText = row.amount;
+      const resolution = resolveB7MaterialAmountCommit(rawText, acceptedText);
+      if (resolution.kind === 'invalid') {
+        // Invalid: the draft stays visible with its error; no instance, write,
+        // recompute or refresh.
+        setNumericFeedback(key, { kind: 'invalid', message: resolution.message });
         return;
       }
-
-      if (!unit) return;
-
-      const parsed = Number(amountRaw);
-      if (!Number.isFinite(parsed) || parsed < 0) return;
-
-      const instanceId = await ensureB7MaterialRowInstanceId(
-        rowId,
-        rowIndex + 1,
-        toMaterialAxisIdentifier(materialName) || null,
-        materialName || null,
-      );
-      if (!instanceId) return;
-
-      const saved = await saveB7RelevantMaterialAnswer({
-        repeatableInstanceId: instanceId,
-        materialName,
-        valueNumeric: parsed,
-        unit,
-        clearNumeric: false,
+      const admissionSeq = b7MaterialConcealSeqRef.current;
+      let outcome = null as B7MaterialWriteResult | null;
+      const { done } = numericCommitCoordinator.commit({
+        reportId: targetReportId,
+        questionId: draftId,
+        chainQuestionId: B7_MATERIALS_CHAIN_ID,
+        rawText,
+        acceptedText,
+        directAdmission: false,
+        isReportActive: (candidateReportId) => reportIdRef.current === candidateReportId,
+        write: async (canonical) => {
+          const latest = latestB7MaterialRow(rowId);
+          const result = await runB7MaterialAmountCommit(
+            latest ? b7MaterialStateFor(targetReportId, latest) : null,
+            canonical,
+            b7MaterialAmountIoFor(targetReportId, rowId),
+          );
+          outcome = result;
+          return applyB7MaterialWriteResult(targetReportId, rowId, admissionSeq, result);
+        },
       });
-      if (saved !== false) {
-        await recalculateAndRefreshB7MaterialTotals();
-      }
+      if (!done) return;
+      setNumericFeedback(key, null);
+      void done.then((result) => {
+        if (reportIdRef.current !== targetReportId) return;
+        const settlement = planNumericCommitSettlement(result);
+        if (settlement.clearDraft) dropB7MaterialDraftKey(key);
+        // A newer draft of this field owns its own feedback.
+        const settled = outcome as B7MaterialWriteResult | null;
+        if (!result.latest || !settled) return;
+        if (settled.kind === 'refused') setNumericFeedback(key, { kind: 'invalid', message: settled.message });
+        else if (settled.kind === 'not_saved' || settled.kind === 'unconfirmed') {
+          setNumericFeedback(key, { kind: 'invalid', message: B7_MATERIAL_AMOUNT_SAVE_FAILED_MESSAGE });
+        }
+      });
+    };
+    // Shared Enter confirmation: unchanged -> leave; otherwise the same
+    // resolution as the blur commit; invalid runs its existing feedback.
+    const confirmB7MaterialAmountOnEnter = (row: B7MaterialDraftRow, rawText: string): NumericEnterDecision => {
+      if (!reportId || !(NumericCommitCoordinator.key(reportId, b7MaterialDraftId(row.rowId, 'amount')) in numericDraftByKey)) return 'commit';
+      return numericEnterDecision(
+        resolveB7MaterialAmountCommit(rawText, row.amount),
+        () => commitB7MaterialAmount(row.rowId, rawText),
+      );
     };
 
-    const removeB7MaterialDraftRow = async (rowId: string) => {
+    // Unit change: relabels the CONFIRMED amount (no conversion) through the
+    // atomic save RPC, which also removes the incompatible branch. Refused for
+    // an unresolved amount draft; waits for every earlier Materials operation.
+    const requestB7MaterialUnitChange = (row: B7MaterialDraftRow, nextUnitRaw: string) => {
+      if (!reportId) return;
+      const targetReportId = reportId;
+      const rowId = row.rowId;
+      const unitFeedbackId = b7MaterialDraftId(rowId, 'unit');
+      const amountKey = NumericCommitCoordinator.key(targetReportId, b7MaterialDraftId(rowId, 'amount'));
+      const draft = numericDraftByKey[amountKey];
+      if (draft !== undefined) {
+        const draftResolution = resolveB7MaterialAmountCommit(draft, row.amount);
+        if (draftResolution.kind === 'invalid') {
+          // Zero writes; the select keeps showing the confirmed unit.
+          setNumericFeedback(amountKey, { kind: 'invalid', message: draftResolution.message });
+          setB7MaterialFeedbackFor(targetReportId, unitFeedbackId, B7_MATERIAL_UNIT_PENDING_MESSAGE);
+          return;
+        }
+      }
+      setB7MaterialFeedbackFor(targetReportId, unitFeedbackId, null);
+      void enqueueB7Materials(async (target, admissionSeq) => {
+        const latest = latestB7MaterialRow(rowId);
+        if (!latest) return;
+        const state = b7MaterialStateFor(target, latest);
+        const plan = planB7MaterialUnitChange(state, nextUnitRaw, amountKey in numericDraftByKeyRef.current);
+        if (plan.kind === 'refused') {
+          setB7MaterialFeedbackFor(target, unitFeedbackId, plan.message);
+          return;
+        }
+        if (plan.kind === 'unchanged') return;
+        if (plan.kind === 'local') {
+          // No persisted amount: no measurement-mode field is created.
+          patchB7MaterialRowFor(target, rowId, { unit: plan.unit });
+          return;
+        }
+        const result = await runB7MaterialUnitChange(state, plan, b7MaterialAmountIoFor(target, rowId));
+        applyB7MaterialWriteResult(target, rowId, admissionSeq, result);
+        if (result.kind === 'not_saved') setB7MaterialFeedbackFor(target, unitFeedbackId, B7_MATERIAL_UNIT_CHANGE_FAILED_MESSAGE);
+      });
+    };
+
+    // Explicit retry of an unconfirmed row: read back and reconcile only (no write).
+    const reconcileB7MaterialRow = (rowId: string) => {
+      void enqueueB7Materials(async (target) => {
+        const latest = latestB7MaterialRow(rowId);
+        if (!latest) return;
+        const instanceId = toB7MaterialRowState(latest, isUuidValue).instanceId;
+        if (!instanceId) return;
+        const confirmed = await readBackB7MaterialRow(target, instanceId);
+        if (!confirmed) {
+          setB7MaterialFeedbackFor(target, b7MaterialDraftId(rowId, 'row'), b7MaterialRowIssueMessage('unconfirmed'));
+          return;
+        }
+        if (!isB7MaterialReportActive(target)) return;
+        setB7MaterialDraftRows((prev) => prev.map((row) => (
+          row.rowId === rowId ? { ...row, ...b7MaterialPatchFromReadBack(row, confirmed) } : row
+        )));
+        // P5A.2d: the persisted row state is confirmed again (its own Omitted
+        // flag protects it from here on).
+        setB7MaterialConcealTokens((prev) => b7MaterialTokensAfterRowConfirmed(prev, target, rowId));
+        setB7MaterialFeedbackFor(target, b7MaterialDraftId(rowId, 'row'), null);
+      });
+    };
+
+    // Explicit retry of a failed synchronization: recompute (never through a
+    // table N/A), refresh, progress and the omitted summary. Never repeats the
+    // persisted raw write.
+    const retryB7MaterialSync = () => {
+      void enqueueB7Materials(async (target, admissionSeq) => {
+        const recomputed = await recomputeB7MaterialsFor(target);
+        const summarized = await syncB7MaterialOmittedSummaryFor(target);
+        noteB7MaterialSyncFor(target, admissionSeq, !(recomputed && summarized));
+      });
+    };
+
+    const addB7MaterialDraftRow = () => {
+      void enqueueB7Materials(async (target) => {
+        // Same execution-time guard as every write: no row while the table is
+        // N/A, or while its state for this report cannot be confirmed.
+        if (b7AddRowBlocked(confirmedB7MaterialTableNaFor(target))) return;
+        // The server assigns the next sort order (MAX + 1).
+        const createdId = await createB7RelevantMaterialRow({ sortOrder: null });
+        // Never attach an instance to the rows of another report.
+        if (!createdId || !isB7MaterialReportActive(target)) return;
+        setB7MaterialDraftRows((prev) => ([
+          ...prev,
+          { rowId: createdId, instanceId: createdId, materialName: '', unit: '', amount: '', isNa: false },
+        ]));
+      });
+    };
+
+    const removeB7MaterialDraftRow = (rowId: string) => {
       if (b7MaterialDeletingRowId) return;
 
       setB7MaterialDeletingRowId(rowId);
-      try {
-        const row = b7MaterialDraftRows.find((candidate) => candidate.rowId === rowId);
-        const instanceId = String(row?.instanceId ?? '').trim();
-        if (instanceId && isUuidValue(instanceId)) {
-          const deleted = await deleteB7RelevantMaterialRow(instanceId);
-          if (!deleted) return;
-          await recalculateAndRefreshB7MaterialTotals();
+      if (reportId) setB7MaterialFeedbackFor(reportId, b7MaterialDraftId(rowId, 'row'), null);
+      void enqueueB7Materials(async (target, admissionSeq) => {
+        const row = latestB7MaterialRow(rowId);
+        if (!row) return;
+        const state = b7MaterialStateFor(target, row);
+        if (state.instanceId && state.tableNa) {
+          setB7MaterialFeedbackFor(target, b7MaterialDraftId(rowId, 'row'), B7_MATERIAL_ROW_DELETE_FAILED_MESSAGE);
+          return;
         }
-
-        setB7MaterialDraftRows((prev) => {
-          const remaining = prev.filter((r) => r.rowId !== rowId);
-          if (remaining.length > 0) return remaining;
-          return [{ rowId: '1', instanceId: null, materialName: '', unit: '', amount: '' }];
+        // A persisted row is deleted through the existing RPC (with its
+        // answers); an unpersisted row only locally.
+        const result = await runB7RowDelete(state.instanceId, {
+          deleteInstance: deleteB7RelevantMaterialRow,
+          recompute: () => recomputeB7MaterialsFor(target),
         });
-      } finally {
+        if (result.kind === 'failed') {
+          // The confirmed row and its stored values stay.
+          setB7MaterialFeedbackFor(target, b7MaterialDraftId(rowId, 'row'), B7_MATERIAL_ROW_DELETE_FAILED_MESSAGE);
+          return;
+        }
+        if (result.kind === 'deleted') {
+          // The deletion stands; a failed synchronization is reported separately.
+          // P5A.2g: every confirmed persisted deletion re-syncs the omitted-
+          // disclosure summary from the persisted answers -- never conditioned on
+          // the local Omitted flag (an unconfirmed Omit may have landed).
+          const summarized = await syncB7MaterialOmittedSummaryFor(target);
+          noteB7MaterialSyncFor(target, admissionSeq, result.syncFailed || !summarized);
+          // P5A.2e/f: the deletion is CONFIRMED, so the row's unconfirmed Omit
+          // outcome can never be read back. Synchronized: release those tokens.
+          // Not synchronized: they become normal pending tokens (original id and
+          // branch), released by the next successful synchronization executing
+          // after this operation on the serial chain (e.g. a queued Retry).
+          const synchronized = !result.syncFailed && summarized;
+          setB7MaterialConcealTokens((prev) => b7MaterialTokensAfterRowDeleted(prev, target, rowId, synchronized));
+        }
+        if (!isB7MaterialReportActive(target)) return;
+        // Never zero rows: the last row becomes ONE empty, unpersisted
+        // placeholder with a FRESH identity (queued operations for the deleted
+        // row find no row and are skipped, never retargeted).
+        setB7MaterialDraftRows((prev) => b7RowsAfterDelete(prev, rowId, () => makeB7MaterialPlaceholderRow()));
+        const rowKeys = (['name', 'amount', 'unit', 'row'] as const).map((field) => NumericCommitCoordinator.key(target, b7MaterialDraftId(rowId, field)));
+        const dropKeys = (prev: Record<string, unknown>) => {
+          if (!rowKeys.some((key) => key in prev)) return prev;
+          const next = { ...prev };
+          for (const key of rowKeys) delete next[key];
+          return next;
+        };
+        setNumericDraftByKey((prev) => dropKeys(prev) as Record<string, string>);
+        setNumericFeedbackByKey((prev) => dropKeys(prev) as Record<string, NumericFieldFeedback>);
+      }).finally(() => {
         setB7MaterialDeletingRowId(null);
-      }
+      });
     };
 
     const b7MaterialDerivedQuestionIdByDatapoint = new Map<string, string>();
@@ -13050,24 +13434,32 @@ export default function VsmeSectionClient() {
       b7MaterialDerivedQuestionIdByDatapoint.set(datapointId, questionId);
     }
 
-    const b7MaterialMassDerivedOmitted = b7MaterialDraftRows.some((row) => {
-      const unit = String(row.unit ?? '').trim().toLowerCase();
-      return row.isOmitted === true && (unit === 'kg' || unit === 't');
-    });
-    const b7MaterialVolumeDerivedOmitted = b7MaterialDraftRows.some((row) => (
-      row.isOmitted === true && String(row.unit ?? '').trim().toLowerCase() === 'm3'
-    ));
+    // Confidentiality of the derived totals (Mass / Volume independently):
+    // the persisted derived omitted_sensitive alone conceals; a confirmed
+    // Omitted row of the branch conceals too (stale derived flag after a
+    // failed recompute); a pending Omit / unomit, or rows not loaded for this
+    // report, conceal the value without asserting an answer state.
+    const b7MaterialTotalPresentationFor = (datapointId: string) => {
+      const branch = datapointId === B7_MATERIAL_TOTAL_MASS_DATAPOINT_ID ? 'mass' as const : 'volume' as const;
+      const questionId = b7MaterialDerivedQuestionIdByDatapoint.get(datapointId);
+      const local = questionId ? answersById[questionId] : undefined;
+      return b7MaterialTotalPresentation({
+        derivedOmitted: local?.omitted_sensitive === true,
+        derivedNa: local?.na === true,
+        branchHasOmittedRow: b7MaterialDraftRows.some((row) => b7MaterialRowProtectsBranch(toB7MaterialRowState(row, isUuidValue), branch)),
+        pending: b7MaterialBranchPending(b7MaterialConcealTokens, reportId, branch),
+        ready: b7MaterialsReady,
+      });
+    };
+    const b7MaterialMassDerivedOmitted = b7MaterialTotalPresentationFor(B7_MATERIAL_TOTAL_MASS_DATAPOINT_ID) === 'omitted';
+    const b7MaterialVolumeDerivedOmitted = b7MaterialTotalPresentationFor(B7_MATERIAL_TOTAL_VOLUME_DATAPOINT_ID) === 'omitted';
 
     const getB7MaterialDerivedDisplayValue = (datapointId: string) => {
       const questionId = b7MaterialDerivedQuestionIdByDatapoint.get(datapointId);
       if (!questionId) return '—';
-      const local = answersById[questionId] ?? {};
-      const branchOmitted = datapointId === B7_MATERIAL_TOTAL_MASS_DATAPOINT_ID
-        ? b7MaterialMassDerivedOmitted
-        : b7MaterialVolumeDerivedOmitted;
-      if (local.na === true) return '—';
-      if (local.omitted_sensitive === true && branchOmitted) return '—';
-      const raw = String(local.value_numeric ?? '').trim();
+      // Only an authoritative, unprotected persisted value is ever shown.
+      if (b7MaterialTotalPresentationFor(datapointId) !== 'value') return '—';
+      const raw = String(answersById[questionId]?.value_numeric ?? '').trim();
       if (!raw) return '—';
       const parsed = Number(raw);
       if (!Number.isFinite(parsed)) return raw;
@@ -13082,189 +13474,128 @@ export default function VsmeSectionClient() {
         return String((q as any)?.question_id ?? '').trim();
       })
       .filter(Boolean);
-    const b7MaterialsTableNaActive =
-      b7MaterialDerivedTotalQuestionIdsForNa.length === B7_MATERIAL_DERIVED_TOTAL_DATAPOINT_IDS.length
-      && b7MaterialDerivedTotalQuestionIdsForNa.every((questionId) => answersById[questionId]?.na === true);
+    const b7MaterialsTableNaActive = b7MaterialsReady && b7WasteTableNaActive(
+      answersById,
+      b7MaterialDerivedTotalQuestionIdsForNa,
+      B7_MATERIAL_DERIVED_TOTAL_DATAPOINT_IDS.length,
+    );
+    // Published for queued operations, for the report it was computed for.
+    // P5A.2c: unknown (reportId null) until ready.
+    b7MaterialTableNaRef.current = b7PublishedTableNaState(reportId, b7MaterialsReady, b7MaterialsTableNaActive);
     const b7MaterialHasOmittedRow = b7MaterialDraftRows.some((row) => row.isOmitted === true);
 
-    const toggleB7MaterialsTableNa = async (nextNa: boolean) => {
-      const saved = await saveB7RelevantMaterialsTableNa(nextNa);
-      if (!saved) return;
-
-      setB7MaterialDraftRows((prev) => prev.map((row) => ({
-        ...row,
-        isNa: nextNa,
-      })));
-
-      if (nextNa) {
-        await refreshB7MaterialDerivedTotalsAnswers();
-        await refreshCta();
-      } else {
-        await recalculateAndRefreshB7MaterialTotals();
-      }
+    // The atomic N/A RPC persists; its confirmed result is applied at once to
+    // the accepted state (independent of the refresh). No client recompute
+    // (the RPC recomputes on removal itself).
+    const applyConfirmedB7MaterialTableNa = (targetReportId: string, persistedNa: boolean) => {
+      if (!isB7MaterialReportActive(targetReportId)) return;
+      const derivedQuestionIds = b7MaterialDerivedTotalQuestionIdsForNa;
+      setAnswersById((prev) => applyB7TableNaResult(prev, derivedQuestionIds, persistedNa));
+      setB7MaterialDraftRows((prev) => prev.map((row) => b7RowAfterTableNa(row, persistedNa)));
+      b7MaterialTableNaRef.current = { reportId: targetReportId, na: persistedNa };
     };
-
-    const persistB7MaterialRowOmitted = async (
-      supabase: any,
-      instanceId: string,
-      nextOmitted: boolean,
-      unit: string,
-      previousUnit?: string,
-    ) => {
-      const normalizeUnit = (value: string | null | undefined) => String(value ?? '').trim().toLowerCase();
-      const resolveBranch = (value: string | null | undefined): 'mass' | 'volume' | null => {
-        const normalized = normalizeUnit(value);
-        if (normalized === 'm3') return 'volume';
-        if (normalized === 'kg' || normalized === 't') return 'mass';
-        return null;
-      };
-
-      const massQuestionIds: string[] = [];
-      const volumeQuestionIds: string[] = [];
-      for (const q of sectionQuestions as any[]) {
-        const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
-        const questionId = String((q as any)?.question_id ?? '').trim();
-        if (!questionId) continue;
-
-        if (datapointId === B7_MATERIAL_WEIGHT_DATAPOINT_ID) {
-          massQuestionIds.push(questionId);
-          continue;
-        }
-        if (datapointId === B7_MATERIAL_VOLUME_DATAPOINT_ID) {
-          volumeQuestionIds.push(questionId);
-        }
-      }
-
-      const targetBranch = resolveBranch(unit);
-      const previousBranch = resolveBranch(previousUnit);
-      const branchQuestionIds = targetBranch === 'mass' ? massQuestionIds : targetBranch === 'volume' ? volumeQuestionIds : [];
-      const previousBranchQuestionIds = previousBranch === 'mass' ? massQuestionIds : previousBranch === 'volume' ? volumeQuestionIds : [];
-      const shouldClearPreviousBranch = nextOmitted && previousBranch && targetBranch && previousBranch !== targetBranch;
-
-      if (nextOmitted) {
-        const branchQuestions = branchQuestionIds.map((questionId) =>
-          (sectionQuestions as any[]).find((sq: any) => String((sq as any)?.question_id ?? '').trim() === questionId),
-        );
-        if (!branchQuestions.every((q: any) => getAnswerStatePolicy(q).allowOmit)) {
-          console.error('persistB7MaterialRowOmitted blocked: not all branch questions allow_omit');
+    const toggleB7MaterialsTableNa = (nextNa: boolean) => {
+      if (!reportId) return;
+      setB7MaterialFeedbackFor(reportId, B7_MATERIAL_TABLE_FEEDBACK_ID, null);
+      void enqueueB7Materials(async (target, admissionSeq) => {
+        const decision = decideB7MaterialTableNa({
+          stateKnown: b7MaterialTableStateKnownFor(target),
+          currentNa: b7MaterialTableNaRef.current.na,
+          nextNa,
+          hasOmittedRow: b7MaterialDraftRowsRef.current.some((row) => row.isOmitted === true),
+          allowNa: b7MaterialsTableNaAllowed,
+        });
+        if (decision.kind === 'unchanged') return;
+        if (decision.kind === 'refused') {
+          setB7MaterialFeedbackFor(target, B7_MATERIAL_TABLE_FEEDBACK_ID, decision.message);
           return;
         }
-      }
-
-      const scopeQuestionIds = [...branchQuestionIds, ...(shouldClearPreviousBranch ? previousBranchQuestionIds : [])];
-
-      if (!reportId || scopeQuestionIds.length === 0) return;
-
-      const { data: existingRows, error: existingRowsError } = await supabase
-        .from('disclosure_answer')
-        .select('id, question_id, value_jsonb')
-        .eq('report_id', reportId)
-        .eq('repeatable_instance_id', instanceId)
-        .in('question_id', scopeQuestionIds);
-      if (existingRowsError) throw existingRowsError;
-
-      const existingByQuestionId = new Map<string, any>();
-      for (const existing of (existingRows ?? []) as any[]) {
-        const existingQuestionId = String(existing?.question_id ?? '').trim();
-        if (!existingQuestionId) continue;
-        existingByQuestionId.set(existingQuestionId, existing);
-      }
-
-      const applyOnMaterialQuestionIds = branchQuestionIds;
-
-      for (const questionId of applyOnMaterialQuestionIds) {
-        const existing = existingByQuestionId.get(questionId);
-        const existingId = String(existing?.id ?? '').trim();
-        const existingJson =
-          existing && typeof existing.value_jsonb === 'object' && existing.value_jsonb !== null
-            ? existing.value_jsonb
-            : {};
-        const nextJson: Record<string, any> = { ...existingJson };
-
-        if (nextOmitted) {
-          nextJson.omitted_sensitive = true;
-          delete nextJson.na;
-        } else {
-          delete nextJson.omitted_sensitive;
+        const result = await runB7TableNaToggle(nextNa, {
+          persist: saveB7RelevantMaterialsTableNa,
+          applyConfirmed: (persistedNa) => applyConfirmedB7MaterialTableNa(target, persistedNa),
+          // No client derived-state writer: the RPC (and its recompute) persists it.
+          reconcileDerivedState: async () => true,
+          refreshDerived: refreshB7MaterialDerivedTotalsAnswers,
+          refreshProgress: async () => (await refreshCta(target)) !== false,
+        });
+        // Failed: nothing applied. Saved: persisted; a later sync failure is shown.
+        if (result.kind === 'failed') {
+          setB7MaterialFeedbackFor(target, B7_MATERIAL_TABLE_FEEDBACK_ID, B7_MATERIAL_TABLE_NA_FAILED_MESSAGE);
+          return;
         }
-
-        if (existingId) {
-          const { error: updateError } = await supabase
-            .from('disclosure_answer')
-            .update({ value_jsonb: nextJson })
-            .eq('id', existingId);
-          if (updateError) throw updateError;
-          continue;
-        }
-
-        if (nextOmitted) {
-          const { error: insertError } = await supabase
-            .from('disclosure_answer')
-            .insert({
-              report_id: reportId,
-              question_id: questionId,
-              repeatable_instance_id: instanceId,
-              value_jsonb: nextJson,
-            });
-          if (insertError) throw insertError;
-        }
-      }
-
-      if (!shouldClearPreviousBranch) return;
-
-      for (const questionId of previousBranchQuestionIds) {
-        const existing = existingByQuestionId.get(questionId);
-        const existingId = String(existing?.id ?? '').trim();
-        if (!existingId) continue;
-        const existingJson =
-          existing && typeof existing.value_jsonb === 'object' && existing.value_jsonb !== null
-            ? existing.value_jsonb
-            : {};
-        const nextJson: Record<string, any> = { ...existingJson };
-        delete nextJson.omitted_sensitive;
-        const { error: updateError } = await supabase
-          .from('disclosure_answer')
-          .update({ value_jsonb: nextJson })
-          .eq('id', existingId);
-        if (updateError) throw updateError;
-      }
+        noteB7MaterialSyncFor(target, admissionSeq, result.syncFailed);
+      });
     };
 
-    const toggleB7MaterialRowOmitted = async (row: B7MaterialDraftRow, nextOmitted: boolean) => {
-      if (!reportId || !row.instanceId) return;
-
-      const supabase = createSupabaseBrowserClient();
-      try {
-        setB7MaterialDraftRows((prev) => prev.map((r) => (
-          r.rowId === row.rowId ? { ...r, isOmitted: nextOmitted, ...(nextOmitted ? { isNa: false } : {}) } : r
-        )));
-
-        if (b7MaterialsTableNaActive && nextOmitted) {
-          const confirmed = confirm('Turning on Omitted will remove Not applicable from this table. Continue?');
-          if (!confirmed) {
-            setB7MaterialDraftRows((prev) => prev.map((r) => (r.rowId === row.rowId ? { ...r, isOmitted: false } : r)));
-            return;
-          }
-
-          const naSaved = await saveB7RelevantMaterialsTableNa(false);
-          if (!naSaved) {
-            setB7MaterialDraftRows((prev) => prev.map((r) => (r.rowId === row.rowId ? { ...r, isOmitted: false } : r)));
-            return;
-          }
-
-          setB7MaterialDraftRows((prev) => prev.map((r) => ({ ...r, isNa: false })));
+    // Row Omit / unomit on the row's own branch, from the confirmed row when
+    // it runs. P5A.2d token lifecycle: BOTH totals are concealed while the
+    // operation is queued (an earlier queued unit change can still move the
+    // row to the other branch); right before the first write the token is
+    // narrowed to the branch actually written; it is released only when the
+    // result and its synchronization are confirmed, or when it is certain that
+    // nothing was written. An unconfirmed outcome keeps it until the row is
+    // confirmed again (read-back Retry, hydration or deletion).
+    const toggleB7MaterialRowOmitted = (requestedRow: B7MaterialDraftRow, nextOmitted: boolean) => {
+      if (!reportId) return;
+      const targetReportId = reportId;
+      const rowId = requestedRow.rowId;
+      setB7OpenMaterialRowMenuId(null);
+      setB7MaterialFeedbackFor(targetReportId, b7MaterialDraftId(rowId, 'row'), null);
+      const tokenId = ++b7MaterialConcealSeqRef.current;
+      setB7MaterialConcealTokens((prev) => [...prev, b7MaterialOmitRequestToken(tokenId, targetReportId, rowId)]);
+      const releaseToken = () => setB7MaterialConcealTokens((prev) => b7MaterialTokenReleased(prev, tokenId));
+      let started = false;
+      void enqueueB7Materials(async (target, admissionSeq) => {
+        started = true;
+        const latest = latestB7MaterialRow(rowId);
+        const state = latest ? b7MaterialStateFor(target, latest) : null;
+        const result = await runB7MaterialOmitToggle(
+          state,
+          nextOmitted,
+          b7MaterialRowOmitAllowedByBranch(state?.amount?.unit ?? state?.unit ?? ''),
+          {
+            // Narrowing only ever shrinks a both-branch token after every guard
+            // passed, so no state with less protection than needed exists.
+            beforePersist: (branch) => setB7MaterialConcealTokens((prev) => b7MaterialTokenNarrowed(prev, tokenId, branch)),
+            persist: (instanceId, branch, unit, next) => persistB7MaterialOmitFlag(target, instanceId, branch, unit, next),
+            readBack: (instanceId) => readBackB7MaterialRow(target, instanceId),
+            recompute: () => recomputeB7MaterialsFor(target),
+          },
+        );
+        if (result.kind === 'skipped' || result.kind === 'unchanged') {
+          releaseToken();
+          return;
         }
-
-        await persistB7MaterialRowOmitted(supabase, row.instanceId, nextOmitted, row.unit);
-        setB7OpenMaterialRowMenuId(null);
-        await recalculateAndRefreshB7MaterialTotals();
-        await syncOmittedSensitiveSummary();
-      } catch (error) {
-        console.error('B7 toggle material row omitted failed', { error, rowId: row.rowId, instanceId: row.instanceId });
-        setB7MaterialDraftRows((prev) => prev.map((r) => (
-          r.rowId === row.rowId ? { ...r, isOmitted: !nextOmitted } : r
-        )));
-      }
+        if (result.kind === 'refused') {
+          releaseToken();
+          setB7MaterialFeedbackFor(target, b7MaterialDraftId(rowId, 'row'), result.message);
+          return;
+        }
+        if (result.kind === 'not_saved') {
+          // Nothing changed: the previous confirmed state stays.
+          releaseToken();
+          const confirmed = result.confirmed;
+          if (confirmed && isB7MaterialReportActive(target)) {
+            setB7MaterialDraftRows((prev) => prev.map((row) => (
+              row.rowId === rowId ? { ...row, ...b7MaterialPatchFromReadBack(row, confirmed) } : row
+            )));
+          }
+          setB7MaterialFeedbackFor(target, b7MaterialDraftId(rowId, 'row'), B7_MATERIAL_OMIT_FAILED_MESSAGE);
+          return;
+        }
+        if (result.kind === 'unconfirmed') {
+          // Outcome unknown: keep this token past any refresh until confirmed.
+          setB7MaterialConcealTokens((prev) => b7MaterialTokenUnconfirmed(prev, tokenId));
+          patchB7MaterialRowFor(target, rowId, { issue: 'unconfirmed' });
+        } else {
+          patchB7MaterialRowFor(target, rowId, { isOmitted: result.isOmitted, ...(result.isOmitted ? { isNa: false } : {}) });
+        }
+        const summarized = await syncB7MaterialOmittedSummaryFor(target);
+        noteB7MaterialSyncFor(target, admissionSeq, result.syncFailed || !summarized);
+      }).finally(() => {
+        // Never started (report left, chain closed): nothing was written.
+        if (!started) releaseToken();
+      });
     };
 
     const b7WasteTableNaQuestions = (sectionQuestions as any[]).filter((q: any) => {
@@ -13284,28 +13615,6 @@ export default function VsmeSectionClient() {
       const massDatapointIds = [B7_DIVERTED_MASS_DATAPOINT_ID, B7_DISPOSAL_MASS_DATAPOINT_ID];
       const volumeDatapointIds = [B7_DIVERTED_VOLUME_DATAPOINT_ID, B7_DISPOSAL_VOLUME_DATAPOINT_ID];
       const branchDatapointIds = normalized === 'm3' ? volumeDatapointIds : (normalized === 'kg' || normalized === 't') ? massDatapointIds : [];
-      if (branchDatapointIds.length === 0) return true;
-      const branchQuestions = (sectionQuestions as any[]).filter((q: any) => {
-        const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
-        return branchDatapointIds.includes(datapointId);
-      });
-      return branchQuestions.every((q: any) => getAnswerStatePolicy(q).allowOmit);
-    };
-
-    const b7MaterialsTableNaQuestions = (sectionQuestions as any[]).filter((q: any) => {
-      const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
-      return (
-        datapointId === B7_MATERIAL_NAME_DATAPOINT_ID
-        || datapointId === B7_MATERIAL_WEIGHT_DATAPOINT_ID
-        || datapointId === B7_MATERIAL_VOLUME_DATAPOINT_ID
-        || B7_MATERIAL_DERIVED_TOTAL_DATAPOINT_IDS.includes(datapointId as any)
-      );
-    });
-    const b7MaterialsTableNaAllowed = b7MaterialsTableNaQuestions.every((q: any) => getAnswerStatePolicy(q).allowNa);
-
-    const b7MaterialRowOmitAllowedByBranch = (unit: string): boolean => {
-      const normalized = String(unit ?? '').trim().toLowerCase();
-      const branchDatapointIds = normalized === 'm3' ? [B7_MATERIAL_VOLUME_DATAPOINT_ID] : (normalized === 'kg' || normalized === 't') ? [B7_MATERIAL_WEIGHT_DATAPOINT_ID] : [];
       if (branchDatapointIds.length === 0) return true;
       const branchQuestions = (sectionQuestions as any[]).filter((q: any) => {
         const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
@@ -13361,7 +13670,7 @@ export default function VsmeSectionClient() {
                 <NaToggle
                   allowed={b7WasteTableNaAllowed}
                   checked={b7TableNaActive}
-                  disabled={b7HasOmittedRow}
+                  disabled={b7HasOmittedRow || !b7WasteReady}
                   onChange={(nextChecked) => { void toggleB7TableNa(nextChecked); }}
                 />
               </div>
@@ -13445,6 +13754,7 @@ export default function VsmeSectionClient() {
                         valueCode={row.wasteTypeCode}
                         fallbackOptions={wasteTypeOptions}
                         excludedCodes={excludedCodes}
+                        disabled={!b7WasteReady}
                         onChangeCode={(nextCode) => {
                           // An emptied search is not a confirmed clear: the
                           // accepted selection stays (the selector shows it
@@ -13493,7 +13803,7 @@ export default function VsmeSectionClient() {
                           <>
                       <select
                         value={row.unit}
-                        disabled={(row.isNa ?? false) || (row.isOmitted ?? false) || unitBlocked}
+                        disabled={(row.isNa ?? false) || (row.isOmitted ?? false) || unitBlocked || !b7WasteReady}
                         aria-label="Unit"
                         aria-invalid={unitFeedback || issue ? true : undefined}
                         aria-describedby={unitFeedback ? numericFeedbackElementId(unitFeedbackId) : (issue ? issueId : undefined)}
@@ -13532,7 +13842,7 @@ export default function VsmeSectionClient() {
                       const draft = getNumericDraft(draftId);
                       const feedback = getNumericFeedback(draftId);
                       const isDiverted = field === 'diverted';
-                      const inputsBlocked = (row.isNa ?? false) || (row.isOmitted ?? false) || !row.unit || Boolean(row.unitIssue);
+                      const inputsBlocked = (row.isNa ?? false) || (row.isOmitted ?? false) || !row.unit || Boolean(row.unitIssue) || !b7WasteReady;
                       return (
                     <td key={field} className={`px-3 py-2 border-b border-gray-200 ${isDiverted ? 'xl:col-start-3' : 'xl:col-start-4'} xl:row-start-2 xl:min-w-0 xl:border-b-0 xl:p-0`}>
                       <span className="mb-1 hidden whitespace-nowrap text-[12px] leading-4 text-gray-500 xl:block" title={isDiverted ? 'Waste diverted to recycle or reuse' : 'Waste directed to disposal'}>{isDiverted ? 'To recycling / reuse' : 'To disposal'}</span>
@@ -13611,7 +13921,7 @@ export default function VsmeSectionClient() {
                               console.trace('[B7_WASTE_DIAG] delete click stack');
                               void removeB7WasteDraftRow(row.rowId);
                             }}
-                            disabled={b7WasteDeletingRowId === row.rowId}
+                            disabled={b7WasteDeletingRowId === row.rowId || !b7WasteReady}
                             aria-label="Delete row"
                             title="Delete row"
                             className="cursor-pointer whitespace-nowrap rounded border border-red-200 px-1.5 py-1 text-xs font-medium leading-none text-red-600 transition-colors duration-150 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50 xl:inline-flex xl:h-7 xl:w-7 xl:items-center xl:justify-center xl:rounded-md xl:border-transparent xl:p-0 xl:text-gray-500 xl:hover:text-red-600"
@@ -13635,7 +13945,7 @@ export default function VsmeSectionClient() {
                             setB7OpenMaterialRowMenuId(null);
                             setB7OpenRowMenuId((current) => (current === row.rowId ? null : row.rowId));
                           }}
-                          disabled={b7WasteDeletingRowId === row.rowId}
+                          disabled={b7WasteDeletingRowId === row.rowId || !b7WasteReady}
                           className="group inline-flex h-6 w-6 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700 disabled:cursor-not-allowed disabled:opacity-50 xl:h-7 xl:w-7"
                           aria-label="Row options"
                           title="Row options"
@@ -13685,7 +13995,7 @@ export default function VsmeSectionClient() {
                     console.trace('[B7_WASTE_DIAG] add click stack');
                     void addB7WasteDraftRow();
                   }}
-                  disabled={b7TableNaActive || b7WasteDeletingRowId !== null}
+                  disabled={b7TableNaActive || b7WasteDeletingRowId !== null || !b7WasteReady}
                   className="cursor-pointer rounded border border-gray-300 bg-white px-2 py-1 text-xs font-medium text-gray-600 transition-colors duration-150 hover:border-gray-400 hover:bg-gray-50 disabled:cursor-not-allowed disabled:border-gray-200 disabled:bg-gray-100 disabled:text-gray-400 xl:inline-flex xl:h-8 xl:items-center xl:gap-1.5 xl:rounded-md xl:px-3"
                 >
                   {/* xl: compact secondary Add action with a leading plus icon
@@ -13699,6 +14009,14 @@ export default function VsmeSectionClient() {
               </div>
             ) : null}
 
+            {/* P5A.2c: loading / failed load are not an empty table. */}
+            {reportId && b7WasteLoadErrorFor === reportId ? (
+              <div className="rounded-md border border-red-200 bg-red-50 p-3" role="alert">
+                <div className="text-xs text-red-700">{B7_WASTE_LOAD_FAILED_MESSAGE}</div>
+              </div>
+            ) : !b7WasteReady ? (
+              <div className="px-1 py-2 text-xs text-gray-500" role="status">Loading waste rows…</div>
+            ) : null}
             {reportId && b7WasteSyncErrorFor === reportId ? (
               <div className="rounded-md border border-red-200 bg-red-50 p-3" role="status">
                 <div className="text-xs text-red-700">{B7_WASTE_SYNC_FAILED_MESSAGE}</div>
@@ -13797,11 +14115,27 @@ export default function VsmeSectionClient() {
                 <NaToggle
                   allowed={b7MaterialsTableNaAllowed}
                   checked={b7MaterialsTableNaActive}
-                  disabled={b7MaterialHasOmittedRow}
-                  onChange={(nextChecked) => { void toggleB7MaterialsTableNa(nextChecked); }}
+                  disabled={b7MaterialHasOmittedRow || !b7MaterialsReady}
+                  onChange={(nextChecked) => { toggleB7MaterialsTableNa(nextChecked); }}
                 />
               </div>
             </div>
+            {/* P5A.2b: table-level feedback (N/A refused / failed) and a failed load. */}
+            <div className="px-1">{renderNumericFeedback(B7_MATERIAL_TABLE_FEEDBACK_ID)}</div>
+            {reportId && b7MaterialLoadErrorFor === reportId ? (
+              <div className="mx-1 rounded-md border border-red-200 bg-red-50 p-3" role="alert">
+                <div className="text-xs text-red-700">{B7_MATERIAL_LOAD_FAILED_MESSAGE}</div>
+                <button
+                  type="button"
+                  onClick={retryB7MaterialHydration}
+                  className="mt-1 rounded bg-red-600 px-2 py-1 text-xs font-medium text-white hover:bg-red-700"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : !b7MaterialsReady ? (
+              <div className="px-1 py-2 text-xs text-gray-500" role="status">Loading materials…</div>
+            ) : null}
 
             <div className="overflow-x-auto overflow-y-visible md:overflow-visible">
               {/* B7 Phase 3 (xl): single-line records in the 640px card. Every
@@ -13840,104 +14174,132 @@ export default function VsmeSectionClient() {
                 ) : (
                   <tbody>
                     {b7MaterialDraftRows.map((row, rowIndex) => (
+                      // Top-aligned cells: an inline message below a field expands the
+                      // row downward while every control stays on the first line.
                       <tr
                         key={row.rowId}
                         className={[
-                          'align-middle transition-colors',
+                          'align-top transition-colors',
                           row.isOmitted ? 'bg-amber-50/40' : 'hover:bg-gray-50',
                         ].join(' ')}
                       >
-                        <td className="px-3 py-2 border-b border-gray-200 text-xs font-medium text-gray-700 xl:py-3 xl:pl-0 xl:pr-2">{rowIndex + 1}</td>
+                        <td className="px-3 py-2 border-b border-gray-200 text-xs font-medium text-gray-700 xl:py-3 xl:pl-0 xl:pr-2"><div className="flex h-8 items-center">{rowIndex + 1}</div></td>
                         {row.isOmitted ? (
                           <td colSpan={3} className="px-3 py-2 border-b border-gray-200 xl:py-3 xl:pl-0 xl:pr-2">
                             <div className="h-8 flex items-center rounded border border-amber-200 bg-amber-50 px-2.5 text-xs font-medium text-amber-700">
                               Omitted due to sensitive/confidential information
                             </div>
+                            {renderNumericFeedback(b7MaterialDraftId(row.rowId, 'row'))}
                           </td>
                         ) : (
                           <>
                             <td className="px-3 py-2 border-b border-gray-200 xl:py-3 xl:pl-0 xl:pr-2">
-                              <input
-                                type="text"
-                                value={row.materialName}
-                                onChange={(e) => updateB7MaterialDraftRow(row.rowId, { materialName: e.target.value })}
-                                onBlur={(e) => {
-                                  void persistB7MaterialName(row.rowId, e.target.value, rowIndex);
-                                }}
-                                className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
-                                placeholder="Material name"
-                              />
+                              {/* P5A.2b: the confirmed name, or its local draft while
+                                  editing; written only on blur / Enter. */}
+                              {(() => {
+                                const nameDraftId = b7MaterialDraftId(row.rowId, 'name');
+                                const nameDraft = getNumericDraft(nameDraftId);
+                                return (
+                                  <input
+                                    type="text"
+                                    value={nameDraft !== undefined ? nameDraft : row.materialName}
+                                    disabled={!b7MaterialsReady}
+                                    aria-label="Name of key material"
+                                    onChange={(e) => editB7MaterialNameDraft(row.rowId, e.target.value)}
+                                    onBlur={(e) => commitB7MaterialName(row.rowId, e.target.value)}
+                                    onKeyDown={b7MaterialNameKeyDown}
+                                    {...numericInputA11yProps(nameDraftId)}
+                                    className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-gray-50 disabled:text-gray-400"
+                                    placeholder="Material name"
+                                  />
+                                );
+                              })()}
+                              {renderNumericFeedback(b7MaterialDraftId(row.rowId, 'name'))}
+                              {renderNumericFeedback(b7MaterialDraftId(row.rowId, 'row'))}
                             </td>
                             <td className="px-3 py-2 border-b border-gray-200 xl:py-3 xl:pl-0 xl:pr-2">
+                              {/* P5A.2b: the select shows the CONFIRMED unit; a change is
+                                  planned on the Materials chain (refused -> it stays). */}
                               <select
                                 value={row.unit}
-                                onChange={(e) => {
-                                  const nextUnit = e.target.value;
-                                  const previousUnit = row.unit;
-                                  updateB7MaterialDraftRow(row.rowId, { unit: nextUnit });
-
-                                  if (row.isOmitted && row.instanceId && nextUnit !== previousUnit) {
-                                    const supabase = createSupabaseBrowserClient();
-                                    void (async () => {
-                                      try {
-                                        await persistB7MaterialRowOmitted(supabase, row.instanceId as string, true, nextUnit, previousUnit);
-                                        await recalculateAndRefreshB7MaterialTotals();
-                                      } catch (error) {
-                                        console.error('B7 material omitted branch move on unit change failed', {
-                                          error,
-                                          rowId: row.rowId,
-                                          instanceId: row.instanceId,
-                                          previousUnit,
-                                          nextUnit,
-                                        });
-                                      }
-                                    })();
-                                  }
-
-                                  const currentAmount = String(row.amount ?? '').trim();
-                                  if (currentAmount) {
-                                    void persistB7MaterialAmount(row.rowId, currentAmount, nextUnit, rowIndex);
-                                  }
-                                }}
-                                className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
+                                disabled={!b7MaterialsReady || Boolean(row.issue)}
+                                aria-label="Unit"
+                                aria-invalid={getNumericFeedback(b7MaterialDraftId(row.rowId, 'unit')) || row.issue ? true : undefined}
+                                aria-describedby={getNumericFeedback(b7MaterialDraftId(row.rowId, 'unit'))
+                                  ? numericFeedbackElementId(b7MaterialDraftId(row.rowId, 'unit'))
+                                  : (row.issue ? `b7-material-issue-${row.rowId}` : undefined)}
+                                onChange={(e) => requestB7MaterialUnitChange(row, e.target.value)}
+                                className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-gray-50 disabled:text-gray-400"
                               >
                                 <option value="">Select</option>
                                 <option value="kg">kg</option>
                                 <option value="t">t</option>
                                 <option value="m3">m3</option>
                               </select>
+                              {renderNumericFeedback(b7MaterialDraftId(row.rowId, 'unit'))}
+                              {row.issue ? (
+                                <div id={`b7-material-issue-${row.rowId}`} role="alert" className="mt-1 text-xs text-red-600">
+                                  {b7MaterialRowIssueMessage(row.issue)}
+                                  {row.issue === 'unconfirmed' ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => reconcileB7MaterialRow(row.rowId)}
+                                      className="mt-1 block rounded bg-red-600 px-2 py-1 text-xs font-medium text-white hover:bg-red-700"
+                                    >
+                                      Retry
+                                    </button>
+                                  ) : null}
+                                </div>
+                              ) : null}
                             </td>
                             <td className="px-3 py-2 border-b border-gray-200 xl:py-3 xl:pl-0 xl:pr-2">
+                              {(() => {
+                                // P5A.2b: confirmed amount, or its draft (shared numeric
+                                // draft, lossless display, shared Enter confirmation).
+                                const amountDraftId = b7MaterialDraftId(row.rowId, 'amount');
+                                const amountDraft = getNumericDraft(amountDraftId);
+                                const amountFeedback = getNumericFeedback(amountDraftId);
+                                return (
+                                  <>
                               <div className="relative group">
                                 <FormattedNumberInput
                                   inputMode="decimal"
                                   min={0}
                                   step="any"
-                                  value={row.amount}
-                                  disabled={!row.unit}
-                                  onChange={(e) => updateB7MaterialDraftRow(row.rowId, { amount: e.target.value })}
-                                  onBlur={(e) => {
-                                    void persistB7MaterialAmount(row.rowId, e.target.value, row.unit, rowIndex);
-                                  }}
+                                  value={amountDraft !== undefined ? amountDraft : row.amount}
+                                  disabled={!row.unit || !b7MaterialsReady || Boolean(row.issue)}
+                                  aria-label="Amount"
+                                  onChange={(e) => editNumericDraft(amountDraftId, e.target.value)}
+                                  onBlur={(e) => commitB7MaterialAmount(row.rowId, e.target.value)}
+                                  enterConfirm={(raw) => confirmB7MaterialAmountOnEnter(row, raw)}
+                                  losslessDisplay
+                                  formatWhenBlurred={amountFeedback?.kind !== 'invalid'}
+                                  {...numericInputA11yProps(amountDraftId)}
                                   className="h-8 w-[140px] max-w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 xl:w-full focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] disabled:bg-gray-50 disabled:text-gray-400"
                                   placeholder="0"
                                 />
-                                {!row.unit ? (
+                                {!row.unit && !row.issue ? (
                                   <div className="pointer-events-none absolute bottom-full left-0 z-10 mb-1 hidden whitespace-nowrap rounded bg-gray-900 px-2 py-1 text-xs text-white group-hover:block">
                                     Select a unit first.
                                   </div>
                                 ) : null}
                               </div>
+                              {renderNumericFeedback(amountDraftId)}
+                                  </>
+                                );
+                              })()}
                             </td>
                           </>
                         )}
                         <td className="px-2 py-2 border-b border-gray-200 xl:px-0 xl:py-3">
-                          <div className="relative flex items-center gap-1 justify-end xl:gap-2" data-b7-material-row-options-root>
-                            {b7MaterialDraftRows.length > 1 ? (
+                          <div className="relative flex h-8 items-center gap-1 justify-end xl:gap-2" data-b7-material-row-options-root>
+                            {/* P5A.2b: several rows, or one persisted row, offer Delete;
+                                the only empty unpersisted placeholder does not. */}
+                            {b7MaterialRowDeletable(b7MaterialDraftRows.length, toB7MaterialRowState(row, isUuidValue).instanceId !== null) ? (
                               <button
                                 type="button"
-                                onClick={() => { void removeB7MaterialDraftRow(row.rowId); }}
-                                disabled={b7MaterialDeletingRowId === row.rowId}
+                                onClick={() => { removeB7MaterialDraftRow(row.rowId); }}
+                                disabled={b7MaterialDeletingRowId === row.rowId || !b7MaterialsReady}
                                 aria-label="Delete row"
                                 title="Delete row"
                                 className="cursor-pointer whitespace-nowrap rounded border border-red-200 px-1.5 py-1 text-xs font-medium leading-none text-red-600 transition-colors duration-150 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50 xl:inline-flex xl:h-7 xl:w-7 xl:items-center xl:justify-center xl:rounded-md xl:border-transparent xl:p-0 xl:text-gray-500 xl:hover:text-red-600"
@@ -13961,7 +14323,7 @@ export default function VsmeSectionClient() {
                                 setB7OpenRowMenuId(null);
                                 setB7OpenMaterialRowMenuId((current) => (current === row.rowId ? null : row.rowId));
                               }}
-                              disabled={b7MaterialDeletingRowId === row.rowId}
+                              disabled={b7MaterialDeletingRowId === row.rowId || !b7MaterialsReady}
                               className="group inline-flex h-6 w-6 items-center justify-center rounded-full border border-gray-100 bg-white text-gray-500 transition-colors duration-150 hover:bg-gray-100 hover:text-gray-700 disabled:cursor-not-allowed disabled:opacity-50 xl:h-7 xl:w-7"
                               aria-label="Row options"
                               title="Row options"
@@ -13975,10 +14337,10 @@ export default function VsmeSectionClient() {
                             {b7OpenMaterialRowMenuId === row.rowId ? (
                               <div className="absolute right-0 top-8 z-50 min-w-[220px] overflow-hidden rounded-md border border-gray-200 bg-white p-1 shadow-lg text-left">
                                 <OmitMenuAction
-                                  allowed={b7MaterialRowOmitAllowedByBranch(row.unit)}
+                                  allowed={b7MaterialRowOmitAllowedByBranch(row.amountUnit || row.unit)}
                                   isOmitted={row.isOmitted === true}
                                   onToggle={() => {
-                                    void toggleB7MaterialRowOmitted(row, row.isOmitted !== true);
+                                    toggleB7MaterialRowOmitted(row, row.isOmitted !== true);
                                   }}
                                 />
                               </div>
@@ -13996,8 +14358,8 @@ export default function VsmeSectionClient() {
               <div className="px-1">
                 <button
                   type="button"
-                  onClick={() => { void addB7MaterialDraftRow(); }}
-                  disabled={b7MaterialsTableNaActive || b7MaterialDeletingRowId !== null}
+                  onClick={() => { addB7MaterialDraftRow(); }}
+                  disabled={b7MaterialsTableNaActive || b7MaterialDeletingRowId !== null || !b7MaterialsReady}
                   className="cursor-pointer rounded border border-gray-300 bg-white px-2 py-1 text-xs font-medium text-gray-600 transition-colors duration-150 hover:border-gray-400 hover:bg-gray-50 disabled:cursor-not-allowed disabled:border-gray-200 disabled:bg-gray-100 disabled:text-gray-400 xl:inline-flex xl:h-8 xl:items-center xl:gap-1.5 xl:rounded-md xl:px-3"
                 >
                   {/* xl: Waste generated Add row style with a leading plus icon;
@@ -14011,6 +14373,20 @@ export default function VsmeSectionClient() {
               </div>
             ) : null}
 
+            {/* P5A.2b: a confirmed mutation whose recompute / refresh failed --
+                the persisted value stands; Retry synchronizes only. */}
+            {reportId && b7MaterialSyncErrorFor === reportId ? (
+              <div className="rounded-md border border-red-200 bg-red-50 p-3" role="status">
+                <div className="text-xs text-red-700">{B7_MATERIAL_SYNC_FAILED_MESSAGE}</div>
+                <button
+                  type="button"
+                  onClick={retryB7MaterialSync}
+                  className="mt-1 rounded bg-red-600 px-2 py-1 text-xs font-medium text-white hover:bg-red-700"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : null}
             <div className="rounded border border-gray-200 bg-gray-50/70 px-3 py-2 xl:bg-[#F3F5F7]">
               {b7MaterialsTableNaActive ? (
                 <p className="mt-2 text-xs leading-relaxed text-slate-500">
