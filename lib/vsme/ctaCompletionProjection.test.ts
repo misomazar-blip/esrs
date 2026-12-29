@@ -553,7 +553,7 @@ test('client: exactly eight B7 derived totals carry an icon slot, resolved from 
   assert.ok(resolvers.includes('b7DerivedTotalQuestionIdByDatapoint.get(datapointId)'));
   assert.ok(resolvers.includes('b7MaterialDerivedQuestionIdByDatapoint.get(datapointId)'));
   assert.ok(resolvers.includes('b7MaterialTotalPresentationFor(datapointId)'));
-  for (const guard of ['b7WasteSyncErrorFor !== reportId', 'b7MaterialSyncErrorFor !== reportId', '!b7TableNaActive', '!b7MaterialsTableNaActive']) {
+  for (const guard of ['!b7WasteSyncErrorActive', 'b7MaterialSyncErrorFor !== reportId', '!b7TableNaActive', '!b7MaterialsTableNaActive']) {
     assert.ok(resolvers.includes(guard), guard);
   }
   // 16px, informational, xl only, fixed slot.

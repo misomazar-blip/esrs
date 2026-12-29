@@ -283,3 +283,131 @@ test('existence checks: a failed branch check conceals only that branch; unresol
   assert.equal(noRawQuestions.snapshot.answeredCount, 2);
   assert.equal(failedVolume.snapshot.answeredCount, 2);
 });
+
+// =============================================================================
+// W1 -- B7 Waste Generated: an Omitted raw input protects all three totals of
+// its branch (stale derived flags, metadata-only checks, fail closed)
+// =============================================================================
+
+const W = {
+  hazMass: 'q-w-haz-mass', nonHazMass: 'q-w-nonhaz-mass', totalMass: 'q-w-total-mass',
+  hazVol: 'q-w-haz-vol', nonHazVol: 'q-w-nonhaz-vol', totalVol: 'q-w-total-vol',
+  divMass: 'q-w-div-mass', dispMass: 'q-w-disp-mass', divVol: 'q-w-div-vol', dispVol: 'q-w-disp-vol',
+};
+const wasteQuestions = [
+  ...questions,
+  { question_id: W.hazMass, section_code: 'B7', code: 'B7_W_HM', vsme_datapoint_id: 'TotalHazardousWasteGeneratedMass', question_text: 'Hazardous mass' },
+  { question_id: W.nonHazMass, section_code: 'B7', code: 'B7_W_NM', vsme_datapoint_id: 'TotalNonHazardousWasteGeneratedMass', question_text: 'Non-hazardous mass' },
+  { question_id: W.totalMass, section_code: 'B7', code: 'B7_W_TM', vsme_datapoint_id: 'TotalWasteGeneratedMass', question_text: 'Total mass' },
+  { question_id: W.hazVol, section_code: 'B7', code: 'B7_W_HV', vsme_datapoint_id: 'TotalHazardousWasteGeneratedVolume', question_text: 'Hazardous volume' },
+  { question_id: W.nonHazVol, section_code: 'B7', code: 'B7_W_NV', vsme_datapoint_id: 'TotalNonHazardousWasteGeneratedVolume', question_text: 'Non-hazardous volume' },
+  { question_id: W.totalVol, section_code: 'B7', code: 'B7_W_TV', vsme_datapoint_id: 'TotalWasteGeneratedVolume', question_text: 'Total volume' },
+];
+const wasteRawQuestions: Row[] = [
+  ...rawQuestions,
+  { id: W.divMass, section_code: 'B7', vsme_datapoint_id: 'WasteDivertedToRecycleOrReuseMass' },
+  { id: W.dispMass, section_code: 'B7', vsme_datapoint_id: 'WasteDirectedToDisposalMass' },
+  { id: W.divVol, section_code: 'B7', vsme_datapoint_id: 'WasteDivertedToRecycleOrReuseVolume' },
+  { id: W.dispVol, section_code: 'B7', vsme_datapoint_id: 'WasteDirectedToDisposalVolume' },
+];
+// Distinct, easily searchable stored totals (the deployed recompute strips the derived flags).
+const wasteTotals = [
+  flat(W.hazMass, { value_numeric: 1101, unit: 't', value_jsonb: { derived: true, source: 'system' } }),
+  flat(W.nonHazMass, { value_numeric: 1202, unit: 't', value_jsonb: { derived: true, source: 'system' } }),
+  flat(W.totalMass, { value_numeric: 2303, unit: 't', value_jsonb: { derived: true, source: 'system' } }),
+  flat(W.hazVol, { value_numeric: 3404, unit: 'm3', value_jsonb: { derived: true, source: 'system' } }),
+  flat(W.nonHazVol, { value_numeric: 3505, unit: 'm3', value_jsonb: { derived: true, source: 'system' } }),
+  flat(W.totalVol, { value_numeric: 6909, unit: 'm3', value_jsonb: { derived: true, source: 'system' } }),
+];
+const renderWaste = async (answers: Row[], fail: Fail = {}, catalog: Row[] = wasteRawQuestions, log: QueryLog[] = []) => {
+  const client = makeClient({ disclosure_answer: answers, disclosure_question: catalog }, fail, log);
+  const snapshot = await getVsmeExportSnapshot(REPORT, { ...client, rpc: async () => ({ data: wasteQuestions, error: null }) } as unknown as typeof client);
+  return { snapshot, html: renderVsmeHtml({ questions: snapshot.questions, answers: snapshot.answers, completion_pct: snapshot.completion_pct }) };
+};
+const shows = (html: string, value: number) => html.includes(`>${value}<`);
+const MASS = [1101, 1202, 2303];
+const VOLUME = [3404, 3505, 6909];
+
+test('W1 export: stale derived flags -- an Omitted raw Mass input conceals all three Mass totals, Volume stays visible', async () => {
+  for (const omittedQuestion of [W.divMass, W.dispMass]) {
+    const { html, snapshot } = await renderWaste([
+      ...wasteTotals,
+      raw(W.divMass, 'i1', { value_numeric: 999, unit: 't', value_jsonb: { source: 'user' } }),
+      raw(omittedQuestion, 'i2', { value_numeric: 888, unit: 't', value_jsonb: { omitted_sensitive: true } }),
+      raw(W.divVol, 'i3', { value_numeric: 777, unit: 'm3', value_jsonb: { source: 'user' } }),
+    ]);
+    for (const value of MASS) assert.equal(shows(html, value), false, `${omittedQuestion}: ${value}`);
+    for (const value of VOLUME) assert.ok(shows(html, value), `${omittedQuestion}: volume ${value} visible`);
+    for (const id of [W.hazMass, W.nonHazMass, W.totalMass]) assert.equal(snapshot.answers[id].exportConcealed, true);
+    // Completion counts are computed before, and independent of, concealment.
+    assert.equal(snapshot.answeredCount, 6);
+  }
+  // The Volume branch alone; the string flag is recognized.
+  const volumeOnly = await renderWaste([...wasteTotals, raw(W.dispVol, 'i9', { value_jsonb: { omitted_sensitive: 'true' } })]);
+  for (const value of MASS) assert.ok(shows(volumeOnly.html, value));
+  for (const value of VOLUME) assert.equal(shows(volumeOnly.html, value), false);
+  // No Omitted raw input: all six totals render.
+  const clean = await renderWaste([...wasteTotals, raw(W.divMass, 'i1', { value_jsonb: { omitted_sensitive: false } })]);
+  for (const value of [...MASS, ...VOLUME]) assert.ok(shows(clean.html, value));
+});
+
+test('W1 export: metadata-only, report-scoped, bounded branch checks covering both raw questions of a branch', async () => {
+  const log: QueryLog[] = [];
+  await renderWaste([
+    ...wasteTotals,
+    { ...raw(W.divVol, 'x', { value_jsonb: { omitted_sensitive: true } }), report_id: 'other-report' },
+  ], {}, wasteRawQuestions, log);
+  const wasteChecks = log.filter((q) => q.table === 'disclosure_answer' && q.selected === 'question_id' && q.inValues.length === 2);
+  assert.equal(wasteChecks.length, 2, 'one check per Waste branch');
+  assert.deepEqual(wasteChecks.map((c) => [...c.inValues].sort()).sort(), [[W.dispMass, W.divMass].sort(), [W.dispVol, W.divVol].sort()].sort());
+  for (const check of wasteChecks) {
+    assert.equal(check.limit, 1);
+    assert.ok(check.filters.includes('value_jsonb->>omitted_sensitive=true'));
+    assert.ok(check.filters.includes(`report_id=${REPORT}`));
+    assert.ok(check.filters.includes('repeatable_instance_id not null'));
+  }
+  const concealed = await snapshotMod.resolveB7WasteTotalsToConceal(
+    makeClient({ disclosure_answer: [{ ...raw(W.divVol, 'x', { value_jsonb: { omitted_sensitive: true } }), report_id: 'other-report' }], disclosure_question: wasteRawQuestions }),
+    REPORT,
+    wasteQuestions,
+  );
+  assert.deepEqual([...concealed], [], 'another report never conceals');
+});
+
+test('W1 export: metadata lookup failure conceals the affected Waste totals (fail closed)', async () => {
+  for (const fail of [{ answersRaw: true }, { rawQuestions: true }]) {
+    const { html, snapshot } = await renderWaste([...wasteTotals, flat(Q.turnover, { value_numeric: 4321987, value_jsonb: {} })], fail);
+    for (const value of [...MASS, ...VOLUME]) assert.equal(shows(html, value), false, JSON.stringify(fail));
+    assert.match(html, /4321987/, 'other sections unaffected');
+    assert.equal(snapshot.answers[W.totalMass].value_jsonb, undefined, 'no persisted Omitted state invented');
+  }
+  // One branch's check fails: only that branch is concealed.
+  const failedVolume = await renderWaste(wasteTotals, { rawBranch: W.divVol });
+  for (const value of MASS) assert.ok(shows(failedVolume.html, value));
+  for (const value of VOLUME) assert.equal(shows(failedVolume.html, value), false);
+  // An unresolved raw question of a branch: that branch cannot be verified.
+  const missingDisposalMass = await renderWaste(wasteTotals, {}, wasteRawQuestions.filter((q) => q.id !== W.dispMass));
+  for (const value of MASS) assert.equal(shows(missingDisposalMass.html, value), false);
+  for (const value of VOLUME) assert.ok(shows(missingDisposalMass.html, value));
+});
+
+test('W1 export: Materials behaviour is unchanged alongside Waste', async () => {
+  const { html } = await renderWaste([
+    ...wasteTotals,
+    flat(Q.totalMass, { value_numeric: 150, unit: 't', value_jsonb: { derived: true } }),
+    flat(Q.totalVolume, { value_numeric: 777, unit: 'm3', value_jsonb: { derived: true } }),
+    raw(Q.weight, 'm1', { value_jsonb: { omitted_sensitive: true } }),
+    raw(W.divMass, 'w1', { value_jsonb: { omitted_sensitive: true } }),
+  ]);
+  assert.equal(html.includes('>150<'), false, 'Materials Mass concealed by its own raw input');
+  assert.ok(html.includes('>777<'), 'Materials Volume visible');
+  for (const value of MASS) assert.equal(shows(html, value), false);
+  for (const value of VOLUME) assert.ok(shows(html, value));
+  // Waste raw inputs never affect Materials totals and vice versa.
+  const materialsOnly = await snapshotMod.resolveB7MaterialTotalsToConceal(
+    makeClient({ disclosure_answer: [raw(W.divMass, 'w1', { value_jsonb: { omitted_sensitive: true } })], disclosure_question: wasteRawQuestions }),
+    REPORT,
+    wasteQuestions,
+  );
+  assert.deepEqual([...materialsOnly], []);
+});

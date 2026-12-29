@@ -6,32 +6,51 @@ import type { ExportAnswerRow } from '@/lib/vsme/export/renderVsmeHtml';
 /** The client methods the snapshot uses (injectable for tests; defaults to the existing client). */
 export type ExportSnapshotClient = Pick<ReturnType<typeof createSupabaseBrowserClient>, 'rpc' | 'from'>;
 
-/**
- * B7 Relevant Materials raw inputs and the derived total each one feeds
- * (lower-case datapoint ids, matched like the recompute matches them).
- */
-const B7_MATERIAL_TOTAL_BY_RAW_DATAPOINT: Readonly<Record<string, string>> = {
-  weightofmaterialused: 'totalmassofmaterialused',
-  volumeofmaterialused: 'totalvolumeofmaterialused',
-};
-
 /** The question / catalog fields the confidentiality check reads. */
 type DatapointRow = { question_id?: unknown; id?: unknown; vsme_datapoint_id?: unknown; code?: unknown; value_jsonb?: unknown };
 
 const datapointKey = (q: DatapointRow | null | undefined) => String(q?.vsme_datapoint_id ?? q?.code ?? '').trim().toLowerCase();
 
 /**
- * Export-only confidentiality decision for the B7 Relevant Materials derived
- * totals (P5A.2b), kept separate from completion, scope and answer-state
+ * One protected branch of a B7 repeatable table: its raw input datapoints
+ * (catalogue spelling, matched case-insensitively like the recomputes) and
+ * the derived totals an Omitted raw input of the branch protects.
+ */
+type B7ProtectedBranch = { rawDatapoints: readonly string[]; totalDatapoints: readonly string[] };
+
+/** B7 Relevant Materials: one raw input and one total per branch (P5A.2b). */
+const B7_MATERIAL_BRANCHES: readonly B7ProtectedBranch[] = [
+  { rawDatapoints: ['WeightOfMaterialUsed'], totalDatapoints: ['TotalMassOfMaterialUsed'] },
+  { rawDatapoints: ['VolumeOfMaterialUsed'], totalDatapoints: ['TotalVolumeOfMaterialUsed'] },
+];
+
+/**
+ * W1, B7 Waste Generated: an Omitted raw input protects all three derived
+ * totals of its branch; the other branch stays independent.
+ */
+const B7_WASTE_BRANCHES: readonly B7ProtectedBranch[] = [
+  {
+    rawDatapoints: ['WasteDivertedToRecycleOrReuseMass', 'WasteDirectedToDisposalMass'],
+    totalDatapoints: ['TotalHazardousWasteGeneratedMass', 'TotalNonHazardousWasteGeneratedMass', 'TotalWasteGeneratedMass'],
+  },
+  {
+    rawDatapoints: ['WasteDivertedToRecycleOrReuseVolume', 'WasteDirectedToDisposalVolume'],
+    totalDatapoints: ['TotalHazardousWasteGeneratedVolume', 'TotalNonHazardousWasteGeneratedVolume', 'TotalWasteGeneratedVolume'],
+  },
+];
+
+/**
+ * Export-only confidentiality decision for B7 derived totals protected by
+ * their raw inputs, kept separate from completion, scope and answer-state
  * computation.
  *
- * A raw Omitted write can succeed while the separate recompute fails or has
- * not completed yet, leaving the derived total's own omitted flag stale.
- * Therefore a total is concealed whenever a persisted raw input of its branch
- * (WeightOfMaterialUsed -> TotalMassOfMaterialUsed, VolumeOfMaterialUsed ->
- * TotalVolumeOfMaterialUsed) carries omitted_sensitive. Only report-scoped
- * answer METADATA is read (never raw amounts); nothing is calculated or
- * persisted. When the protection information cannot be verified, the
+ * A raw Omitted write can succeed while the separate recompute / derived
+ * state synchronization fails or has not completed yet, leaving a derived
+ * total's own omitted flag stale. Therefore every in-scope total of a branch
+ * is concealed whenever a persisted raw input of that branch carries
+ * omitted_sensitive. Only report-scoped answer METADATA is read (never raw
+ * amounts); nothing is calculated or persisted. When the protection cannot be
+ * verified (raw questions of the branch not resolvable, a failed read), the
  * affected totals are concealed (fail closed) -- without inventing any
  * persisted Omitted state.
  *
@@ -42,50 +61,46 @@ const datapointKey = (q: DatapointRow | null | undefined) => String(q?.vsme_data
  *
  * Returns the question ids of the derived totals to conceal.
  */
-export async function resolveB7MaterialTotalsToConceal(
+async function resolveB7BranchTotalsToConceal(
   supabase: ExportSnapshotClient,
   reportId: string,
   questions: readonly DatapointRow[],
+  branches: readonly B7ProtectedBranch[],
 ): Promise<Set<string>> {
-  const totalQuestionIdByRaw = new Map<string, string>();
-  for (const q of questions) {
-    const questionId = String(q?.question_id ?? '').trim();
-    if (!questionId) continue;
-    for (const [raw, total] of Object.entries(B7_MATERIAL_TOTAL_BY_RAW_DATAPOINT)) {
-      if (datapointKey(q) === total) totalQuestionIdByRaw.set(raw, questionId);
+  // In-scope total question ids of every branch.
+  const totalIdsByBranch = branches.map((branch) => {
+    const keys = new Set(branch.totalDatapoints.map((d) => d.toLowerCase()));
+    const ids: string[] = [];
+    for (const q of questions) {
+      const questionId = String(q?.question_id ?? '').trim();
+      if (questionId && keys.has(datapointKey(q))) ids.push(questionId);
     }
-  }
-  if (totalQuestionIdByRaw.size === 0) return new Set();
-  const concealAll = () => new Set(totalQuestionIdByRaw.values());
+    return ids;
+  });
+  const allTotalIds = totalIdsByBranch.flat();
+  if (allTotalIds.length === 0) return new Set();
+  const concealAll = () => new Set(allTotalIds);
 
   try {
     const { data: rawQuestions, error: rawQuestionsError } = await supabase
       .from('disclosure_question')
       .select('id, vsme_datapoint_id')
       .eq('section_code', 'B7')
-      .in('vsme_datapoint_id', ['WeightOfMaterialUsed', 'VolumeOfMaterialUsed']);
+      .in('vsme_datapoint_id', branches.flatMap((branch) => branch.rawDatapoints));
     if (rawQuestionsError || !Array.isArray(rawQuestions)) return concealAll();
 
-    const rawByQuestionId = new Map<string, string>();
+    const rawIdsByDatapoint = new Map<string, string[]>();
     for (const row of rawQuestions as DatapointRow[]) {
       const id = String(row?.id ?? '').trim();
-      const raw = datapointKey(row);
-      if (id && raw in B7_MATERIAL_TOTAL_BY_RAW_DATAPOINT) rawByQuestionId.set(id, raw);
+      const key = datapointKey(row);
+      if (!id || !key) continue;
+      rawIdsByDatapoint.set(key, [...(rawIdsByDatapoint.get(key) ?? []), id]);
     }
-
-    const concealed = new Set<string>();
-    // A branch whose raw question cannot be resolved cannot be verified.
-    const verifiableRaw = new Set(rawByQuestionId.values());
-    for (const [raw, totalQuestionId] of totalQuestionIdByRaw) {
-      if (!verifiableRaw.has(raw)) concealed.add(totalQuestionId);
-    }
-    if (rawByQuestionId.size === 0) return concealed;
 
     // Independent, bounded existence check of one branch: true = an Omitted
     // raw input exists (conceal); a failed check also conceals (never read as
     // "no Omitted input").
-    const branchHasOmittedInput = async (raw: string): Promise<boolean> => {
-      const rawQuestionIds = Array.from(rawByQuestionId.entries()).filter(([, r]) => r === raw).map(([id]) => id);
+    const branchHasOmittedInput = async (rawQuestionIds: string[]): Promise<boolean> => {
       try {
         const { data, error } = await supabase
           .from('disclosure_answer')
@@ -101,17 +116,41 @@ export async function resolveB7MaterialTotalsToConceal(
         return true;
       }
     };
-    const checkedBranches = Array.from(totalQuestionIdByRaw.entries()).filter(([raw]) => verifiableRaw.has(raw));
-    const results = await Promise.all(checkedBranches.map(async ([raw, totalQuestionId]) => (
-      { totalQuestionId, conceal: await branchHasOmittedInput(raw) }
-    )));
-    for (const { totalQuestionId, conceal } of results) {
-      if (conceal) concealed.add(totalQuestionId);
+
+    const results = await Promise.all(branches.map(async (branch, index) => {
+      const totalIds = totalIdsByBranch[index];
+      if (totalIds.length === 0) return { totalIds, conceal: false };
+      // A branch is verifiable only when every raw question of it resolves.
+      const rawIds = branch.rawDatapoints.map((d) => rawIdsByDatapoint.get(d.toLowerCase()) ?? []);
+      if (rawIds.some((ids) => ids.length === 0)) return { totalIds, conceal: true };
+      return { totalIds, conceal: await branchHasOmittedInput(rawIds.flat()) };
+    }));
+    const concealed = new Set<string>();
+    for (const { totalIds, conceal } of results) {
+      if (conceal) for (const id of totalIds) concealed.add(id);
     }
     return concealed;
   } catch {
     return concealAll();
   }
+}
+
+/** B7 Relevant Materials totals to conceal (P5A.2b / P5A.2c; behaviour unchanged). */
+export function resolveB7MaterialTotalsToConceal(
+  supabase: ExportSnapshotClient,
+  reportId: string,
+  questions: readonly DatapointRow[],
+): Promise<Set<string>> {
+  return resolveB7BranchTotalsToConceal(supabase, reportId, questions, B7_MATERIAL_BRANCHES);
+}
+
+/** W1: B7 Waste Generated totals to conceal (all three of a protected branch). */
+export function resolveB7WasteTotalsToConceal(
+  supabase: ExportSnapshotClient,
+  reportId: string,
+  questions: readonly DatapointRow[],
+): Promise<Set<string>> {
+  return resolveB7BranchTotalsToConceal(supabase, reportId, questions, B7_WASTE_BRANCHES);
 }
 
 export async function getVsmeExportSnapshot(
@@ -155,14 +194,18 @@ export async function getVsmeExportSnapshot(
   const total = questions.length;
   const completion_pct = total > 0 ? Math.round(((answeredCount + naCount) / total) * 100) : 0;
 
-  // P5A.2b export confidentiality (after, and independent of, the counts
-  // above): an Omitted answer, and a B7 Materials total protected by a
-  // persisted Omitted raw input (or whose protection cannot be verified),
-  // is handed to the renderer without its value or answer metadata.
-  const concealedMaterialTotals = await resolveB7MaterialTotalsToConceal(supabase, reportId, questions);
+  // P5A.2b / W1 export confidentiality (after, and independent of, the
+  // counts above): an Omitted answer, and a B7 Materials or Waste total
+  // protected by a persisted Omitted raw input of its branch (or whose
+  // protection cannot be verified), is handed to the renderer without its
+  // value or answer metadata.
+  const [concealedMaterialTotals, concealedWasteTotals] = await Promise.all([
+    resolveB7MaterialTotalsToConceal(supabase, reportId, questions),
+    resolveB7WasteTotalsToConceal(supabase, reportId, questions),
+  ]);
   const exportAnswers: Record<string, ExportAnswerRow> = {};
   for (const [questionId, a] of Object.entries(answerMap)) {
-    exportAnswers[questionId] = isOmittedSensitiveRow(a) || concealedMaterialTotals.has(questionId)
+    exportAnswers[questionId] = isOmittedSensitiveRow(a) || concealedMaterialTotals.has(questionId) || concealedWasteTotals.has(questionId)
       ? concealExportAnswer(a)
       : a;
   }
