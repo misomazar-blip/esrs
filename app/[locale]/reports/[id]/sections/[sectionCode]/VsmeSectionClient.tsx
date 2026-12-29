@@ -166,6 +166,25 @@ import { NaToggle, OmitMenuAction, AnswerStateActions } from '@/components/vsme/
 import { RightContextPanel } from '@/components/vsme/RightContextPanel';
 import { QuestionStatusIcon, getQuestionStatus } from '@/components/vsme/QuestionStatusIcon';
 import type { QuestionStatus } from '@/components/vsme/QuestionStatusIcon';
+import {
+  ctaCompletionSectionsFrom,
+  derivedTotalPresentationFromDisplay,
+  derivedTotalPresentationFromSafeState,
+  derivedTotalStatusIcon,
+  initialCtaCompletionProjection,
+  normalizeCtaCompletionAnswerStates,
+  operationCountKey,
+  operationCountsAfter,
+  reduceCtaCompletionProjection,
+  resolveCtaCompletionAnswerState,
+} from '@/lib/vsme/ctaCompletionProjection';
+import type {
+  CtaCompletionAnswerState,
+  CtaCompletionAnswerStates,
+  CtaCompletionProjectionEvent,
+  CtaCompletionProjectionState,
+  OperationCounts,
+} from '@/lib/vsme/ctaCompletionProjection';
 import { B3DerivedGroup } from '@/components/vsme/b3/B3DerivedGroups';
 import type { B3DerivedGroupView, B3DerivedMetricView, B3DerivedSubCardView } from '@/components/vsme/b3/B3DerivedGroups';
 
@@ -1440,6 +1459,10 @@ type VsmeCtaSection = {
   missing_count: number;
   progress_ratio: number;
   last_updated_at: string | null;
+  // CTA.2 / CTA.3: authoritative per-question states (validated; absent
+  // when the RPC sent no valid map). Icons read them only through the
+  // published projection below, never from optimistic section updates.
+  completion_answer_states?: CtaCompletionAnswerStates;
 };
 
 type VsmeCtaV2 = {
@@ -1567,6 +1590,26 @@ export default function VsmeSectionClient() {
   const [loadingHeader, setLoadingHeader] = useState(false);
   const [errorHeader, setErrorHeader] = useState<string | null>(null);
   const [cta, setCta] = useState<VsmeCtaV2 | null>(null);
+  // CTA.3: the completion-state projection icons may consume -- published
+  // only by the newest successful refreshCta of the viewed report, and not
+  // current while a newer request is unresolved or after it failed.
+  const [ctaCompletionProjection, setCtaCompletionProjection] = useState<CtaCompletionProjectionState>(
+    () => initialCtaCompletionProjection(),
+  );
+  const dispatchCtaCompletionProjection = useCallback((event: CtaCompletionProjectionEvent) => {
+    setCtaCompletionProjection((prev) => reduceCtaCompletionProjection(prev, event));
+  }, []);
+  // CTA.3: presentation-only count of admitted, unsettled B7 operations per
+  // report and chain (queued or direct numeric commits). Icons of a table
+  // stay suppressed while it is non-zero; persistence never reads it.
+  const [b7IconOperationCounts, setB7IconOperationCounts] = useState<OperationCounts>({});
+  const trackB7IconOperation = useCallback(<T,>(targetReportId: string, chainId: string, settled: Promise<T>): Promise<T> => {
+    const key = operationCountKey(targetReportId, chainId);
+    setB7IconOperationCounts((prev) => operationCountsAfter(prev, key, 1));
+    const release = () => setB7IconOperationCounts((prev) => operationCountsAfter(prev, key, -1));
+    settled.then(release, release);
+    return settled;
+  }, []);
   const [b7WasteDraftRows, setB7WasteDraftRows] = useState<B7WasteDraftRow[]>(() => [
     makeB7WastePlaceholderRow(B7_WASTE_INITIAL_PLACEHOLDER_ROW_ID),
   ]);
@@ -1652,6 +1695,11 @@ export default function VsmeSectionClient() {
       resolveOutcome = resolve;
     });
     latestCtaRequestByReportIdRef.current.set(targetReportId, { seq, outcome });
+    // CTA.3: icons of the viewed report are suppressed from admission until
+    // this (or a newer) request publishes.
+    if (targetReportId === reportIdRef.current) {
+      dispatchCtaCompletionProjection({ type: 'admit', reportId: targetReportId, seq });
+    }
     const settle = (ok: boolean) => {
       resolveOutcome(ok);
       return ok;
@@ -1679,12 +1727,14 @@ export default function VsmeSectionClient() {
     if (thrown) {
       // Unchanged caller-facing behavior (the call still rejects), but the
       // shared outcome is settled first so superseded waiters never hang.
+      dispatchCtaCompletionProjection({ type: 'fail', reportId: targetReportId, seq });
       settle(false);
       throw thrown.value;
     }
 
     if (error) {
       console.error('CTA refresh failed', error);
+      dispatchCtaCompletionProjection({ type: 'fail', reportId: targetReportId, seq });
       return settle(false);
     }
 
@@ -1713,6 +1763,9 @@ export default function VsmeSectionClient() {
           missing_count: Number(section?.missing_count ?? 0),
           progress_ratio: Number(section?.progress_ratio ?? 0),
           last_updated_at: section?.last_updated_at ?? null,
+          ...((states) => (states ? { completion_answer_states: states } : {}))(
+            normalizeCtaCompletionAnswerStates(section?.completion_answer_states),
+          ),
         }))
       : [];
 
@@ -1725,8 +1778,14 @@ export default function VsmeSectionClient() {
           }
         : null,
     );
+    dispatchCtaCompletionProjection({
+      type: 'publish',
+      reportId: targetReportId,
+      seq,
+      sections: ctaCompletionSectionsFrom(normalizedSections),
+    });
     return settle(true);
-  }, []);
+  }, [dispatchCtaCompletionProjection]);
   // Thin component-level wrapper around the module-level retryB3Sync,
   // supplying this component's current question catalog (to resolve the
   // eight real question ids) and its own refreshCta. Used by both the B1
@@ -2611,6 +2670,11 @@ export default function VsmeSectionClient() {
   useEffect(() => {
     reportIdRef.current = reportId ?? null;
   }, [reportId]);
+
+  // CTA.3: a projection published for another report is never shown.
+  useEffect(() => {
+    dispatchCtaCompletionProjection({ type: 'reset', reportId: reportId ?? null });
+  }, [dispatchCtaCompletionProjection, reportId]);
 
   // Releases render-barrier waiters (see numericCommitCoordinator) after
   // every commit, once the ref-sync effects above have run.
@@ -12137,12 +12201,12 @@ export default function VsmeSectionClient() {
     const enqueueB7Waste = (operation: (targetReportId: string) => Promise<void>): Promise<void> => {
       if (!reportId) return Promise.resolve();
       const targetReportId = reportId;
-      return numericCommitCoordinator.enqueue(targetReportId, B7_WASTE_CHAIN_ID, async () => {
+      return trackB7IconOperation(targetReportId, B7_WASTE_CHAIN_ID, numericCommitCoordinator.enqueue(targetReportId, B7_WASTE_CHAIN_ID, async () => {
         if (!isB7WasteReportActive(targetReportId)) return;
         await operation(targetReportId);
       }).catch((error: unknown) => {
         if (!(error instanceof NumericCommitChainClosedError)) console.error('B7 Waste operation failed', error);
-      });
+      }));
     };
     const saveB7WasteField = (instanceId: string, field: B7WasteField, value: number, unit: B7Unit) => (
       field === 'diverted'
@@ -12392,6 +12456,7 @@ export default function VsmeSectionClient() {
         },
       });
       if (!done) return;
+      void trackB7IconOperation(targetReportId, B7_WASTE_CHAIN_ID, done);
       setNumericFeedback(key, null);
       void done.then((result) => {
         if (reportIdRef.current !== targetReportId) return;
@@ -12594,6 +12659,44 @@ export default function VsmeSectionClient() {
     const b7VolumeDerivedOmitted = b7WasteDraftRows.some((row) => (
       row.isOmitted === true && String(row.unit ?? '').trim().toLowerCase() === 'm3'
     ));
+
+    // CTA.3: fixed 16px icon slot before a derived total's value (xl only;
+    // the slot is kept when the icon is absent so the values stay aligned).
+    const renderB7TotalStatusSlot = (status: CtaCompletionAnswerState | null) => (
+      <span className="hidden xl:mr-2 xl:flex xl:h-5 xl:w-4 xl:shrink-0 xl:items-center xl:self-start">
+        {status ? <QuestionStatusIcon status={status} size={16} /> : null}
+      </span>
+    );
+    // CTA.3: the authoritative CTA state of a Waste derived total, shown only
+    // while the table is loaded and synchronized, no Waste operation is
+    // queued or running, the projection is current for this report, and the
+    // state agrees with the value presented (a conflict shows no icon).
+    const b7WasteIconsAvailable = b7WasteReady
+      && !b7TableNaActive
+      && !!reportId
+      && b7WasteSyncErrorFor !== reportId
+      && (b7IconOperationCounts[operationCountKey(reportId, B7_WASTE_CHAIN_ID)] ?? 0) === 0;
+    const b7WasteTotalStatusIcon = (datapointId: string): CtaCompletionAnswerState | null => {
+      const questionId = b7DerivedTotalQuestionIdByDatapoint.get(datapointId);
+      if (!b7WasteIconsAvailable || !questionId) return null;
+      const isVolumeTotal = (
+        datapointId === B7_TOTAL_HAZARDOUS_VOLUME_DATAPOINT_ID
+        || datapointId === B7_TOTAL_NONHAZARDOUS_VOLUME_DATAPOINT_ID
+        || datapointId === B7_TOTAL_VOLUME_DATAPOINT_ID
+      );
+      // The branch Omitted message replaces the values: no icon.
+      if (isVolumeTotal ? b7VolumeDerivedOmitted : b7MassDerivedOmitted) return null;
+      const local = answersById[questionId];
+      const presentation = derivedTotalPresentationFromDisplay({
+        displayedText: getB7DerivedDisplayValue(datapointId),
+        na: local?.na === true,
+        omitted: local?.omitted_sensitive === true,
+      });
+      return derivedTotalStatusIcon(
+        resolveCtaCompletionAnswerState(ctaCompletionProjection, reportId, 'B7', questionId),
+        presentation,
+      );
+    };
 
     // P5A.1: on the Waste chain, so no pending quantity write can land after it.
     // The atomic RPC persists; its confirmed result is applied at once to the
@@ -12879,12 +12982,12 @@ export default function VsmeSectionClient() {
       if (!reportId) return Promise.resolve();
       const targetReportId = reportId;
       const admissionSeq = b7MaterialConcealSeqRef.current;
-      return numericCommitCoordinator.enqueue(targetReportId, B7_MATERIALS_CHAIN_ID, async () => {
+      return trackB7IconOperation(targetReportId, B7_MATERIALS_CHAIN_ID, numericCommitCoordinator.enqueue(targetReportId, B7_MATERIALS_CHAIN_ID, async () => {
         if (!isB7MaterialReportActive(targetReportId)) return;
         await operation(targetReportId, admissionSeq);
       }).catch((error: unknown) => {
         if (!(error instanceof NumericCommitChainClosedError)) console.error('B7 Materials operation failed', error);
-      });
+      }));
     };
     // P5A.2c: rows hydrated for this report AND section answers loaded for
     // this report / section (the existing section-load marker).
@@ -13252,6 +13355,7 @@ export default function VsmeSectionClient() {
         },
       });
       if (!done) return;
+      void trackB7IconOperation(targetReportId, B7_MATERIALS_CHAIN_ID, done);
       setNumericFeedback(key, null);
       void done.then((result) => {
         if (reportIdRef.current !== targetReportId) return;
@@ -13483,6 +13587,29 @@ export default function VsmeSectionClient() {
     // P5A.2c: unknown (reportId null) until ready.
     b7MaterialTableNaRef.current = b7PublishedTableNaState(reportId, b7MaterialsReady, b7MaterialsTableNaActive);
     const b7MaterialHasOmittedRow = b7MaterialDraftRows.some((row) => row.isOmitted === true);
+
+    // CTA.3: the authoritative CTA state of a Materials derived total, under
+    // the existing confidentiality presentation: only a shown value / em dash
+    // ('value') or a total marked N/A carries an icon; Omitted, concealed
+    // (pending Omit / unomit, not loaded) or unsynchronized totals never do.
+    const b7MaterialIconsAvailable = b7MaterialsReady
+      && !b7MaterialsTableNaActive
+      && !!reportId
+      && b7MaterialSyncErrorFor !== reportId
+      && b7MaterialLoadErrorFor !== reportId
+      && (b7IconOperationCounts[operationCountKey(reportId, B7_MATERIALS_CHAIN_ID)] ?? 0) === 0;
+    const b7MaterialTotalStatusIcon = (datapointId: string): CtaCompletionAnswerState | null => {
+      const questionId = b7MaterialDerivedQuestionIdByDatapoint.get(datapointId);
+      if (!b7MaterialIconsAvailable || !questionId) return null;
+      const presentation = derivedTotalPresentationFromSafeState(
+        b7MaterialTotalPresentationFor(datapointId),
+        getB7MaterialDerivedDisplayValue(datapointId),
+      );
+      return derivedTotalStatusIcon(
+        resolveCtaCompletionAnswerState(ctaCompletionProjection, reportId, 'B7', questionId),
+        presentation,
+      );
+    };
 
     // The atomic N/A RPC persists; its confirmed result is applied at once to
     // the accepted state (independent of the refresh). No client recompute
@@ -14037,7 +14164,7 @@ export default function VsmeSectionClient() {
                 // Omitted (then they supply the label column). An Omitted message
                 // occupies only its own branch column, replacing its values exactly
                 // as before. Below xl the original two-group layout is unchanged.
-                <div className="mt-2 grid gap-3 md:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_136px_136px] xl:items-center xl:gap-x-4 xl:gap-y-1.5">
+                <div className="mt-2 grid gap-3 md:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_160px_160px] xl:items-center xl:gap-x-4 xl:gap-y-1.5">
                   {/* xl: structural first-column heading (not a datapoint title) and
                       a full-width divider at the bottom of the heading row, matching
                       the divider above the Total row; the headings' 6px bottom
@@ -14057,15 +14184,15 @@ export default function VsmeSectionClient() {
                       <>
                         <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 text-xs text-gray-700 xl:contents">
                           <span className="xl:col-start-1 xl:row-start-2 xl:text-[12px] xl:leading-4">Hazardous waste generated</span>
-                          <span className="text-right tabular-nums font-medium text-gray-900 xl:col-start-2 xl:row-start-2 xl:flex xl:h-7 xl:items-baseline xl:whitespace-nowrap xl:pt-1 xl:text-left xl:text-[14px] xl:leading-5">{getB7DerivedDisplayValue(B7_TOTAL_HAZARDOUS_MASS_DATAPOINT_ID)} <span className="xl:ml-1 xl:text-[12px] xl:leading-4 xl:font-normal xl:text-gray-500">t</span></span>
+                          <span className="text-right tabular-nums font-medium text-gray-900 xl:col-start-2 xl:row-start-2 xl:flex xl:h-7 xl:items-baseline xl:whitespace-nowrap xl:pt-1 xl:text-left xl:text-[14px] xl:leading-5">{renderB7TotalStatusSlot(b7WasteTotalStatusIcon(B7_TOTAL_HAZARDOUS_MASS_DATAPOINT_ID))}{getB7DerivedDisplayValue(B7_TOTAL_HAZARDOUS_MASS_DATAPOINT_ID)} <span className="xl:ml-1 xl:text-[12px] xl:leading-4 xl:font-normal xl:text-gray-500">t</span></span>
                         </div>
                         <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 text-xs text-gray-700 xl:contents">
                           <span className="xl:col-start-1 xl:row-start-3 xl:text-[12px] xl:leading-4">Non-hazardous waste generated</span>
-                          <span className="text-right tabular-nums font-medium text-gray-900 xl:col-start-2 xl:row-start-3 xl:flex xl:h-7 xl:items-baseline xl:whitespace-nowrap xl:pt-1 xl:text-left xl:text-[14px] xl:leading-5">{getB7DerivedDisplayValue(B7_TOTAL_NONHAZARDOUS_MASS_DATAPOINT_ID)} <span className="xl:ml-1 xl:text-[12px] xl:leading-4 xl:font-normal xl:text-gray-500">t</span></span>
+                          <span className="text-right tabular-nums font-medium text-gray-900 xl:col-start-2 xl:row-start-3 xl:flex xl:h-7 xl:items-baseline xl:whitespace-nowrap xl:pt-1 xl:text-left xl:text-[14px] xl:leading-5">{renderB7TotalStatusSlot(b7WasteTotalStatusIcon(B7_TOTAL_NONHAZARDOUS_MASS_DATAPOINT_ID))}{getB7DerivedDisplayValue(B7_TOTAL_NONHAZARDOUS_MASS_DATAPOINT_ID)} <span className="xl:ml-1 xl:text-[12px] xl:leading-4 xl:font-normal xl:text-gray-500">t</span></span>
                         </div>
                         <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 border-t border-gray-200 pt-1.5 text-xs text-gray-800 xl:contents">
                           <span className="font-semibold xl:col-start-1 xl:row-start-5 xl:text-[12px] xl:leading-4">Total waste generated</span>
-                          <span className="text-right tabular-nums font-semibold text-gray-900 xl:col-start-2 xl:row-start-5 xl:flex xl:h-7 xl:items-baseline xl:whitespace-nowrap xl:pt-1 xl:text-left xl:text-[14px] xl:leading-5">{getB7DerivedDisplayValue(B7_TOTAL_MASS_DATAPOINT_ID)} <span className="xl:ml-1 xl:text-[12px] xl:leading-4 xl:font-normal xl:text-gray-500">t</span></span>
+                          <span className="text-right tabular-nums font-semibold text-gray-900 xl:col-start-2 xl:row-start-5 xl:flex xl:h-7 xl:items-baseline xl:whitespace-nowrap xl:pt-1 xl:text-left xl:text-[14px] xl:leading-5">{renderB7TotalStatusSlot(b7WasteTotalStatusIcon(B7_TOTAL_MASS_DATAPOINT_ID))}{getB7DerivedDisplayValue(B7_TOTAL_MASS_DATAPOINT_ID)} <span className="xl:ml-1 xl:text-[12px] xl:leading-4 xl:font-normal xl:text-gray-500">t</span></span>
                         </div>
                       </>
                     )}
@@ -14080,15 +14207,15 @@ export default function VsmeSectionClient() {
                       <>
                         <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 text-xs text-gray-700 xl:contents">
                           <span className={b7MassDerivedOmitted ? 'xl:col-start-1 xl:row-start-2 xl:text-[12px] xl:leading-4' : 'xl:hidden'}>Hazardous waste generated</span>
-                          <span className="text-right tabular-nums font-medium text-gray-900 xl:col-start-3 xl:row-start-2 xl:flex xl:h-7 xl:items-baseline xl:whitespace-nowrap xl:pt-1 xl:text-left xl:text-[14px] xl:leading-5">{getB7DerivedDisplayValue(B7_TOTAL_HAZARDOUS_VOLUME_DATAPOINT_ID)} <span className="xl:ml-1 xl:text-[12px] xl:leading-4 xl:font-normal xl:text-gray-500">m3</span></span>
+                          <span className="text-right tabular-nums font-medium text-gray-900 xl:col-start-3 xl:row-start-2 xl:flex xl:h-7 xl:items-baseline xl:whitespace-nowrap xl:pt-1 xl:text-left xl:text-[14px] xl:leading-5">{renderB7TotalStatusSlot(b7WasteTotalStatusIcon(B7_TOTAL_HAZARDOUS_VOLUME_DATAPOINT_ID))}{getB7DerivedDisplayValue(B7_TOTAL_HAZARDOUS_VOLUME_DATAPOINT_ID)} <span className="xl:ml-1 xl:text-[12px] xl:leading-4 xl:font-normal xl:text-gray-500">m3</span></span>
                         </div>
                         <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 text-xs text-gray-700 xl:contents">
                           <span className={b7MassDerivedOmitted ? 'xl:col-start-1 xl:row-start-3 xl:text-[12px] xl:leading-4' : 'xl:hidden'}>Non-hazardous waste generated</span>
-                          <span className="text-right tabular-nums font-medium text-gray-900 xl:col-start-3 xl:row-start-3 xl:flex xl:h-7 xl:items-baseline xl:whitespace-nowrap xl:pt-1 xl:text-left xl:text-[14px] xl:leading-5">{getB7DerivedDisplayValue(B7_TOTAL_NONHAZARDOUS_VOLUME_DATAPOINT_ID)} <span className="xl:ml-1 xl:text-[12px] xl:leading-4 xl:font-normal xl:text-gray-500">m3</span></span>
+                          <span className="text-right tabular-nums font-medium text-gray-900 xl:col-start-3 xl:row-start-3 xl:flex xl:h-7 xl:items-baseline xl:whitespace-nowrap xl:pt-1 xl:text-left xl:text-[14px] xl:leading-5">{renderB7TotalStatusSlot(b7WasteTotalStatusIcon(B7_TOTAL_NONHAZARDOUS_VOLUME_DATAPOINT_ID))}{getB7DerivedDisplayValue(B7_TOTAL_NONHAZARDOUS_VOLUME_DATAPOINT_ID)} <span className="xl:ml-1 xl:text-[12px] xl:leading-4 xl:font-normal xl:text-gray-500">m3</span></span>
                         </div>
                         <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 border-t border-gray-200 pt-1.5 text-xs text-gray-800 xl:contents">
                           <span className={['font-semibold', b7MassDerivedOmitted ? 'xl:col-start-1 xl:row-start-5 xl:text-[12px] xl:leading-4' : 'xl:hidden'].join(' ')}>Total waste generated</span>
-                          <span className="text-right tabular-nums font-semibold text-gray-900 xl:col-start-3 xl:row-start-5 xl:flex xl:h-7 xl:items-baseline xl:whitespace-nowrap xl:pt-1 xl:text-left xl:text-[14px] xl:leading-5">{getB7DerivedDisplayValue(B7_TOTAL_VOLUME_DATAPOINT_ID)} <span className="xl:ml-1 xl:text-[12px] xl:leading-4 xl:font-normal xl:text-gray-500">m3</span></span>
+                          <span className="text-right tabular-nums font-semibold text-gray-900 xl:col-start-3 xl:row-start-5 xl:flex xl:h-7 xl:items-baseline xl:whitespace-nowrap xl:pt-1 xl:text-left xl:text-[14px] xl:leading-5">{renderB7TotalStatusSlot(b7WasteTotalStatusIcon(B7_TOTAL_VOLUME_DATAPOINT_ID))}{getB7DerivedDisplayValue(B7_TOTAL_VOLUME_DATAPOINT_ID)} <span className="xl:ml-1 xl:text-[12px] xl:leading-4 xl:font-normal xl:text-gray-500">m3</span></span>
                         </div>
                       </>
                     )}
@@ -14399,7 +14526,7 @@ export default function VsmeSectionClient() {
                 // groups and rows become display:contents; the Volume label is
                 // shown at xl only when the Mass branch is Omitted. An Omitted
                 // message replaces only its own branch cell. Below xl unchanged.
-                <div className="mt-2 grid gap-3 md:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_136px_136px] xl:items-center xl:gap-x-4 xl:gap-y-1.5">
+                <div className="mt-2 grid gap-3 md:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_160px_160px] xl:items-center xl:gap-x-4 xl:gap-y-1.5">
                   <div aria-hidden="true" className="hidden xl:col-span-3 xl:col-start-1 xl:row-start-1 xl:block xl:self-end xl:border-b xl:border-gray-200" />
                   <div className="mx-auto w-full max-w-[340px] space-y-1.5 xl:contents xl:space-y-0">
                     <div className="text-[11px] font-bold uppercase tracking-wide text-gray-600 xl:text-[12px] xl:leading-4 xl:font-semibold xl:normal-case xl:tracking-normal xl:col-start-2 xl:row-start-1 xl:pb-1.5">Total mass</div>
@@ -14410,7 +14537,7 @@ export default function VsmeSectionClient() {
                     ) : (
                       <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 border-t border-gray-200 pt-1.5 text-xs text-gray-800 xl:contents">
                         <span className="font-semibold xl:col-start-1 xl:row-start-2 xl:text-[12px] xl:leading-4">Total materials used</span>
-                        <span className="text-right tabular-nums font-semibold text-gray-900 xl:col-start-2 xl:row-start-2 xl:flex xl:h-7 xl:items-baseline xl:whitespace-nowrap xl:pt-1 xl:text-left xl:text-[14px] xl:leading-5">{getB7MaterialDerivedDisplayValue(B7_MATERIAL_TOTAL_MASS_DATAPOINT_ID)} <span className="xl:ml-1 xl:text-[12px] xl:leading-4 xl:font-normal xl:text-gray-500">t</span></span>
+                        <span className="text-right tabular-nums font-semibold text-gray-900 xl:col-start-2 xl:row-start-2 xl:flex xl:h-7 xl:items-baseline xl:whitespace-nowrap xl:pt-1 xl:text-left xl:text-[14px] xl:leading-5">{renderB7TotalStatusSlot(b7MaterialTotalStatusIcon(B7_MATERIAL_TOTAL_MASS_DATAPOINT_ID))}{getB7MaterialDerivedDisplayValue(B7_MATERIAL_TOTAL_MASS_DATAPOINT_ID)} <span className="xl:ml-1 xl:text-[12px] xl:leading-4 xl:font-normal xl:text-gray-500">t</span></span>
                       </div>
                     )}
                   </div>
@@ -14423,7 +14550,7 @@ export default function VsmeSectionClient() {
                     ) : (
                       <div className="grid grid-cols-[minmax(0,220px)_96px] items-center gap-2 border-t border-gray-200 pt-1.5 text-xs text-gray-800 xl:contents">
                         <span className={['font-semibold', b7MaterialMassDerivedOmitted ? 'xl:col-start-1 xl:row-start-2 xl:text-[12px] xl:leading-4' : 'xl:hidden'].join(' ')}>Total materials used</span>
-                        <span className="text-right tabular-nums font-semibold text-gray-900 xl:col-start-3 xl:row-start-2 xl:flex xl:h-7 xl:items-baseline xl:whitespace-nowrap xl:pt-1 xl:text-left xl:text-[14px] xl:leading-5">{getB7MaterialDerivedDisplayValue(B7_MATERIAL_TOTAL_VOLUME_DATAPOINT_ID)} <span className="xl:ml-1 xl:text-[12px] xl:leading-4 xl:font-normal xl:text-gray-500">m3</span></span>
+                        <span className="text-right tabular-nums font-semibold text-gray-900 xl:col-start-3 xl:row-start-2 xl:flex xl:h-7 xl:items-baseline xl:whitespace-nowrap xl:pt-1 xl:text-left xl:text-[14px] xl:leading-5">{renderB7TotalStatusSlot(b7MaterialTotalStatusIcon(B7_MATERIAL_TOTAL_VOLUME_DATAPOINT_ID))}{getB7MaterialDerivedDisplayValue(B7_MATERIAL_TOTAL_VOLUME_DATAPOINT_ID)} <span className="xl:ml-1 xl:text-[12px] xl:leading-4 xl:font-normal xl:text-gray-500">m3</span></span>
                       </div>
                     )}
                   </div>
