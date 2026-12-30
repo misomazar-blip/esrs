@@ -1,15 +1,18 @@
 /**
- * Tests for lib/vsme/b7WasteConfidentiality.ts (W1, B7 Waste Generated
+ * Tests for lib/vsme/b7WasteConfidentiality.ts (W1 / W2.2, B7 Waste Generated
  * confidentiality and recovery) and its VsmeSectionClient wiring.
  *
  *   node --test lib/vsme/b7WasteConfidentiality.test.ts
  *
- * The persisted model mirrors the deployed contracts: recalculate_b7_waste_totals
- * strips na / omitted_sensitive from the six derived answers and sums only
- * non-Omitted raw inputs; the client derived-state writer restores the derived
- * Omitted flags; persistB7RowOmitted performs separate writes; the table N/A
- * RPC replaces raw Omitted states with N/A. Ordering uses the real
- * NumericCommitCoordinator, wired like the Waste chain (one report-keyed chain).
+ * The persisted model mirrors the deployed W2.1 contracts:
+ * recalculate_b7_waste_totals persists the six derived values and their
+ * Omitted flags together (an Omitted raw input protects all three totals of
+ * its branch; known Omitted values are aggregated; an unknown Omitted value
+ * makes the branch totals NULL); save_b7_waste_row_omitted changes both raw
+ * answers of one row branch and recomputes in the same transaction (all or
+ * nothing); the table N/A RPC replaces raw Omitted states with N/A and
+ * recomputes on removal. Ordering uses the real NumericCommitCoordinator,
+ * wired like the Waste chain (one report-keyed chain).
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -116,7 +119,7 @@ test('unresolved synchronization or an unloaded table shows the placeholder, nev
 test('toggle and table N/A bookkeeping of the persisted Omitted branches', () => {
   assert.deepEqual(m.b7WasteOmittedBranchesAfterToggle({ unit: 'kg' }, true), { mass: true, volume: false });
   assert.deepEqual(m.b7WasteOmittedBranchesAfterToggle({ unit: 'm3', omittedBranches: { mass: true, volume: false } }, true), { mass: true, volume: true });
-  // No unit: nothing was written (persistB7RowOmitted has no branch).
+  // No unit: nothing was written (planB7WasteRowOmit refuses a row without a branch).
   assert.deepEqual(m.b7WasteOmittedBranchesAfterToggle({ unit: '', omittedBranches: { mass: true, volume: false } }, false), { mass: true, volume: false });
   const omitted = { isOmitted: true, unit: 't', omittedBranches: { mass: true, volume: true } };
   assert.deepEqual(m.b7WasteOmittedBranchesAfterTableNa(omitted, true).omittedBranches, { mass: false, volume: false });
@@ -144,46 +147,69 @@ test('raw state read: failures, the row cap and unknown questions are unconfirme
   assert.deepEqual(Object.fromEntries(m.interpretB7WasteRawOmittedRead({ data: [], error: null }, branches)!), {});
 });
 
-// ---------------------------------------------------------------- persisted model
+// ---------------------------------------------------------------- persisted model (W2.1)
 
-type RawAnswer = { instance: string; branch: 'mass' | 'volume'; value: number; omitted: boolean; na: boolean };
+type RawAnswer = { instance: string; branch: 'mass' | 'volume'; value: number | null; omitted: boolean; na: boolean };
 type DerivedAnswer = { value: number | null; omitted: boolean; na: boolean };
 /** In-memory persisted state, emulating the deployed RPC contracts. */
 class Store {
   raw: RawAnswer[] = [];
   derived: Record<'mass' | 'volume', DerivedAnswer> = { mass: { value: null, omitted: false, na: false }, volume: { value: null, omitted: false, na: false } };
   fail = new Set<string>();
+  /** Client-visible calls ('recompute' = a client-requested recalculate_b7_waste_totals). */
   calls: string[] = [];
+  /** recalculate_b7_waste_totals runs, wherever they come from (client RPC or inside another RPC). */
+  serverRecomputes = 0;
   gate(name: string) {
     this.calls.push(name);
     if (this.fail.has(name)) throw new Error(`${name} failed`);
   }
-  /** recalculate_b7_waste_totals: non-Omitted sums; strips na / omitted from the derived answers. */
+  /** W2.1 recompute: values and Omitted flags from one snapshot; confirmed table N/A is preserved. */
+  serverRecompute() {
+    this.serverRecomputes += 1;
+    if (this.derived.mass.na && this.derived.volume.na) return;
+    for (const branch of ['mass', 'volume'] as const) {
+      const inputs = this.raw.filter((r) => r.branch === branch && !r.na);
+      const omitted = inputs.some((r) => r.omitted);
+      const unknown = inputs.some((r) => r.omitted && r.value === null);
+      const valued = inputs.filter((r) => r.value !== null);
+      const value = unknown || valued.length === 0 ? null : valued.reduce((sum, r) => sum + (r.value as number), 0);
+      this.derived[branch] = { value, omitted, na: false };
+    }
+  }
+  /** The client's recalculate_b7_waste_totals request. */
   recompute() {
     this.gate('recompute');
-    for (const branch of ['mass', 'volume'] as const) {
-      const rows = this.raw.filter((r) => r.branch === branch && !r.omitted && !r.na);
-      this.derived[branch] = { value: rows.length ? rows.reduce((s, r) => s + r.value, 0) : null, omitted: false, na: false };
-    }
+    this.serverRecompute();
   }
-  /** syncB7DerivedTotalsOmittedState (raw reads + derived writes). */
-  writeDerivedOmitted() {
-    this.gate('readRaw');
-    const next = { ...this.derived };
-    for (const branch of ['mass', 'volume'] as const) {
-      const omitted = this.raw.some((r) => r.branch === branch && r.omitted);
-      next[branch] = { ...this.derived[branch], omitted, na: omitted ? false : this.derived[branch].na };
+  /**
+   * save_b7_waste_row_omitted: both raw answers of the branch (a missing one
+   * becomes metadata-only on Omit) and the recompute, all or nothing.
+   */
+  rowOmitRpc(instance: string, branch: 'mass' | 'volume', next: boolean) {
+    this.calls.push('rowOmitRpc');
+    if (this.fail.has('rowOmitRpc')) throw new Error('rolled back');
+    const answers = this.raw.filter((r) => r.instance === instance && r.branch === branch);
+    if (next) {
+      for (let i = answers.length; i < 2; i += 1) this.raw.push({ instance, branch, value: null, omitted: true, na: false });
     }
-    this.gate('writeDerived');
-    this.derived = next;
-  }
-  /** persistB7RowOmitted: one write per raw answer of the branch (a failure can be partial). */
-  persistOmit(instance: string, branch: 'mass' | 'volume', next: boolean): { kind: 'persisted' } {
-    for (const answer of this.raw.filter((r) => r.instance === instance && r.branch === branch)) {
-      this.gate('omitWrite');
+    for (const answer of answers) {
       answer.omitted = next;
+      if (next) answer.na = false;
     }
-    return { kind: 'persisted' };
+    this.serverRecompute();
+  }
+  /** save_b7_waste_generated_table_na. */
+  tableNaRpc(next: boolean) {
+    this.calls.push(`tableNa ${next}`);
+    for (const answer of this.raw) {
+      answer.na = next;
+      if (next) answer.omitted = false;
+    }
+    for (const branch of ['mass', 'volume'] as const) {
+      this.derived[branch] = next ? { ...this.derived[branch], na: true, omitted: false } : { ...this.derived[branch], na: false };
+    }
+    if (!next) this.serverRecompute();
   }
   /** Retry raw state read. */
   readOmittedState(): Map<string, B7WasteOmittedBranches> {
@@ -196,13 +222,8 @@ class Store {
   }
 }
 
-const synchronize = (store: Store, views: { derived?: Record<'mass' | 'volume', DerivedAnswer> }) => async () => {
-  try {
-    store.recompute();
-    store.writeDerivedOmitted();
-  } catch {
-    return false;
-  }
+/** Derived refresh + CTA refresh (the client after a confirmed row Omit RPC, or under table N/A). */
+const refreshOnly = (store: Store, views: { derived?: Record<'mass' | 'volume', DerivedAnswer> } = {}) => async () => {
   try {
     store.gate('refreshDerived');
     views.derived = structuredClone(store.derived);
@@ -212,66 +233,20 @@ const synchronize = (store: Store, views: { derived?: Record<'mass' | 'volume', 
     return false;
   }
 };
-
-test('partial Omit persistence is unconfirmed: nothing is synchronized and the stored totals stay protected', async () => {
-  const store = new Store();
-  store.raw = [
-    { instance: 'r1', branch: 'mass', value: 40, omitted: false, na: false },
-    { instance: 'r1', branch: 'mass', value: 60, omitted: false, na: false },
-    { instance: 'r2', branch: 'mass', value: 5, omitted: false, na: false },
-  ];
-  // The second write fails: one raw answer of r1 is Omitted, the other not.
-  let writes = 0;
-  const views: { derived?: Record<'mass' | 'volume', DerivedAnswer> } = {};
-  const outcome = await m.runB7WasteOmitPersistence({
-    persist: async () => {
-      for (const answer of store.raw.filter((r) => r.instance === 'r1')) {
-        writes += 1;
-        if (writes === 2) throw new Error('write failed');
-        answer.omitted = true;
-      }
-      return { kind: 'persisted' as const };
-    },
-    synchronize: synchronize(store, views),
-    summarize: async () => { store.calls.push('summary'); return true; },
-  });
-  assert.deepEqual(outcome, { kind: 'unconfirmed' });
-  assert.deepEqual(store.calls, [], 'no recompute / refresh / summary after an unknown outcome');
-  // The client keeps recovery (totals concealed) until Retry reads the raw state.
-  const markers = { recovery: true };
-  assert.equal(present({ branch: 'mass', unsynchronized: markers.recovery, rows: [row({ unit: 't' })] }), 'concealed');
-});
-
-test('recompute, read-back, refresh and CTA failures after a saved Omit are reported as synchronization failures', async () => {
-  for (const failing of ['recompute', 'readRaw', 'writeDerived', 'refreshDerived', 'cta']) {
-    const store = new Store();
-    store.raw = [{ instance: 'r1', branch: 'mass', value: 10, omitted: false, na: false }];
-    store.fail.add(failing);
-    const outcome = await m.runB7WasteOmitPersistence({
-      persist: async () => store.persistOmit('r1', 'mass', true),
-      synchronize: synchronize(store, {}),
-      summarize: async () => true,
-    });
-    assert.deepEqual(outcome, { kind: 'saved', syncFailed: true, summaryFailed: false }, failing);
-    // Persisted raw Omit stands; the presentation stays protected by the raw state.
-    assert.equal(store.raw[0].omitted, true);
-    const rows = [row({ omittedBranches: m.b7WasteOmittedBranchesAfterToggle({ unit: 't' }, true) })];
-    assert.equal(present({ branch: 'mass', rows, unsynchronized: true }), 'omitted', failing);
+/** recalculateAndRefreshB7Totals: ONE server recompute, then the refreshes; no client derived write. */
+const synchronize = (store: Store, views: { derived?: Record<'mass' | 'volume', DerivedAnswer> } = {}) => async () => {
+  try {
+    store.recompute();
+  } catch {
+    return false;
   }
-  // Writer failure right after the recompute: the stored derived total is an unprotected partial sum.
-  const store = new Store();
-  store.raw = [
-    { instance: 'r1', branch: 'mass', value: 10, omitted: false, na: false },
-    { instance: 'r2', branch: 'mass', value: 7, omitted: false, na: false },
-  ];
-  store.fail.add('writeDerived');
-  await m.runB7WasteOmitPersistence({ persist: async () => store.persistOmit('r1', 'mass', true), synchronize: synchronize(store, {}), summarize: async () => true });
-  assert.deepEqual(store.derived.mass, { value: 7, omitted: false, na: false }, 'stored total is an unprotected partial sum');
-  // The client still protects the branch from the persisted raw Omitted state.
-  assert.equal(present({ branch: 'mass', rows: [row({ omittedBranches: { mass: true, volume: false } })], derivedOmitted: false }), 'omitted');
-  const summaryFail = await m.runB7WasteOmitPersistence({ persist: async () => ({ kind: 'persisted' as const }), synchronize: async () => true, summarize: async () => { throw new Error('x'); } });
-  assert.deepEqual(summaryFail, { kind: 'saved', syncFailed: false, summaryFailed: true });
-});
+  return refreshOnly(store, views)();
+};
+/** The client's save_b7_waste_row_omitted call against the model: the response of a committed transaction. */
+const rpcVia = (store: Store, instance: string, branch: 'mass' | 'volume', next: boolean) => async () => {
+  store.rowOmitRpc(instance, branch, next);
+  return { data: true as unknown, error: null as unknown };
+};
 
 const retryIo = (store: Store, overrides: Partial<B7WasteRetryIo> = {}): B7WasteRetryIo & { applied: Array<Map<string, B7WasteOmittedBranches>> } => {
   const applied: Array<Map<string, B7WasteOmittedBranches>> = [];
@@ -287,11 +262,214 @@ const retryIo = (store: Store, overrides: Partial<B7WasteRetryIo> = {}): B7Waste
   };
 };
 
+test('W2.1 model: an Omitted input protects all three totals of its branch; known values aggregate, an unknown one nulls the branch', () => {
+  const store = new Store();
+  store.raw = [
+    { instance: 'r1', branch: 'mass', value: 40, omitted: true, na: false },
+    { instance: 'r2', branch: 'mass', value: 0, omitted: false, na: false },
+    { instance: 'r3', branch: 'volume', value: 3, omitted: false, na: false },
+  ];
+  store.serverRecompute();
+  assert.deepEqual(store.derived.mass, { value: 40, omitted: true, na: false });
+  assert.deepEqual(store.derived.volume, { value: 3, omitted: false, na: false }, 'Volume independent');
+  // A metadata-only Omitted input (no quantity) makes the Mass totals NULL; still protected.
+  store.raw.push({ instance: 'r4', branch: 'mass', value: null, omitted: true, na: false });
+  store.serverRecompute();
+  assert.deepEqual(store.derived.mass, { value: null, omitted: true, na: false });
+  // Without Omitted inputs the flag is removed.
+  store.raw = store.raw.filter((r) => !r.omitted);
+  store.serverRecompute();
+  assert.deepEqual(store.derived.mass, { value: 0, omitted: false, na: false }, 'zero stays a value');
+});
+
+// ---------------------------------------------------------------- W2.2: atomic row Omit / unomit
+
+test('W2.2: a confirmed Omit is exactly one atomic RPC; no client recompute; refresh, CTA and summary follow', async () => {
+  const store = new Store();
+  store.raw = [
+    { instance: 'r1', branch: 'mass', value: 10, omitted: false, na: false },
+    { instance: 'r1', branch: 'mass', value: 5, omitted: false, na: false },
+    { instance: 'r2', branch: 'mass', value: 7, omitted: false, na: false },
+  ];
+  const views: { derived?: Record<'mass' | 'volume', DerivedAnswer> } = {};
+  let persists = 0;
+  const outcome = await m.runB7WasteOmitPersistence({
+    persist: async () => { persists += 1; return rpcVia(store, 'r1', 'mass', true)(); },
+    refresh: refreshOnly(store, views),
+    summarize: async () => { store.calls.push('summary'); return true; },
+  });
+  assert.deepEqual(outcome, { kind: 'saved', syncFailed: false, summaryFailed: false });
+  assert.equal(persists, 1, 'exactly one RPC');
+  assert.deepEqual(store.calls, ['rowOmitRpc', 'refreshDerived', 'cta', 'summary']);
+  assert.equal(store.calls.includes('recompute'), false, 'no second (client) recompute');
+  assert.equal(store.serverRecomputes, 1, 'the RPC recomputed once');
+  assert.deepEqual(views.derived?.mass, { value: 22, omitted: true, na: false }, 'authoritative derived answers refreshed');
+  // Confirmed unomit: same shape; the protection is released only by the persisted state.
+  store.calls = [];
+  const unomit = await m.runB7WasteOmitPersistence({
+    persist: rpcVia(store, 'r1', 'mass', false),
+    refresh: refreshOnly(store, views),
+    summarize: async () => true,
+  });
+  assert.deepEqual(unomit, { kind: 'saved', syncFailed: false, summaryFailed: false });
+  assert.deepEqual(store.calls, ['rowOmitRpc', 'refreshDerived', 'cta']);
+  assert.deepEqual(views.derived?.mass, { value: 22, omitted: false, na: false });
+});
+
+test('W2.2: only data === true without error confirms; error, false, null, malformed responses and thrown requests are unconfirmed', async () => {
+  const responses: Array<[string, () => Promise<{ data: unknown; error: unknown }>]> = [
+    ['error', async () => ({ data: null, error: { message: 'permission denied', code: '42501' } })],
+    ['error with true data', async () => ({ data: true, error: { message: 'x' } })],
+    ['false', async () => ({ data: false, error: null })],
+    ['null', async () => ({ data: null, error: null })],
+    ['undefined', async () => ({ data: undefined, error: undefined })],
+    ['string "true"', async () => ({ data: 'true', error: null })],
+    ['number 1', async () => ({ data: 1, error: null })],
+    ['array', async () => ({ data: [true], error: null })],
+    ['object', async () => ({ data: { ok: true }, error: null })],
+    ['null response', async () => null as unknown as { data: unknown; error: unknown }],
+    ['non-object response', async () => 'ok' as unknown as { data: unknown; error: unknown }],
+    ['thrown request', async () => { throw new Error('Failed to fetch'); }],
+    ['rejected request', () => Promise.reject(new Error('aborted'))],
+  ];
+  for (const [label, persist] of responses) {
+    const calls: string[] = [];
+    const outcome = await m.runB7WasteOmitPersistence({
+      persist: async () => { calls.push('rpc'); return persist(); },
+      refresh: async () => { calls.push('refresh'); return true; },
+      summarize: async () => { calls.push('summary'); return true; },
+    });
+    assert.deepEqual(outcome, { kind: 'unconfirmed' }, label);
+    assert.deepEqual(calls, ['rpc'], `${label}: one attempt, never retried, nothing refreshed or summarized`);
+  }
+  assert.equal(m.b7WasteRowOmitConfirmed({ data: true, error: null }), true);
+  assert.equal(m.b7WasteRowOmitConfirmed({ data: true }), true);
+  assert.equal(m.b7WasteRowOmitConfirmed({ data: true, error: false }), false, 'any error value refuses confirmation');
+});
+
+test('W2.2: a committed transaction whose response is lost stays unconfirmed; Retry confirms it without replaying the mutation', async () => {
+  const store = new Store();
+  store.raw = [
+    { instance: 'r1', branch: 'mass', value: 40, omitted: true, na: false },
+    { instance: 'r1', branch: 'mass', value: 60, omitted: true, na: false },
+    { instance: 'r2', branch: 'volume', value: 3, omitted: false, na: false },
+  ];
+  store.serverRecompute();
+  // Unomit commits server-side, but the client never receives the response.
+  const outcome = await m.runB7WasteOmitPersistence({
+    persist: async () => { store.rowOmitRpc('r1', 'mass', false); throw new Error('connection reset'); },
+    refresh: async () => { throw new Error('must not refresh'); },
+    summarize: async () => { throw new Error('must not summarize'); },
+  });
+  assert.deepEqual(outcome, { kind: 'unconfirmed' });
+  // The client reverts the row to its previous confirmed (Omitted) state and conceals it: never revealed.
+  const local = row({ unit: 't', isOmitted: true, omittedBranches: { mass: true, volume: false } });
+  assert.equal(present({ branch: 'mass', rows: [local], unsynchronized: true }), 'omitted', 'the uncertain unomit never reveals');
+  assert.equal(m.b7WasteUnconfirmedBranch('t'), 'mass', 'row concealment marker');
+  // Retry: authoritative raw read, server recompute, refresh; the RPC is never called again.
+  store.calls = [];
+  const io = retryIo(store);
+  const retried = await m.runB7WasteRetry(io);
+  assert.deepEqual(retried, { rawConfirmed: true, synced: true, summarized: true });
+  assert.deepEqual(m.b7WasteMarkersAfterRetry(retried), { syncError: false, recovery: false });
+  assert.deepEqual(Object.fromEntries(io.applied[0]), {}, 'confirmed: r1 is no longer Omitted');
+  assert.equal(store.calls.includes('rowOmitRpc'), false, 'the original unomit is never replayed');
+  assert.deepEqual(store.derived.mass, { value: 100, omitted: false, na: false });
+  const patched = { ...local, ...m.b7WasteRowOmittedPatch(local, io.applied[0].get('r1') ?? m.NO_OMITTED_BRANCHES) };
+  assert.equal(present({ branch: 'mass', rows: [patched] }), 'value', 'revealed only after the authoritative read');
+});
+
+test('W2.2: a rolled-back RPC is still handled as unconfirmed (the client cannot tell); recovery, then Retry confirms nothing changed', async () => {
+  const store = new Store();
+  store.raw = [{ instance: 'r1', branch: 'mass', value: 10, omitted: false, na: false }];
+  store.serverRecompute();
+  store.fail.add('rowOmitRpc');
+  const outcome = await m.runB7WasteOmitPersistence({
+    persist: rpcVia(store, 'r1', 'mass', true),
+    refresh: refreshOnly(store),
+    summarize: async () => true,
+  });
+  assert.deepEqual(outcome, { kind: 'unconfirmed' });
+  assert.deepEqual(store.raw[0], { instance: 'r1', branch: 'mass', value: 10, omitted: false, na: false }, 'all or nothing');
+  assert.deepEqual(store.calls, ['rowOmitRpc'], 'no refresh after an unconfirmed outcome');
+  store.fail.clear();
+  const retried = await m.runB7WasteRetry(retryIo(store));
+  assert.equal(retried.rawConfirmed, true);
+  assert.equal(store.derived.mass.omitted, false);
+});
+
+test('W2.2: persisted, then failed refresh / CTA / summary -- saved, with the failures reported separately', async () => {
+  for (const failing of ['refreshDerived', 'cta']) {
+    const store = new Store();
+    store.raw = [{ instance: 'r1', branch: 'mass', value: 10, omitted: false, na: false }];
+    store.fail.add(failing);
+    const outcome = await m.runB7WasteOmitPersistence({
+      persist: rpcVia(store, 'r1', 'mass', true),
+      refresh: refreshOnly(store),
+      summarize: async () => true,
+    });
+    assert.deepEqual(outcome, { kind: 'saved', syncFailed: true, summaryFailed: false }, failing);
+    assert.equal(store.raw[0].omitted, true, 'persisted raw Omit stands');
+    // The missing sibling answer became metadata-only Omitted: unknown quantity -> NULL, protected.
+    assert.deepEqual(store.derived.mass, { value: null, omitted: true, na: false }, 'server persisted the protected total');
+    assert.equal(store.calls.includes('recompute'), false, `${failing}: no client recompute`);
+    // The local row carries the confirmed branch state: protected while unsynchronized.
+    const rows = [row({ omittedBranches: m.b7WasteOmittedBranchesAfterToggle({ unit: 't' }, true) })];
+    assert.equal(present({ branch: 'mass', rows, unsynchronized: true }), 'omitted', failing);
+  }
+  const summaryFail = await m.runB7WasteOmitPersistence({
+    persist: async () => ({ data: true, error: null }),
+    refresh: async () => true,
+    summarize: async () => { throw new Error('x'); },
+  });
+  assert.deepEqual(summaryFail, { kind: 'saved', syncFailed: false, summaryFailed: true });
+  const refreshThrows = await m.runB7WasteOmitPersistence({
+    persist: async () => ({ data: true, error: null }),
+    refresh: async () => { throw new Error('x'); },
+    summarize: async () => true,
+  });
+  assert.deepEqual(refreshThrows, { kind: 'saved', syncFailed: true, summaryFailed: false });
+});
+
+test('W2.2: report A / B isolation -- an unconfirmed Omit in A never marks or releases B; queued A operations keep their order', async () => {
+  const coordinator = new commitMod.NumericCommitCoordinator();
+  const order: string[] = [];
+  let recovery: import('./b7WasteConfidentiality').B7WasteReportMarkers = {};
+  let release!: () => void;
+  const omitA = coordinator.enqueue('report-a', 'b7:waste-generated', async () => {
+    order.push('a:omit:start');
+    await new Promise<void>((resolve) => { release = resolve; });
+    const outcome = await m.runB7WasteOmitPersistence({
+      persist: async () => ({ data: null, error: { message: 'timeout' } }),
+      refresh: async () => true,
+      summarize: async () => true,
+    });
+    if (outcome.kind === 'unconfirmed') recovery = m.b7WasteMarkersWith(recovery, 'report-a', true);
+    order.push('a:omit:end');
+  });
+  const saveA = coordinator.enqueue('report-a', 'b7:waste-generated', async () => { order.push('a:save'); });
+  const omitB = coordinator.enqueue('report-b', 'b7:waste-generated', async () => {
+    const outcome = await m.runB7WasteOmitPersistence({
+      persist: async () => ({ data: true, error: null }),
+      refresh: async () => true,
+      summarize: async () => true,
+    });
+    order.push(`b:${outcome.kind}`);
+  });
+  await omitB;
+  assert.deepEqual(order, ['a:omit:start', 'b:saved']);
+  release();
+  await Promise.all([omitA, saveA]);
+  assert.deepEqual(order, ['a:omit:start', 'b:saved', 'a:omit:end', 'a:save']);
+  assert.equal(m.b7WasteMarkerFor(recovery, 'report-a'), true);
+  assert.equal(m.b7WasteMarkerFor(recovery, 'report-b'), false);
+});
+
 test('failed Retry followed by a successful Retry; Retry never replays the original mutation', async () => {
   const store = new Store();
   store.raw = [
-    { instance: 'r1', branch: 'mass', value: 40, omitted: true, na: false }, // partially persisted Omit
-    { instance: 'r1', branch: 'mass', value: 60, omitted: false, na: false },
+    { instance: 'r1', branch: 'mass', value: 40, omitted: true, na: false },
+    { instance: 'r1', branch: 'mass', value: 60, omitted: true, na: false },
     { instance: 'r2', branch: 'volume', value: 3, omitted: false, na: false },
   ];
   store.fail.add('readRawState');
@@ -307,9 +485,9 @@ test('failed Retry followed by a successful Retry; Retry never replays the origi
   assert.deepEqual(ok, { rawConfirmed: true, synced: true, summarized: true });
   assert.deepEqual(m.b7WasteMarkersAfterRetry(ok), { syncError: false, recovery: false });
   assert.deepEqual(Object.fromEntries(io.applied[0]), { r1: { mass: true, volume: false } }, 'local rows reconciled from the authoritative raw state');
-  assert.ok(!store.calls.includes('omitWrite'), 'the original Omit is never replayed');
-  // The stored total is the non-Omitted partial sum -- protected again by its derived flag.
-  assert.deepEqual(store.derived.mass, { value: 60, omitted: true, na: false }, 'derived Mass protected again');
+  assert.ok(!store.calls.includes('rowOmitRpc'), 'the original Omit is never replayed');
+  assert.deepEqual(store.calls.filter((call) => call === 'recompute'), ['recompute'], 'one server recompute');
+  assert.deepEqual(store.derived.mass, { value: 100, omitted: true, na: false }, 'derived Mass protected by the server');
   assert.deepEqual(store.derived.volume, { value: 3, omitted: false, na: false }, 'Volume independent');
   // Summary failure keeps recovery even when totals synchronized.
   const summaryFails = await m.runB7WasteRetry(retryIo(store, { summarize: async () => false }));
@@ -326,11 +504,12 @@ test('N/A preservation: Retry never recomputes through confirmed (or unknown) ta
   const result = await m.runB7WasteRetry(retryIo(store, { tableNa: () => true }));
   assert.equal(result.synced, true);
   assert.ok(store.calls.includes('refreshOnly'));
-  assert.ok(!store.calls.includes('recompute') && !store.calls.includes('writeDerived'));
-  assert.equal(store.derived.mass.na, true, 'table N/A preserved (the recompute would have stripped it)');
+  assert.ok(!store.calls.includes('recompute'), 'refresh only');
+  assert.equal(store.serverRecomputes, 0);
+  assert.equal(store.derived.mass.na, true, 'table N/A preserved');
 });
 
-test('confirmed deletion followed by a synchronization failure stays deleted and is recoverable', async () => {
+test('ordinary saves, clears, unit changes and confirmed deletion: one existing server recompute, no client derived write', async () => {
   const store = new Store();
   store.raw = [
     { instance: 'r1', branch: 'mass', value: 4, omitted: true, na: false },
@@ -338,15 +517,32 @@ test('confirmed deletion followed by a synchronization failure stays deleted and
   ];
   store.fail.add('cta');
   const result = await waste.runB7RowDelete('r1', {
-    deleteInstance: async (instance) => { store.raw = store.raw.filter((r) => r.instance !== instance); return true; },
+    deleteInstance: async (instance) => { store.calls.push('delete'); store.raw = store.raw.filter((r) => r.instance !== instance); return true; },
     recompute: synchronize(store, {}),
   });
   assert.deepEqual(result, { kind: 'deleted', syncFailed: true });
+  assert.deepEqual(store.calls, ['delete', 'recompute', 'refreshDerived', 'cta'], 'raw mutation -> one recompute -> refresh -> CTA');
   assert.equal(store.raw.some((r) => r.instance === 'r1'), false, 'the deletion stays confirmed');
+  assert.deepEqual(store.derived.mass, { value: 6, omitted: false, na: false }, 'no Omitted input left: the server released Mass');
   store.fail.clear();
   const retried = await m.runB7WasteRetry(retryIo(store));
   assert.deepEqual(m.b7WasteMarkersAfterRetry(retried), { syncError: false, recovery: false });
-  assert.deepEqual(store.derived.mass, { value: 6, omitted: false, na: false }, 'no Omitted input left: Mass disclosed again');
+  // A quantity save through the field commit: exactly one recompute after the raw write.
+  store.calls = [];
+  const saved = await waste.runB7FieldCommit(
+    { instanceId: 'r2', unit: 't', diverted: { text: '6', unit: 't' }, disposal: null, issue: null },
+    'diverted',
+    '8',
+    {
+      ensureInstance: async () => 'r2',
+      save: async () => { store.calls.push('save'); store.raw[0].value = 8; return true; },
+      clear: async () => { store.calls.push('clear'); return true; },
+      recompute: synchronize(store, {}),
+    },
+  );
+  assert.equal(saved.kind, 'saved');
+  assert.deepEqual(store.calls, ['save', 'recompute', 'refreshDerived', 'cta']);
+  assert.deepEqual(store.derived.mass, { value: 8, omitted: false, na: false });
 });
 
 // ---------------------------------------------------------------- queued operations / report isolation
@@ -395,21 +591,78 @@ const between = (start: string, end: string) => {
   return CLIENT.slice(i, j);
 };
 
-test('client: the derived-state writer fails closed on raw read errors and only runs on the Waste chain', () => {
-  const writer = between('const syncB7DerivedTotalsOmittedState = useCallback(', 'const saveB7WasteGeneratedTableNa = useCallback(');
-  assert.ok(writer.includes('return runB7WasteDerivedOmittedSync({'));
-  assert.ok(writer.includes("if (error || !Array.isArray(data)) {"), 'failed reads return null / failure');
-  // Call sites: the chained recompute helper and the chained reconciliation operation only.
-  const calls = CLIENT.split('await syncB7DerivedTotalsOmittedState()').length - 1;
-  assert.equal(calls, 2);
-  const effect = between('// W1: derived-Omitted reconciliation of the loaded Waste table.', '// P5A.2b: Materials rows from the persisted answers');
-  assert.ok(effect.includes('trackB7IconOperation(targetReportId, B7_WASTE_GENERATED_CHAIN_ID, numericCommitCoordinator.enqueue(targetReportId, B7_WASTE_GENERATED_CHAIN_ID, async () => {'));
-  assert.ok(effect.indexOf('await syncB7DerivedTotalsOmittedState()') > effect.indexOf('numericCommitCoordinator.enqueue('));
-  assert.doesNotMatch(effect, /\bwhile\s*\(|\bdo\s*\{/, 'no autonomous loop');
-  assert.ok(effect.includes('if (b7WasteReconcileSignatureRef.current === signature) return;'));
-  assert.ok(effect.includes('b7WasteTableNaRef.current.na'));
-  assert.ok(CLIENT.includes("const B7_WASTE_CHAIN_ID = B7_WASTE_GENERATED_CHAIN_ID;"));
-  assert.ok(CLIENT.includes("const B7_WASTE_GENERATED_CHAIN_ID = 'b7:waste-generated';"));
+test('W2.2 client: no client derived-Omitted writer, no reconciliation effect, no obsolete adapter remains', () => {
+  for (const removed of [
+    'syncB7DerivedTotalsOmittedState', 'runB7WasteDerivedOmittedSync', 'persistB7WasteRowOmit', 'createB7WasteRowOmitIo',
+    'B7WasteRowOmitClient', 'b7WasteTableNaPersistAllowed', 'reconcileDerivedState', 'b7WasteReconcileSignatureRef',
+    '// W1: derived-Omitted reconciliation of the loaded Waste table.',
+  ]) {
+    assert.equal(CLIENT.includes(removed), false, removed);
+  }
+  for (const removed of ['persistB7WasteRowOmit', 'createB7WasteRowOmitIo', 'runB7WasteDerivedOmittedSync', 'b7WasteTableNaPersistAllowed']) {
+    assert.equal(removed in m, false, `lib export ${removed} removed`);
+  }
+  // The recompute helper: one server recompute, then the authoritative refreshes -- no derived write.
+  const recompute = between('const recalculateAndRefreshB7Totals = useCallback(', 'const ensureB7RowInstanceId = useCallback(');
+  assert.equal(recompute.split('await recalculateB7WasteTotals()').length - 1, 1);
+  assert.ok(recompute.indexOf('await recalculateB7WasteTotals()') < recompute.indexOf('await refreshB7DerivedTotalsAnswers()'));
+  assert.ok(recompute.indexOf('await refreshB7DerivedTotalsAnswers()') < recompute.indexOf('await refreshCta(targetReportId)'));
+  assert.doesNotMatch(recompute, /\.update\(|omitted_sensitive|resolveB7WasteCatalogueOf/);
+  // One recompute RPC call site and one row Omit RPC call site in the client.
+  assert.equal(CLIENT.split("rpc('recalculate_b7_waste_totals'").length - 1, 1);
+  assert.equal(CLIENT.split("rpc('save_b7_waste_row_omitted'").length - 1, 1);
+});
+
+test('W2.2 client: healthy hydration initiates no Omitted write or recompute', () => {
+  const hydration = between('const hydrateB7Rows = async', 'void hydrateB7Rows();');
+  assert.doesNotMatch(hydration, /\.rpc\(|\.update\(|\.insert\(|recalculate|enqueue\(|save_b7_waste_row_omitted/);
+  // Nothing between the Waste hydration effect and the Materials hydration schedules Waste work.
+  const afterHydration = between('void hydrateB7Rows();', '// P5A.2b: Materials rows from the persisted answers');
+  assert.doesNotMatch(afterHydration, /enqueue\(|recalculate|\.rpc\(|useEffect\(/);
+  // The loaded-mismatch condition is read-only: it only offers the existing Retry.
+  const mismatch = between('const b7WasteOmittedMismatch = b7WasteReady', '// CTA.3: fixed 16px icon slot');
+  assert.ok(mismatch.includes('&& !b7TableNaActive'), 'never through table N/A');
+  assert.ok(mismatch.includes('&& !b7WastePending'), 'never while a Waste operation is pending');
+  assert.ok(mismatch.includes('b7WasteDerivedOmittedFor(branch) !== b7WasteRowsProtectBranch(b7WasteDraftRows, branch)'));
+  assert.doesNotMatch(mismatch, /enqueue|rpc|set[A-Z]|recalculate|retryB7WasteSync\(/, 'no write, no state change, no automatic Retry');
+  assert.ok(CLIENT.includes('{reportId && (b7WasteRecoveryActive || b7WasteSyncErrorActive || b7WasteOmittedMismatch) ? ('), 'existing Retry banner');
+  assert.ok(CLIENT.includes('{b7WasteRecoveryActive || !b7WasteSyncErrorActive ? B7_WASTE_RECOVERY_MESSAGE : B7_WASTE_SYNC_RETRY_MESSAGE}'));
+  assert.equal(CLIENT.split('onClick={retryB7WasteSync}').length - 1, 1, 'Retry stays explicit');
+  // A loaded mismatch stays protected by either side meanwhile.
+  assert.equal(present({ branch: 'mass', rows: [row({ omittedBranches: { mass: true, volume: false } })], derivedOmitted: false }), 'omitted');
+  assert.equal(present({ branch: 'mass', rows: [row({})], derivedOmitted: true }), 'omitted');
+});
+
+test('W2.2 client: the row Omit toggle plans first, calls the atomic RPC once with the planned request and never recomputes', () => {
+  const persist = between('const persistB7RowOmitted = async (targetReportId: string, request: B7WasteRowOmitRequest) => {', '// P5A.1: on the Waste chain; acts on the row as it is when it runs.');
+  assert.ok(persist.includes(`supabase.rpc('save_b7_waste_row_omitted', {
+        p_report_id: targetReportId,
+        p_repeatable_instance_id: request.instanceId,
+        p_unit: request.unit,
+        p_set_omitted: request.setOmitted,
+      })`), 'report, repeatable instance, unit and requested state');
+  assert.ok(persist.includes('return { data, error: rpcError };'), 'the raw response; confirmation is decided by the shared helper');
+  assert.doesNotMatch(persist, /\.from\(|\.update\(|\.insert\(|\.select\(/, 'no separate raw reads or writes');
+  const toggle = between('const toggleB7RowOmitted = (requestedRow: B7WasteDraftRow, nextOmitted: boolean) => enqueueB7Waste(', '// --- P5A.2b Relevant Materials');
+  const plan = toggle.indexOf('const plan = planB7WasteRowOmit({');
+  const refused = toggle.indexOf("if (plan.kind === 'refused') {");
+  assert.ok(plan >= 0 && refused > plan);
+  assert.ok(refused < toggle.indexOf('setB7WasteDraftRows('), 'refusal before any optimistic change');
+  assert.ok(refused < toggle.indexOf('saveB7WasteGeneratedTableNa(false)'), 'and before N/A removal');
+  assert.ok(toggle.includes('if (nextOmitted) {\n          setB7WasteDraftRows((prev) =>'), 'only Omit is optimistic');
+  assert.ok(toggle.includes('persist: () => persistB7RowOmitted(targetReportId, request),'));
+  assert.ok(toggle.includes('refresh: () => refreshB7WasteTotalsFor(targetReportId),'), 'refresh only');
+  assert.ok(toggle.includes('summarize: () => syncB7WasteOmittedSummaryFor(targetReportId),'));
+  assert.doesNotMatch(toggle, /recalculateAndRefreshB7Totals|recalculateB7WasteTotals/, 'no second recompute');
+  assert.equal(CLIENT.split('persistB7RowOmitted(').length - 1, 1, 'one call site');
+  assert.ok(toggle.includes('isOmitted: nextOmitted,'), 'the confirmed state is applied only after persistence');
+  assert.doesNotMatch(toggle, /isOmitted: !nextOmitted/);
+  // Unconfirmed: previous state, row concealment, report-keyed recovery -- before any confirmed-state patch.
+  const unconfirmed = toggle.indexOf("if (outcome.kind === 'unconfirmed') {");
+  assert.ok(unconfirmed >= 0 && unconfirmed < toggle.indexOf('isOmitted: nextOmitted,'));
+  const helper = between('const refreshB7WasteTotalsFor = async (targetReportId: string): Promise<boolean> => {', '// W1: explicit Retry on the Waste chain');
+  assert.ok(helper.includes('await refreshB7DerivedTotalsAnswers()') && helper.includes('await refreshCta(targetReportId)'));
+  assert.doesNotMatch(helper, /recalculate/);
 });
 
 test('client: Retry runs on the Waste chain with authoritative data and never recomputes through table N/A', () => {
@@ -449,10 +702,7 @@ test('flag consistency: boolean true and the string "true" are Omitted flags; no
   for (const flag of [false, 'false', 'TRUE', 'True', 1, 'yes', null, undefined, {}]) assert.equal(m.isB7OmittedFlag(flag), false, String(flag));
 });
 
-test('client: Waste hydration, the derived refresh and the writer recognize both flag spellings (as the export)', () => {
-  const writer = between('const syncB7DerivedTotalsOmittedState = useCallback(', 'const saveB7WasteGeneratedTableNa = useCallback(');
-  assert.equal(writer.split(".eq('value_jsonb->>omitted_sensitive', 'true')").length - 1, 1, 'one shared raw branch read');
-  assert.doesNotMatch(writer, /\.contains\('value_jsonb', \{ omitted_sensitive: true \}\)/);
+test('client: Waste hydration and the derived refresh recognize both flag spellings (as the export)', () => {
   const hydration = between('const hydrateB7Rows = async', 'void hydrateB7Rows();');
   assert.ok(hydration.includes('isOmitted: isB7OmittedFlag(answer?.value_jsonb?.omitted_sensitive),'));
   assert.doesNotMatch(hydration, /omitted_sensitive === true/);
@@ -592,98 +842,7 @@ test('W1c catalogue: complete and unambiguous mappings only', () => {
   assert.equal(m.resolveB7WasteCatalogue([], SPEC), null);
 });
 
-type DerivedRow = { id: string; question_id: string; value_jsonb: Record<string, unknown> };
-const writerIo = (catalogue: ReturnType<typeof m.resolveB7WasteCatalogue>, opts: { omittedRaw?: string[]; derived?: DerivedRow[]; failRaw?: boolean; failDerived?: boolean } = {}) => {
-  const log = { rawReads: [] as string[][], derivedReads: 0, writes: [] as Array<{ id: string; json: Record<string, unknown> }> };
-  const derived = opts.derived ?? [];
-  return {
-    log,
-    derived,
-    io: {
-      catalogue,
-      branchHasOmittedInput: async (ids: string[]) => {
-        log.rawReads.push(ids);
-        if (opts.failRaw) return null;
-        return ids.some((id) => (opts.omittedRaw ?? []).includes(id));
-      },
-      readDerived: async () => {
-        log.derivedReads += 1;
-        return opts.failDerived ? null : derived.map((row) => ({ ...row, value_jsonb: { ...row.value_jsonb } }));
-      },
-      updateDerived: async (id: string, json: Record<string, unknown>) => {
-        log.writes.push({ id, json });
-        const row = derived.find((r) => r.id === id);
-        if (row) row.value_jsonb = json;
-        return true;
-      },
-    },
-  };
-};
-const storedDerived = (): DerivedRow[] => [
-  { id: 'a-haz-mass', question_id: 'q-HAZ_MASS', value_jsonb: { derived: true, omitted_sensitive: true } },
-  { id: 'a-total-mass', question_id: 'q-TOTAL_MASS', value_jsonb: { derived: true, omitted_sensitive: true } },
-  { id: 'a-total-vol', question_id: 'q-TOTAL_VOL', value_jsonb: { derived: true } },
-];
-
-test('W1c Copilot reproduction: a missing WasteDivertedToRecycleOrReuseMass mapping fails without clearing stored derived Omitted flags', async () => {
-  // The Omitted raw input is the (unmapped) diverted Mass answer; only its sibling resolves.
-  const partial = without('DIV_MASS');
-  // Previous behaviour (lenient filter of the loaded questions): the branch check
-  // ran on the sibling only, found nothing and CLEARED the stored flags.
-  const lenient = {
-    massRawIds: partial.filter((e) => SPEC.massRaw.includes(e.datapointId)).map((e) => e.questionId),
-    volumeRawIds: partial.filter((e) => SPEC.volumeRaw.includes(e.datapointId)).map((e) => e.questionId),
-    massDerivedIds: partial.filter((e) => SPEC.massDerived.includes(e.datapointId)).map((e) => e.questionId),
-    volumeDerivedIds: partial.filter((e) => SPEC.volumeDerived.includes(e.datapointId)).map((e) => e.questionId),
-  };
-  const legacy = writerIo(lenient, { omittedRaw: ['q-DIV_MASS'], derived: storedDerived() });
-  assert.equal(await m.runB7WasteDerivedOmittedSync(legacy.io), true, 'legacy: reported success');
-  assert.equal(legacy.derived[0].value_jsonb.omitted_sensitive, undefined, 'legacy: stored Omitted flag cleared');
-  // W1c: the incomplete catalogue is rejected -- failure, no read, no write.
-  const fixed = writerIo(m.resolveB7WasteCatalogue(partial, SPEC), { omittedRaw: ['q-DIV_MASS'], derived: storedDerived() });
-  assert.equal(await m.runB7WasteDerivedOmittedSync(fixed.io), false);
-  assert.deepEqual(fixed.log, { rawReads: [], derivedReads: 0, writes: [] });
-  assert.equal(fixed.derived[0].value_jsonb.omitted_sensitive, true, 'stored flag preserved');
-  // Ambiguous metadata: same outcome.
-  const ambiguous = writerIo(m.resolveB7WasteCatalogue([...FULL, { questionId: 'q-x', datapointId: 'TOTAL_MASS' }], SPEC), { derived: storedDerived() });
-  assert.equal(await m.runB7WasteDerivedOmittedSync(ambiguous.io), false);
-  assert.deepEqual(ambiguous.log.writes, []);
-});
-
-test('W1c writer: failed reads write nothing; ordinary reconciliation is unchanged', async () => {
-  const catalogue = m.resolveB7WasteCatalogue(FULL, SPEC);
-  for (const fail of [{ failRaw: true }, { failDerived: true }]) {
-    const run = writerIo(catalogue, { ...fail, derived: storedDerived() });
-    assert.equal(await m.runB7WasteDerivedOmittedSync(run.io), false, JSON.stringify(fail));
-    assert.deepEqual(run.log.writes, []);
-  }
-  // Mass raw Omitted (via the disposal question), Volume none: Mass protected, Volume released.
-  const ok = writerIo(catalogue, {
-    omittedRaw: ['q-DISP_MASS'],
-    derived: [
-      { id: 'a-haz-mass', question_id: 'q-HAZ_MASS', value_jsonb: { derived: true, na: true } },
-      { id: 'a-total-mass', question_id: 'q-TOTAL_MASS', value_jsonb: { derived: true, omitted_sensitive: true } },
-      { id: 'a-total-vol', question_id: 'q-TOTAL_VOL', value_jsonb: { derived: true, omitted_sensitive: true } },
-    ],
-  });
-  assert.equal(await m.runB7WasteDerivedOmittedSync(ok.io), true);
-  assert.deepEqual(ok.log.rawReads, [['q-DIV_MASS', 'q-DISP_MASS'], ['q-DIV_VOL', 'q-DISP_VOL']], 'both raw questions of each branch');
-  assert.deepEqual(ok.log.writes, [
-    { id: 'a-haz-mass', json: { derived: true, omitted_sensitive: true } },
-    { id: 'a-total-vol', json: { derived: true } },
-  ], 'only changed rows are written; na removed when protected');
-  // Idempotent: a second run writes nothing.
-  const again = writerIo(catalogue, { omittedRaw: ['q-DISP_MASS'], derived: ok.derived });
-  assert.equal(await m.runB7WasteDerivedOmittedSync(again.io), true);
-  assert.deepEqual(again.log.writes, []);
-});
-
-test('W1c client: incomplete metadata blocks the writer, the stripping recompute and an authoritative Retry read', async () => {
-  const writer = between('const syncB7DerivedTotalsOmittedState = useCallback(', 'const saveB7WasteGeneratedTableNa = useCallback(');
-  assert.ok(writer.includes('catalogue: resolveB7WasteCatalogueOf('));
-  const recompute = between('const recalculateAndRefreshB7Totals = useCallback(', 'const ensureB7RowInstanceId = useCallback(');
-  const gate = recompute.indexOf('if (!resolveB7WasteCatalogueOf(');
-  assert.ok(gate >= 0 && gate < recompute.indexOf('await recalculateB7WasteTotals()'), 'no recompute without a complete catalogue');
+test('W1c client: incomplete metadata blocks an authoritative Retry read; the resolver requires every Waste datapoint', async () => {
   const read = between('const readB7WasteRawOmittedStateFor = async', 'const applyB7WasteRawOmittedStateFor');
   assert.ok(read.includes('if (!catalogue) return null;'));
   assert.ok(read.indexOf('if (!catalogue) return null;') < read.indexOf('createSupabaseBrowserClient()'));
@@ -692,7 +851,9 @@ test('W1c client: incomplete metadata blocks the writer, the stripping recompute
   const result = await m.runB7WasteRetry(retryIo(store, { readRawState: async () => null }));
   assert.deepEqual(m.b7WasteMarkersAfterRetry(result), { syncError: true, recovery: true });
   assert.deepEqual(store.calls, [], 'nothing recomputed / written');
-  // The resolver requires all four raw and six derived datapoints of the client.
+  // The UI policy guard of the row Omit needs the complete catalogue too.
+  const toggle = between('const toggleB7RowOmitted = (requestedRow: B7WasteDraftRow, nextOmitted: boolean) => enqueueB7Waste(', '// --- P5A.2b Relevant Materials');
+  assert.ok(toggle.includes('catalogue: resolveB7WasteCatalogueOf('));
   const resolver = between('const resolveB7WasteCatalogueOf = (', 'const B3_DERIVED_RECOMPUTE_TRIGGER_DATAPOINT_IDS');
   for (const name of ['B7_DIVERTED_MASS_DATAPOINT_ID', 'B7_DISPOSAL_MASS_DATAPOINT_ID', 'B7_DIVERTED_VOLUME_DATAPOINT_ID', 'B7_DISPOSAL_VOLUME_DATAPOINT_ID',
     'B7_TOTAL_HAZARDOUS_MASS_DATAPOINT_ID', 'B7_TOTAL_NONHAZARDOUS_MASS_DATAPOINT_ID', 'B7_TOTAL_MASS_DATAPOINT_ID',
@@ -744,178 +905,118 @@ test('W1c client: recovery is keyed by report and a Retry settles only its own r
   assert.ok(CLIENT.includes('const b7WasteRecoveryActive = b7WasteMarkerFor(b7WasteRecoveryByReport, reportId);'));
 });
 
-// ---------------------------------------------------------------- W1d: guarded Omit / unomit persistence
+// ---------------------------------------------------------------- W2.2: guarded row Omit / unomit plan
 
-type RawRow = { id: string; question_id: string; value_jsonb: Record<string, unknown> };
-const rowOmitIo = (rows: RawRow[], opts: { failRead?: boolean; failWriteAt?: number } = {}) => {
-  const log = { reads: 0, updates: [] as string[], inserts: [] as string[] };
-  let writes = 0;
-  const write = () => {
-    writes += 1;
-    if (opts.failWriteAt === writes) throw new Error('write failed');
-  };
-  return {
-    log,
-    rows,
-    io: {
-      readExisting: async (questionIds: string[]) => {
-        log.reads += 1;
-        if (opts.failRead) throw new Error('read failed');
-        return rows.filter((r) => questionIds.includes(r.question_id)).map((r) => ({ ...r, value_jsonb: { ...r.value_jsonb } }));
-      },
-      update: async (answerId: string, valueJsonb: Record<string, unknown>) => {
-        write();
-        log.updates.push(answerId);
-        const row = rows.find((r) => r.id === answerId);
-        if (row) row.value_jsonb = valueJsonb;
-      },
-      insert: async (questionId: string, valueJsonb: Record<string, unknown>) => {
-        write();
-        log.inserts.push(questionId);
-        rows.push({ id: `new-${questionId}`, question_id: questionId, value_jsonb: valueJsonb });
-      },
-    },
-  };
-};
-const omittedMassRow = (): RawRow[] => [
-  { id: 'a-div-mass', question_id: 'q-DIV_MASS', value_jsonb: { omitted_sensitive: true, source: 'user' } },
-  { id: 'a-disp-mass', question_id: 'q-DISP_MASS', value_jsonb: { omitted_sensitive: 'true', source: 'user' } },
-];
-const allowAll = () => true;
-
-test('W1d Copilot reproduction: unomit with one of two Mass raw questions in the catalogue is refused and never reveals the row', async () => {
-  const partial = without('DISP_MASS');
-  // Previous behaviour (lenient branch question list): only the mapped answer was
-  // cleared, success was reported and the row was revealed with the other answer Omitted.
-  const lenient = { massRawIds: ['q-DIV_MASS'], volumeRawIds: ['q-DIV_VOL', 'q-DISP_VOL'], massDerivedIds: [], volumeDerivedIds: [] };
-  const legacy = rowOmitIo(omittedMassRow());
-  const legacyResult = await m.persistB7WasteRowOmit({ catalogue: lenient, instanceId: 'r1', unit: 't', nextOmitted: false, allowsOmit: allowAll }, legacy.io);
-  assert.deepEqual(legacyResult, { kind: 'persisted' }, 'legacy: reported success');
-  assert.equal(m.isB7OmittedFlag(legacy.rows[1].value_jsonb.omitted_sensitive), true, 'legacy: an Omitted answer remained');
-
-  // W1d: the resolver rejects the partial catalogue; nothing is read or written.
-  const fixed = rowOmitIo(omittedMassRow());
-  const outcome = await m.runB7WasteOmitPersistence({
-    persist: () => m.persistB7WasteRowOmit({ catalogue: m.resolveB7WasteCatalogue(partial, SPEC), instanceId: 'r1', unit: 't', nextOmitted: false, allowsOmit: allowAll }, fixed.io),
-    synchronize: async () => { throw new Error('must not synchronize'); },
-    summarize: async () => { throw new Error('must not summarize'); },
-  });
-  assert.deepEqual(outcome, { kind: 'refused', reason: 'catalogue' });
-  assert.deepEqual(fixed.log, { reads: 0, updates: [], inserts: [] });
-  assert.deepEqual(fixed.rows, omittedMassRow(), 'persisted Omitted state untouched');
-  // The client keeps the previous confirmed state: the row stays Omitted, its branch protected.
-  const kept = row({ unit: 't', isOmitted: true, omittedBranches: { mass: true, volume: false } });
-  assert.equal(present({ branch: 'mass', rows: [kept] }), 'omitted');
-});
-
-test('W1d: every refused / no-op persistence path writes nothing and is never a confirmed success', async () => {
+test('W2.2 plan: client guards refuse before any request; the request carries the row, the normalized unit and the requested state', () => {
   const catalogue = m.resolveB7WasteCatalogue(FULL, SPEC);
-  const cases: Array<[string, Parameters<typeof m.persistB7WasteRowOmit>[0], { failRead?: boolean }]> = [
-    ['catalogue', { catalogue: null, instanceId: 'r1', unit: 't', nextOmitted: true, allowsOmit: allowAll }, {}],
-    ['instance', { catalogue, instanceId: '', unit: 't', nextOmitted: true, allowsOmit: allowAll }, {}],
-    ['instance', { catalogue, instanceId: null, unit: 't', nextOmitted: false, allowsOmit: allowAll }, {}],
-    ['branch', { catalogue, instanceId: 'r1', unit: '', nextOmitted: false, allowsOmit: allowAll }, {}],
-    ['branch', { catalogue, instanceId: 'r1', unit: 'pieces', nextOmitted: true, allowsOmit: allowAll }, {}],
-    ['policy', { catalogue, instanceId: 'r1', unit: 'kg', nextOmitted: true, allowsOmit: (id) => id !== 'q-DISP_MASS' }, {}],
-    ['read', { catalogue, instanceId: 'r1', unit: 't', nextOmitted: true, allowsOmit: allowAll }, { failRead: true }],
+  const allowAll = () => true;
+  const refusals: Array<[string, Parameters<typeof m.planB7WasteRowOmit>[0]]> = [
+    ['catalogue', { catalogue: null, instanceId: 'r1', unit: 't', nextOmitted: true, allowsOmit: allowAll }],
+    ['catalogue', { catalogue: m.resolveB7WasteCatalogue(without('DISP_MASS'), SPEC), instanceId: 'r1', unit: 't', nextOmitted: false, allowsOmit: allowAll }],
+    ['instance', { catalogue, instanceId: '', unit: 't', nextOmitted: true, allowsOmit: allowAll }],
+    ['instance', { catalogue, instanceId: null, unit: 't', nextOmitted: false, allowsOmit: allowAll }],
+    ['branch', { catalogue, instanceId: 'r1', unit: '', nextOmitted: false, allowsOmit: allowAll }],
+    ['branch', { catalogue, instanceId: 'r1', unit: 'pieces', nextOmitted: true, allowsOmit: allowAll }],
+    ['policy', { catalogue, instanceId: 'r1', unit: 'kg', nextOmitted: true, allowsOmit: (id) => id !== 'q-DISP_MASS' }],
+    ['policy', { catalogue, instanceId: 'r1', unit: 'm3', nextOmitted: true, allowsOmit: (id) => id !== 'q-DIV_VOL' }],
   ];
-  for (const [reason, input, opts] of cases) {
-    const run = rowOmitIo(omittedMassRow(), opts);
-    const outcome = await m.runB7WasteOmitPersistence({
-      persist: () => m.persistB7WasteRowOmit(input, run.io),
-      synchronize: async () => { throw new Error('must not synchronize'); },
-      summarize: async () => { throw new Error('must not summarize'); },
-    });
-    assert.deepEqual(outcome, { kind: 'refused', reason }, reason);
-    assert.deepEqual([run.log.updates, run.log.inserts], [[], []], `${reason}: no write`);
+  for (const [reason, input] of refusals) {
+    assert.deepEqual(m.planB7WasteRowOmit(input), { kind: 'refused', reason }, reason);
   }
-  // Unomit never consults the Omit policy.
-  const unomit = rowOmitIo(omittedMassRow());
-  assert.deepEqual(await m.persistB7WasteRowOmit({ catalogue, instanceId: 'r1', unit: 't', nextOmitted: false, allowsOmit: () => false }, unomit.io), { kind: 'persisted' });
+  assert.deepEqual(m.planB7WasteRowOmit({ catalogue, instanceId: ' r1 ', unit: ' KG ', nextOmitted: true, allowsOmit: allowAll }), {
+    kind: 'request', request: { instanceId: 'r1', unit: 'kg', setOmitted: true },
+  });
+  assert.deepEqual(m.planB7WasteRowOmit({ catalogue, instanceId: 'r2', unit: 'm3', nextOmitted: false, allowsOmit: () => false }), {
+    kind: 'request', request: { instanceId: 'r2', unit: 'm3', setOmitted: false },
+  }, 'unomit never consults the Omit policy');
+  // The Mass policy is irrelevant for a Volume Omit, and vice versa.
+  assert.equal(m.planB7WasteRowOmit({ catalogue, instanceId: 'r1', unit: 't', nextOmitted: true, allowsOmit: (id) => !id.endsWith('_VOL') }).kind, 'request');
 });
 
-test('W1d: complete metadata -- Omit / unomit write the whole branch; a failing write is unconfirmed', async () => {
-  const catalogue = m.resolveB7WasteCatalogue(FULL, SPEC);
-  // Unomit clears both answers (boolean and string flags); other keys are kept.
-  const unomit = rowOmitIo(omittedMassRow());
-  assert.deepEqual(await m.persistB7WasteRowOmit({ catalogue, instanceId: 'r1', unit: 'kg', nextOmitted: false, allowsOmit: allowAll }, unomit.io), { kind: 'persisted' });
-  assert.deepEqual(unomit.rows.map((r) => r.value_jsonb), [{ source: 'user' }, { source: 'user' }]);
-  // Omit updates the existing answer (removing na) and inserts the missing one of the branch.
-  const omit = rowOmitIo([{ id: 'a-div-vol', question_id: 'q-DIV_VOL', value_jsonb: { na: true } }]);
-  assert.deepEqual(await m.persistB7WasteRowOmit({ catalogue, instanceId: 'r2', unit: 'm3', nextOmitted: true, allowsOmit: allowAll }, omit.io), { kind: 'persisted' });
-  assert.deepEqual(omit.log, { reads: 1, updates: ['a-div-vol'], inserts: ['q-DISP_VOL'] });
-  assert.deepEqual(omit.rows.map((r) => r.value_jsonb), [{ omitted_sensitive: true }, { omitted_sensitive: true }]);
-  // A failing second write: unconfirmed (possibly partial), never success or refusal.
-  const partial = rowOmitIo(omittedMassRow(), { failWriteAt: 2 });
+// ---------------------------------------------------------------- W2.2: table N/A
+
+test('W2.2: table N/A activation and removal -- one RPC each, no client recompute, no reconciliation callback', async () => {
+  for (const nextNa of [true, false]) {
+    const store = new Store();
+    store.raw = [{ instance: 'r1', branch: 'mass', value: 5, omitted: !nextNa, na: !nextNa ? false : false }];
+    if (!nextNa) store.derived = { mass: { value: null, omitted: false, na: true }, volume: { value: null, omitted: false, na: true } };
+    const applied: boolean[] = [];
+    const result = await waste.runB7TableNaToggle(nextNa, {
+      persist: async (na) => { store.tableNaRpc(na); return true; },
+      applyConfirmed: (na) => { applied.push(na); },
+      refreshDerived: async () => { store.calls.push('refreshDerived'); return true; },
+      refreshProgress: async () => { store.calls.push('cta'); return true; },
+    });
+    assert.deepEqual(result, { kind: 'saved', syncFailed: false });
+    assert.deepEqual(applied, [nextNa]);
+    assert.deepEqual(store.calls, [`tableNa ${nextNa}`, 'refreshDerived', 'cta']);
+    assert.equal(store.serverRecomputes, nextNa ? 0 : 1, nextNa ? 'activation never recomputes' : 'removal: the RPC recomputed itself');
+  }
+  // Removal restores the server-derived Omitted protection without any client write.
+  const store = new Store();
+  store.raw = [{ instance: 'r1', branch: 'volume', value: 2, omitted: true, na: true }];
+  store.raw[0].omitted = false; // N/A replaced Omitted at activation
+  store.derived = { mass: { value: null, omitted: false, na: true }, volume: { value: null, omitted: false, na: true } };
+  store.tableNaRpc(false);
+  assert.deepEqual(store.derived.volume, { value: 2, omitted: false, na: false });
+});
+
+test('W2.2: confirmed N/A removal followed by an unconfirmed Omit keeps the removal; recovery and Retry follow', async () => {
+  const store = new Store();
+  store.raw = [{ instance: 'r1', branch: 'mass', value: 5, omitted: false, na: true }];
+  store.derived = { mass: { value: null, omitted: false, na: true }, volume: { value: null, omitted: false, na: true } };
+  const local = { tableNa: true, recovery: false, rowOmitted: false };
+  // Mirrors toggleB7RowOmitted under confirmed table N/A (after the user confirmed).
+  local.rowOmitted = true; // optimistic Omit hides values
+  store.tableNaRpc(false);
+  local.tableNa = false; // applyConfirmedB7TableNa(targetReportId, false)
   const outcome = await m.runB7WasteOmitPersistence({
-    persist: () => m.persistB7WasteRowOmit({ catalogue, instanceId: 'r1', unit: 't', nextOmitted: false, allowsOmit: allowAll }, partial.io),
-    synchronize: async () => true,
+    persist: async () => ({ data: false, error: null }),
+    refresh: refreshOnly(store),
     summarize: async () => true,
   });
   assert.deepEqual(outcome, { kind: 'unconfirmed' });
-  assert.deepEqual(partial.log.updates, ['a-div-mass']);
-});
-
-test('W1d client: the toggle refuses before any optimistic change; unomit reveals only after confirmation', () => {
+  local.rowOmitted = false; // previous confirmed state, with the row concealment marker
+  local.recovery = true;
+  assert.equal(local.tableNa, false, 'the persisted N/A removal is not rolled back locally');
+  assert.equal(store.derived.mass.na, false);
+  assert.equal(present({ branch: 'mass', rows: [row({ isNa: false } as B7WasteProtectionRow)], unsynchronized: local.recovery }), 'concealed');
+  // Retry now runs through the (no longer N/A) table with a server recompute.
+  const retried = await m.runB7WasteRetry(retryIo(store, { tableNa: () => local.tableNa }));
+  assert.deepEqual(m.b7WasteMarkersAfterRetry(retried), { syncError: false, recovery: false });
+  assert.ok(store.calls.includes('recompute') && !store.calls.includes('rowOmitRpc'));
+  // Client wiring of the combined path.
   const toggle = between('const toggleB7RowOmitted = (requestedRow: B7WasteDraftRow, nextOmitted: boolean) => enqueueB7Waste(', '// --- P5A.2b Relevant Materials');
-  const guard = toggle.indexOf('if (!catalogue) {');
-  assert.ok(guard >= 0 && guard < toggle.indexOf('setB7WasteDraftRows('), 'refusal before any local change');
-  assert.ok(guard < toggle.indexOf('saveB7WasteGeneratedTableNa(false)'), 'and before N/A removal');
-  assert.ok(toggle.includes('if (nextOmitted) {\n          setB7WasteDraftRows((prev) =>'), 'only Omit is optimistic');
-  assert.ok(toggle.includes("if (outcome.kind === 'refused') {"));
-  assert.ok(toggle.includes('patchB7WasteRowFor(targetReportId, row.rowId, { isOmitted: previousOmitted });'));
-  assert.ok(toggle.includes('isOmitted: nextOmitted,'), 'the confirmed state is applied only after persistence');
-  assert.doesNotMatch(toggle, /isOmitted: !nextOmitted/);
-  // The only raw Omit writer goes through the guarded production helper.
-  assert.equal(CLIENT.split('persistB7WasteRowOmit(').length - 1, 1);
-  assert.equal(CLIENT.split('persistB7RowOmitted(').length - 1, 1);
+  assert.ok(toggle.includes('if (nextOmitted && confirmedB7TableNaFor(targetReportId)) {'), 'execution-time, report-scoped confirmed table state');
+  assert.doesNotMatch(toggle, /b7TableNaActive/, 'never the render-time table state');
+  const removal = toggle.indexOf('const naSaved = await saveB7WasteGeneratedTableNa(false);');
+  const applied = toggle.indexOf('applyConfirmedB7TableNa(targetReportId, false);');
+  const rpc = toggle.indexOf('const outcome = await runB7WasteOmitPersistence({');
+  assert.ok(removal >= 0 && removal < applied && applied < rpc, 'N/A removal RPC -> applied -> atomic Omit RPC');
+  assert.equal(toggle.split('applyConfirmedB7TableNa(').length - 1, 1, 'never re-applied or rolled back');
+  assert.doesNotMatch(toggle, /saveB7WasteGeneratedTableNa\(true\)/);
+  assert.ok(toggle.includes("if (!confirmed) {"), 'the existing confirmation stays');
 });
 
-// ---------------------------------------------------------------- W1d: guarded N/A removal
-
-test('W1d: blocked N/A removal calls no RPC (no indirect recompute) and applies nothing; normal toggles unchanged', async () => {
-  const run = async (catalogue: ReturnType<typeof m.resolveB7WasteCatalogue>, nextNa: boolean) => {
-    const log = { rpc: 0, serverRecompute: 0, applied: [] as boolean[], reconcile: 0, refresh: 0, progress: 0 };
-    // Mirrors saveB7WasteGeneratedTableNa: the guard precedes the RPC, which recomputes on removal.
-    const persist = async (na: boolean) => {
-      if (!m.b7WasteTableNaPersistAllowed(na, catalogue)) return false;
-      log.rpc += 1;
-      if (!na) log.serverRecompute += 1;
-      return true;
-    };
-    const result = await waste.runB7TableNaToggle(nextNa, {
-      persist,
-      applyConfirmed: (na) => { log.applied.push(na); },
-      reconcileDerivedState: async () => { log.reconcile += 1; return true; },
-      refreshDerived: async () => { log.refresh += 1; return true; },
-      refreshProgress: async () => { log.progress += 1; return true; },
-    });
-    return { result, log };
-  };
-  const incomplete = m.resolveB7WasteCatalogue(without('DIV_MASS'), SPEC);
-  const blocked = await run(incomplete, false);
-  assert.deepEqual(blocked.result, { kind: 'failed' });
-  assert.deepEqual(blocked.log, { rpc: 0, serverRecompute: 0, applied: [], reconcile: 0, refresh: 0, progress: 0 }, 'confirmed N/A stands; nothing applied');
-  // Activation never recomputes: still permitted.
-  const activation = await run(incomplete, true);
-  assert.deepEqual(activation.result, { kind: 'saved', syncFailed: false });
-  assert.equal(activation.log.rpc, 1);
-  // Complete metadata: removal persists with exactly one (server) recompute and re-applies the derived state.
-  const removal = await run(m.resolveB7WasteCatalogue(FULL, SPEC), false);
-  assert.deepEqual(removal.result, { kind: 'saved', syncFailed: false });
-  assert.deepEqual(removal.log, { rpc: 1, serverRecompute: 1, applied: [false], reconcile: 1, refresh: 1, progress: 1 });
-});
-
-test('W1d client: both N/A removal call sites pass the guarded saveB7WasteGeneratedTableNa', () => {
+test('W2.2 client: both N/A call sites use the single table N/A RPC without a reconciliation callback; Materials unchanged otherwise', () => {
   const save = between('const saveB7WasteGeneratedTableNa = useCallback(', 'const refreshB7DerivedTotalsAnswers = useCallback(');
-  const guard = save.indexOf('if (!b7WasteTableNaPersistAllowed(nextNa, resolveB7WasteCatalogueOf(');
-  assert.ok(guard >= 0 && guard < save.indexOf("supabase.rpc('save_b7_waste_generated_table_na'"), 'guard before the RPC');
+  assert.doesNotMatch(save, /resolveB7WasteCatalogueOf|recalculate_b7_waste_totals'\)|\.update\(/);
+  assert.ok(save.includes('if (data !== true) {'), 'success only for a returned true');
   assert.equal(CLIENT.split("rpc('save_b7_waste_generated_table_na'").length - 1, 1, 'one RPC call site');
   assert.equal(CLIENT.split('saveB7WasteGeneratedTableNa(false)').length - 1, 1, 'Omit-with-N/A path');
-  assert.ok(CLIENT.includes('persist: saveB7WasteGeneratedTableNa,'), 'table N/A toggle');
   const toggle = between('const toggleB7TableNa = (nextNa: boolean) => enqueueB7Waste(', 'const b7HasOmittedRow');
+  assert.ok(toggle.includes('persist: saveB7WasteGeneratedTableNa,'));
+  assert.ok(toggle.includes('refreshDerived: refreshB7DerivedTotalsAnswers,'));
+  assert.doesNotMatch(toggle, /recalculate/, 'no separate recompute');
   assert.ok(toggle.includes("else setB7WasteFeedbackFor(targetReportId, 'table', 'row', B7_WASTE_TABLE_NA_FAILED_MESSAGE);"));
   assert.ok(CLIENT.includes("{renderNumericFeedback(b7WasteDraftId('table', 'row'))}"));
+  // Relevant Materials: same helper, same arguments minus the removed no-op.
+  assert.ok(CLIENT.includes(`        const result = await runB7TableNaToggle(nextNa, {
+          persist: saveB7RelevantMaterialsTableNa,
+          applyConfirmed: (persistedNa) => applyConfirmedB7MaterialTableNa(target, persistedNa),
+          refreshDerived: refreshB7MaterialDerivedTotalsAnswers,
+          refreshProgress: async () => (await refreshCta(target)) !== false,
+        });`));
 });
 
 // ---------------------------------------------------------------- W1d: report-keyed synchronization failures
@@ -953,194 +1054,13 @@ test('W1d client: every reader and writer of the Waste synchronization failure u
   assert.ok(CLIENT.includes('const [b7WasteSyncErrorByReport, setB7WasteSyncErrorByReport] = useState<B7WasteReportMarkers>({});'));
   const note = between('const noteB7WasteSyncFor = (targetReportId: string, syncFailed: boolean) => {', 'const noteB7WasteRecoveryFor');
   assert.ok(note.includes('setB7WasteSyncErrorByReport((prev) => b7WasteMarkersWith(prev, targetReportId, syncFailed));'));
-  assert.doesNotMatch(note, /isB7WasteReportActive|Recovery/, 'own report only; recovery untouched');
-  const effect = between('// W1: derived-Omitted reconciliation of the loaded Waste table.', '// P5A.2b: Materials rows from the persisted answers');
-  assert.ok(effect.includes('b7WasteMarkerFor(b7WasteSyncErrorByReport, reportId)'));
-  assert.ok(effect.includes('setB7WasteSyncErrorByReport((prev) => b7WasteMarkersWith(prev, targetReportId, true));'));
+  assert.doesNotMatch(note, /isB7WasteReportActive|Recovery/, 'own report only; recovery untouched (an ordinary success never clears it)');
+  // Only noteB7WasteSyncFor and the Retry write the synchronization marker.
+  assert.equal(CLIENT.split('setB7WasteSyncErrorByReport((prev)').length - 1, 2);
+  // Only the Retry can release recovery.
+  assert.equal(CLIENT.split('b7WasteMarkersWith(prev, targetReportId, markers.recovery)').length - 1, 1);
+  assert.equal(CLIENT.split('setB7WasteRecoveryByReport((prev)').length - 1, 2, 'noteB7WasteRecoveryFor and the Retry');
   assert.ok(CLIENT.includes('const b7WasteSyncErrorActive = b7WasteMarkerFor(b7WasteSyncErrorByReport, reportId);'));
   assert.ok(CLIENT.includes('const b7WasteUnsynchronized = !!reportId && (b7WasteSyncErrorActive || b7WasteRecoveryActive);'), 'totals');
   assert.ok(CLIENT.includes('      && !b7WasteSyncErrorActive\n'), 'CTA.3 icons');
-  assert.ok(CLIENT.includes('{reportId && (b7WasteRecoveryActive || b7WasteSyncErrorActive) ? ('), 'banner');
-});
-
-// ---------------------------------------------------------------- W1e: production read boundary
-
-const ANSWER_ID_1 = '7d4f3b1a-0000-4000-8000-000000000001';
-const ANSWER_ID_2 = '7d4f3b1a-0000-4000-8000-000000000002';
-
-/** A Supabase-like client: the select resolves to \`selectResult\`; writes are recorded. */
-const fakeAnswerClient = (selectResult: { data: unknown; error: unknown }) => {
-  const log = { selects: [] as Array<{ filters: string[]; questionIds: string[] }>, updates: [] as string[], inserts: [] as string[] };
-  const client: import('./b7WasteConfidentiality').B7WasteRowOmitClient = {
-    from: () => ({
-      select: () => ({
-        eq: (c1: string, v1: string) => ({
-          eq: (c2: string, v2: string) => ({
-            in: async (_c3: string, questionIds: string[]) => {
-              log.selects.push({ filters: [`${c1}=${v1}`, `${c2}=${v2}`], questionIds });
-              return selectResult;
-            },
-          }),
-        }),
-      }),
-      update: () => ({ eq: async (_c: string, id: string) => { log.updates.push(id); return { data: null, error: null }; } }),
-      insert: async (values: Record<string, unknown>) => { log.inserts.push(String(values.question_id)); return { data: null, error: null }; },
-    }),
-  };
-  return { client, log };
-};
-
-test('W1e Copilot reproduction: a raw read of { data: null, error: null } can never confirm an unomit', async () => {
-  const catalogue = m.resolveB7WasteCatalogue(FULL, SPEC);
-  const { client, log } = fakeAnswerClient({ data: null, error: null });
-  const outcome = await m.runB7WasteOmitPersistence({
-    persist: () => m.persistB7WasteRowOmit(
-      { catalogue, instanceId: 'r1', unit: 't', nextOmitted: false, allowsOmit: allowAll },
-      m.createB7WasteRowOmitIo(client, { reportId: 'report-a', instanceId: 'r1' }),
-    ),
-    synchronize: async () => { throw new Error('must not synchronize'); },
-    summarize: async () => { throw new Error('must not summarize'); },
-  });
-  assert.deepEqual(outcome, { kind: 'refused', reason: 'read' }, 'never saved');
-  assert.deepEqual([log.updates, log.inserts], [[], []], 'no database write');
-  assert.deepEqual(log.selects, [{ filters: ['report_id=report-a', 'repeatable_instance_id=r1'], questionIds: ['q-DIV_MASS', 'q-DISP_MASS'] }]);
-  // The client restores the previous confirmed state: the row stays Omitted and protected.
-  assert.equal(present({ branch: 'mass', rows: [row({ unit: 't', isOmitted: true, omittedBranches: { mass: true, volume: false } })] }), 'omitted');
-  // Other invalid shapes and errors are refusals too (Omit as well as unomit).
-  for (const selectResult of [{ data: undefined, error: null }, { data: {}, error: null }, { data: 'rows', error: null }, { data: [], error: { message: 'x' } }]) {
-    for (const nextOmitted of [false, true]) {
-      const run = fakeAnswerClient(selectResult);
-      const result = await m.persistB7WasteRowOmit(
-        { catalogue, instanceId: 'r1', unit: 'kg', nextOmitted, allowsOmit: allowAll },
-        m.createB7WasteRowOmitIo(run.client, { reportId: 'report-a', instanceId: 'r1' }),
-      );
-      assert.deepEqual(result, { kind: 'refused', reason: 'read' }, JSON.stringify(selectResult));
-      assert.deepEqual([run.log.updates, run.log.inserts], [[], []]);
-    }
-  }
-});
-
-test('W1e: a valid empty array keeps its semantics; normal Omit / unomit through the adapter is unchanged', async () => {
-  const catalogue = m.resolveB7WasteCatalogue(FULL, SPEC);
-  const persistVia = async (selectResult: { data: unknown; error: unknown }, nextOmitted: boolean, unit = 't') => {
-    const run = fakeAnswerClient(selectResult);
-    const result = await m.persistB7WasteRowOmit(
-      { catalogue, instanceId: 'r1', unit, nextOmitted, allowsOmit: allowAll },
-      m.createB7WasteRowOmitIo(run.client, { reportId: 'report-a', instanceId: 'r1' }),
-    );
-    return { result, log: run.log };
-  };
-  // Empty array: unomit has nothing to clear (no Omitted answer exists); Omit inserts the branch answers.
-  const emptyUnomit = await persistVia({ data: [], error: null }, false);
-  assert.deepEqual(emptyUnomit.result, { kind: 'persisted' });
-  assert.deepEqual([emptyUnomit.log.updates, emptyUnomit.log.inserts], [[], []]);
-  const emptyOmit = await persistVia({ data: [], error: null }, true, 'm3');
-  assert.deepEqual(emptyOmit.result, { kind: 'persisted' });
-  assert.deepEqual(emptyOmit.log.inserts, ['q-DIV_VOL', 'q-DISP_VOL']);
-  // Existing answers: both are updated (unomit and Omit).
-  const stored = { data: [
-    { id: ANSWER_ID_1, question_id: 'q-DIV_MASS', value_jsonb: { omitted_sensitive: true, source: 'user', legacy_note: 'kept' } },
-    { id: ANSWER_ID_2, question_id: 'q-DISP_MASS', value_jsonb: { omitted_sensitive: 'true' } },
-  ], error: null };
-  const unomit = await persistVia(stored, false);
-  assert.deepEqual(unomit.result, { kind: 'persisted' });
-  assert.deepEqual(unomit.log.updates, [ANSWER_ID_1, ANSWER_ID_2]);
-  const omit = await persistVia(stored, true);
-  assert.deepEqual(omit.result, { kind: 'persisted' });
-  assert.deepEqual([omit.log.updates, omit.log.inserts], [[ANSWER_ID_1, ANSWER_ID_2], []]);
-});
-
-test('W1e client: the row Omit uses the shared validating adapter (no local read normalization)', () => {
-  const persist = between('const persistB7RowOmitted = (targetReportId', '// P5A.1: on the Waste chain; acts on the row as it is when it runs.');
-  assert.ok(persist.includes('createB7WasteRowOmitIo(supabase as unknown as B7WasteRowOmitClient, { reportId: targetReportId, instanceId })'));
-  assert.doesNotMatch(persist, /data \?\? \[\]/);
-  assert.doesNotMatch(persist, /\.select\(/, 'no second read adapter');
-});
-
-// ---------------------------------------------------------------- W1f: whole-result validation at the read boundary
-
-const refusedVia = async (data: unknown, nextOmitted: boolean, unit = 't') => {
-  const catalogue = m.resolveB7WasteCatalogue(FULL, SPEC);
-  const run = fakeAnswerClient({ data, error: null });
-  const outcome = await m.runB7WasteOmitPersistence({
-    persist: () => m.persistB7WasteRowOmit(
-      { catalogue, instanceId: 'r1', unit, nextOmitted, allowsOmit: allowAll },
-      m.createB7WasteRowOmitIo(run.client, { reportId: 'report-a', instanceId: 'r1' }),
-    ),
-    synchronize: async () => { throw new Error('must not synchronize'); },
-    summarize: async () => { throw new Error('must not summarize'); },
-  });
-  return { outcome, writes: [...run.log.updates, ...run.log.inserts] };
-};
-const valid1 = { id: ANSWER_ID_1, question_id: 'q-DIV_MASS', value_jsonb: { omitted_sensitive: true } };
-
-test('W1f Copilot reproductions: an Omitted answer without an id (unomit) and [null] (Omit) are refused with zero writes', async () => {
-  const missingId = await refusedVia([{ question_id: 'q-DIV_MASS', value_jsonb: { omitted_sensitive: true } }], false);
-  assert.deepEqual(missingId, { outcome: { kind: 'refused', reason: 'read' }, writes: [] }, 'unomit never saved without writing');
-  const nullRecord = await refusedVia([null], true);
-  assert.deepEqual(nullRecord, { outcome: { kind: 'refused', reason: 'read' }, writes: [] }, 'Omit never inserts on [null]');
-});
-
-test('W1f: any invalid record rejects the whole read before any write (Omit and unomit)', async () => {
-  const invalidRecords: Array<[string, unknown]> = [
-    ['null record', null],
-    ['array record', []],
-    ['string record', 'row'],
-    ['missing id', { question_id: 'q-DISP_MASS', value_jsonb: {} }],
-    ['empty id', { id: '  ', question_id: 'q-DISP_MASS', value_jsonb: {} }],
-    ['non-uuid id', { id: 'a-disp-mass', question_id: 'q-DISP_MASS', value_jsonb: {} }],
-    ['numeric id', { id: 42, question_id: 'q-DISP_MASS', value_jsonb: {} }],
-    ['missing question id', { id: ANSWER_ID_2, value_jsonb: {} }],
-    ['foreign question id', { id: ANSWER_ID_2, question_id: 'q-DIV_VOL', value_jsonb: {} }],
-    ['unknown question id', { id: ANSWER_ID_2, question_id: 'q-unknown', value_jsonb: {} }],
-    ['null metadata', { id: ANSWER_ID_2, question_id: 'q-DISP_MASS', value_jsonb: null }],
-    ['missing metadata', { id: ANSWER_ID_2, question_id: 'q-DISP_MASS' }],
-    ['array metadata', { id: ANSWER_ID_2, question_id: 'q-DISP_MASS', value_jsonb: [] }],
-    ['malformed omitted flag', { id: ANSWER_ID_2, question_id: 'q-DISP_MASS', value_jsonb: { omitted_sensitive: 1 } }],
-    ['malformed na flag', { id: ANSWER_ID_2, question_id: 'q-DISP_MASS', value_jsonb: { na: 'yes' } }],
-  ];
-  for (const [label, invalid] of invalidRecords) {
-    for (const nextOmitted of [false, true]) {
-      // A valid record followed by an invalid one: nothing of the read is used.
-      const result = await refusedVia([valid1, invalid], nextOmitted);
-      assert.deepEqual(result, { outcome: { kind: 'refused', reason: 'read' }, writes: [] }, `${label} (${nextOmitted ? 'Omit' : 'unomit'})`);
-    }
-  }
-});
-
-test('W1f: ambiguous answer or question identities reject the whole read', async () => {
-  const duplicates: Array<[string, unknown[]]> = [
-    ['duplicate answer id', [valid1, { ...valid1, question_id: 'q-DISP_MASS' }]],
-    ['duplicate question id', [valid1, { id: ANSWER_ID_2, question_id: 'q-DIV_MASS', value_jsonb: {} }]],
-    ['identical records', [valid1, valid1]],
-  ];
-  for (const [label, data] of duplicates) {
-    for (const nextOmitted of [false, true]) {
-      assert.deepEqual(await refusedVia(data, nextOmitted), { outcome: { kind: 'refused', reason: 'read' }, writes: [] }, label);
-    }
-  }
-});
-
-test('W1f: valid legacy and unknown metadata are accepted unchanged; the empty array keeps its semantics', async () => {
-  const catalogue = m.resolveB7WasteCatalogue(FULL, SPEC);
-  const legacy = [
-    { id: ANSWER_ID_1, question_id: 'q-DIV_MASS', value_jsonb: { omitted_sensitive: 'true', na: 'false', source: 'company_profile', custom: { nested: [1] } } },
-    { id: ANSWER_ID_2.toUpperCase(), question_id: 'q-DISP_MASS', value_jsonb: {} },
-  ];
-  const io = m.createB7WasteRowOmitIo(fakeAnswerClient({ data: legacy, error: null }).client, { reportId: 'report-a', instanceId: 'r1' });
-  assert.deepEqual(await io.readExisting(['q-DIV_MASS', 'q-DISP_MASS']), legacy, 'records returned as stored (no normalization)');
-  // Unomit of a string-flagged answer clears it and keeps every other key.
-  const run = fakeAnswerClient({ data: legacy, error: null });
-  const updates: Array<Record<string, unknown>> = [];
-  const result = await m.persistB7WasteRowOmit(
-    { catalogue, instanceId: 'r1', unit: 't', nextOmitted: false, allowsOmit: allowAll },
-    { ...m.createB7WasteRowOmitIo(run.client, { reportId: 'report-a', instanceId: 'r1' }), update: async (_id, json) => { updates.push(json); } },
-  );
-  assert.deepEqual(result, { kind: 'persisted' });
-  assert.deepEqual(updates, [{ na: 'false', source: 'company_profile', custom: { nested: [1] } }, {}]);
-  // Empty array: unchanged semantics (unomit confirmed without writes; Omit inserts the branch).
-  assert.deepEqual(await refusedVia([], false), { outcome: { kind: 'saved', syncFailed: true, summaryFailed: true }, writes: [] });
-  const omitEmpty = await refusedVia([], true, 'm3');
-  assert.equal(omitEmpty.outcome.kind, 'saved');
-  assert.deepEqual(omitEmpty.writes, ['q-DIV_VOL', 'q-DISP_VOL']);
 });

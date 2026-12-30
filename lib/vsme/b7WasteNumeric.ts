@@ -193,9 +193,7 @@ export type B7TableNaToggleIo = {
   persist: (nextNa: boolean) => Promise<boolean>;
   /** Applies the confirmed result to the accepted state (report-scoped by the caller). */
   applyConfirmed: (nextNa: boolean) => void;
-  /** Existing client derived-state reconciliation (after the server recompute). */
-  reconcileDerivedState: () => Promise<boolean>;
-  /** Authoritative refresh of the six derived answers. */
+  /** Authoritative refresh of the derived answers. */
   refreshDerived: () => Promise<boolean>;
   refreshProgress: () => Promise<boolean>;
 };
@@ -203,14 +201,15 @@ export type B7TableNaToggleIo = {
 export type B7TableNaToggleResult =
   /** Not persisted: the accepted state is unchanged. */
   | { kind: 'failed' }
-  /** Persisted and applied; syncFailed when a later refresh / reconciliation failed. */
+  /** Persisted and applied; syncFailed when a later refresh failed. */
   | { kind: 'saved'; syncFailed: boolean };
 
 /**
  * Table N/A toggle. The RPC is atomic (all six derived answers exist and are
- * N/A after activation) and itself runs recalculate_b7_waste_totals on
- * removal, so the client never recomputes here -- neither on activation nor on
- * removal. Persistence success is separate from the synchronization after it.
+ * N/A after activation) and itself runs the server recompute on removal
+ * (derived values and Omitted flags), so the client never recomputes or
+ * writes derived metadata here -- neither on activation nor on removal.
+ * Persistence success is separate from the refresh after it.
  */
 export const runB7TableNaToggle = async (nextNa: boolean, io: B7TableNaToggleIo): Promise<B7TableNaToggleResult> => {
   let persisted = false;
@@ -228,12 +227,9 @@ export const runB7TableNaToggle = async (nextNa: boolean, io: B7TableNaToggleIo)
       return false;
     }
   };
-  // Removal: re-apply the existing derived Omit reconciliation the server
-  // recompute cleared; activation needs none (N/A replaced Omitted).
-  const reconciled = nextNa ? true : await settle(io.reconcileDerivedState);
   const refreshed = await settle(io.refreshDerived);
   const progress = await settle(io.refreshProgress);
-  return { kind: 'saved', syncFailed: !(reconciled && refreshed && progress) };
+  return { kind: 'saved', syncFailed: !(refreshed && progress) };
 };
 
 /** Add row is refused under the same confirmed table N/A condition. */

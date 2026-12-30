@@ -832,8 +832,8 @@ test('report isolation: confirmed table N/A of one report never affects another'
 
 // --- Table N/A through the atomic RPC (save_b7_waste_generated_table_na) -------------
 
-/** I/O stubs for runB7TableNaToggle; every call is recorded (there is no recompute step). */
-const makeToggleIo = (options: { persist?: boolean | 'throw'; reconcile?: boolean; refresh?: boolean; progress?: boolean } = {}) => {
+/** I/O stubs for runB7TableNaToggle; every call is recorded (there is no recompute or derived-write step). */
+const makeToggleIo = (options: { persist?: boolean | 'throw'; refresh?: boolean; progress?: boolean } = {}) => {
   const calls: string[] = [];
   return {
     calls,
@@ -844,7 +844,6 @@ const makeToggleIo = (options: { persist?: boolean | 'throw'; reconcile?: boolea
         return options.persist ?? true;
       },
       applyConfirmed: (next: boolean) => { calls.push(`apply ${next}`); },
-      reconcileDerivedState: async () => { calls.push('reconcile'); return options.reconcile ?? true; },
       refreshDerived: async () => { calls.push('refresh'); return options.refresh ?? true; },
       refreshProgress: async () => { calls.push('cta'); return options.progress ?? true; },
     },
@@ -857,11 +856,13 @@ test('RPC activation: one RPC, confirmed state applied, refresh + progress, NO r
   assert.deepEqual(calls, ['rpc true', 'apply true', 'refresh', 'cta']);
 });
 
-test('RPC removal: the server recomputes; the client reconciles + refreshes but never recomputes again', async () => {
+test('RPC removal: the server recomputes; the client only refreshes -- no recompute, no reconciliation, no derived write', async () => {
   const { calls, io } = makeToggleIo();
   assert.deepEqual(await runB7TableNaToggle(false, io), { kind: 'saved', syncFailed: false });
-  assert.deepEqual(calls, ['rpc false', 'apply false', 'reconcile', 'refresh', 'cta']);
-  assert.equal(calls.filter((call) => call.includes('recompute')).length, 0, 'zero client recompute calls');
+  assert.deepEqual(calls, ['rpc false', 'apply false', 'refresh', 'cta']);
+  assert.equal(calls.filter((call) => /recompute|reconcile|derived/.test(call)).length, 0, 'zero client recompute / derived-write calls');
+  // W2.2: the toggle contract has no reconciliation callback any more.
+  assert.equal('reconcileDerivedState' in io, false);
 });
 
 test('RPC failure, non-true result or exception: accepted state unchanged, nothing else runs', async () => {
@@ -874,14 +875,14 @@ test('RPC failure, non-true result or exception: accepted state unchanged, nothi
   }
 });
 
-test('persisted, then refresh / reconciliation / progress failure: still saved and applied, sync failure reported', async () => {
-  for (const failing of [{ refresh: false }, { progress: false }, { reconcile: false }]) {
+test('persisted, then refresh / progress failure: still saved and applied, sync failure reported', async () => {
+  for (const failing of [{ refresh: false }, { progress: false }]) {
     for (const next of [true, false]) {
       const { calls, io } = makeToggleIo(failing);
       const result = await runB7TableNaToggle(next, io);
-      const reconcileFails = 'reconcile' in failing;
-      assert.deepEqual(result, { kind: 'saved', syncFailed: !(reconcileFails && next) });
+      assert.deepEqual(result, { kind: 'saved', syncFailed: true });
       assert.ok(calls.includes(`apply ${next}`), 'the confirmed result is applied regardless');
+      assert.deepEqual(calls, [`rpc ${next}`, `apply ${next}`, 'refresh', 'cta'], 'both refreshes still attempted');
     }
   }
 });

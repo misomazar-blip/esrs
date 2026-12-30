@@ -6,12 +6,12 @@
  * derived totals of its Mass or Volume branch; the other branch stays
  * independent. Table-level N/A semantics are unchanged.
  *
- * The deployed recalculate_b7_waste_totals strips na / omitted_sensitive from
- * the six derived answers and sums only non-Omitted raw inputs; the client
- * derived-state writer (syncB7DerivedTotalsOmittedState) restores the derived
- * Omitted flags afterwards (until W2 moves that responsibility server-side).
- * Between those steps -- and after any failure -- a stored total may be an
- * unprotected partial sum, so the presentation fails closed:
+ * W2.1 (deployed): recalculate_b7_waste_totals persists the six derived values
+ * and their Omitted flags in one statement, and save_b7_waste_row_omitted
+ * changes one row branch and recomputes in the same transaction; the browser
+ * never writes derived Omitted metadata. A client may still not learn the
+ * outcome of an attempted write, and history may predate W2.1, so the
+ * presentation keeps failing closed:
  * - a branch is protected by a persisted raw Omitted input of that branch
  *   (any stored answer, not only the row's displayed unit) OR a persisted
  *   derived Omitted answer of that branch;
@@ -21,8 +21,8 @@
  *
  * No database access here; nothing is persisted or classified.
  */
-import { b7BranchOfUnit } from './b7WasteNumeric';
-import type { B7Branch } from './b7WasteNumeric';
+import { b7BranchOfUnit, normalizeB7Unit } from './b7WasteNumeric';
+import type { B7Branch, B7Unit } from './b7WasteNumeric';
 
 export const B7_WASTE_RECOVERY_MESSAGE =
   'The Omitted state or the waste totals could not be confirmed. The totals stay hidden until they are synchronized.';
@@ -35,7 +35,7 @@ export const B7_WASTE_ROW_UNCONFIRMED_MESSAGE =
 /**
  * A stored omitted_sensitive flag: JSON true or the supported string "true"
  * -- exactly what the server-side filter `value_jsonb->>omitted_sensitive = 'true'`
- * (export, Retry read, derived-state writer) matches.
+ * (export, Retry read, server recompute) matches.
  */
 export const isB7OmittedFlag = (value: unknown): boolean => value === true || value === 'true';
 
@@ -54,8 +54,8 @@ export const b7WasteOmittedBranches = (
 
 /**
  * The branch whose persisted Omitted state is unconfirmed after a partial /
- * unknown Omit or unomit outcome (persistB7RowOmitted writes the answers of
- * the row's current branch only); 'unknown' when the row had no branch.
+ * unknown Omit or unomit outcome (save_b7_waste_row_omitted writes the answers
+ * of the row's current branch only); 'unknown' when the row had no branch.
  */
 export type B7WasteUnconfirmed = B7Branch | 'unknown';
 
@@ -146,7 +146,7 @@ export const b7WasteOmittedBranchesAfterTableNa = <T extends B7WasteProtectionRo
   persistedNa ? { ...row, omittedBranches: { mass: false, volume: false } } : row
 );
 
-/** A confirmed Omit / unomit of the row's current branch (persistB7RowOmitted writes that branch only). */
+/** A confirmed Omit / unomit of the row's current branch (save_b7_waste_row_omitted writes that branch only). */
 export const b7WasteOmittedBranchesAfterToggle = (
   row: Pick<B7WasteProtectionRow, 'unit' | 'omittedBranches'>,
   nextOmitted: boolean,
@@ -214,241 +214,57 @@ export const resolveB7WasteCatalogue = (
   return { massRawIds, volumeRawIds, massDerivedIds, volumeDerivedIds };
 };
 
-/**
- * W1d: save_b7_waste_generated_table_na(false) runs recalculate_b7_waste_totals
- * itself (which strips the derived Omitted flags), so N/A removal is only
- * permitted with a complete catalogue; activation never recomputes.
- */
-export const b7WasteTableNaPersistAllowed = (nextNa: boolean, catalogue: B7WasteCatalogue | null): boolean => (
-  nextNa || catalogue !== null
-);
+// --- Row Omit / unomit persistence (W2.2: one atomic RPC) -------------------
 
-// --- Row Omit / unomit persistence (W1d; separate writes until W2) -----------
+export type B7WasteRowOmitRefusal = 'catalogue' | 'instance' | 'branch' | 'policy';
 
-export type B7WasteRowOmitIo = {
-  /** Existing raw answers of the row for the branch questions; throws on failure (nothing written yet). */
-  readExisting: (questionIds: string[]) => Promise<Array<{ id?: unknown; question_id?: unknown; value_jsonb?: unknown }>>;
-  /** Throws on failure (the persisted state may then be partial). */
-  update: (answerId: string, valueJsonb: Record<string, unknown>) => Promise<void>;
-  /** Throws on failure (the persisted state may then be partial). */
-  insert: (questionId: string, valueJsonb: Record<string, unknown>) => Promise<void>;
-};
+/** One save_b7_waste_row_omitted request; the caller adds its report id. */
+export type B7WasteRowOmitRequest = { instanceId: string; unit: B7Unit; setOmitted: boolean };
 
-export type B7WasteRowOmitRefusal = 'catalogue' | 'instance' | 'branch' | 'policy' | 'read';
-
-export type B7WasteRowOmitWriteResult =
-  /** Every raw answer of the row's branch carries the requested state. */
-  | { kind: 'persisted' }
-  /** Nothing was written: the previously persisted state stands. */
-  | { kind: 'refused'; reason: B7WasteRowOmitRefusal };
+export type B7WasteRowOmitPlan =
+  /** Refused before any request: nothing is written, the confirmed state stands. */
+  | { kind: 'refused'; reason: B7WasteRowOmitRefusal }
+  | { kind: 'request'; request: B7WasteRowOmitRequest };
 
 /**
- * The raw part of a row Omit / unomit (formerly persistB7RowOmitted in the
- * client), with every refusal explicit -- never a silent success:
- * - an incomplete / ambiguous catalogue (a missing raw question of the
- *   branch could keep an Omitted answer while its sibling is cleared);
- * - no repeatable instance, or no branch (unit) to write;
- * - Omit refused by the answer-state policy of a branch question;
- * - a failed read before any write.
- * A failing write throws: the outcome is then unconfirmed (possibly partial).
+ * The client guards of a row Omit / unomit, before any optimistic change,
+ * table N/A removal or request (the RPC validates all of them again):
+ * - a complete, unambiguous catalogue (the UI policy guard needs the raw
+ *   questions of the branch);
+ * - a repeatable instance and a unit with a branch (kg / t Mass, m3 Volume);
+ * - Omit permitted by the answer-state policy of both raw questions of the
+ *   branch (unomit never consults it).
  */
-export const persistB7WasteRowOmit = async (
-  input: {
-    catalogue: B7WasteCatalogue | null;
-    instanceId: string | null | undefined;
-    unit: unknown;
-    nextOmitted: boolean;
-    allowsOmit: (questionId: string) => boolean;
-  },
-  io: B7WasteRowOmitIo,
-): Promise<B7WasteRowOmitWriteResult> => {
+export const planB7WasteRowOmit = (input: {
+  catalogue: B7WasteCatalogue | null;
+  instanceId: string | null | undefined;
+  unit: unknown;
+  nextOmitted: boolean;
+  allowsOmit: (questionId: string) => boolean;
+}): B7WasteRowOmitPlan => {
   if (!input.catalogue) return { kind: 'refused', reason: 'catalogue' };
-  if (!String(input.instanceId ?? '').trim()) return { kind: 'refused', reason: 'instance' };
-  const branch = b7BranchOfUnit(input.unit);
-  if (!branch) return { kind: 'refused', reason: 'branch' };
+  const instanceId = String(input.instanceId ?? '').trim();
+  if (!instanceId) return { kind: 'refused', reason: 'instance' };
+  const unit = normalizeB7Unit(input.unit);
+  const branch = b7BranchOfUnit(unit);
+  if (!unit || !branch) return { kind: 'refused', reason: 'branch' };
   const questionIds = branch === 'mass' ? input.catalogue.massRawIds : input.catalogue.volumeRawIds;
   if (input.nextOmitted && !questionIds.every((questionId) => input.allowsOmit(questionId))) {
     return { kind: 'refused', reason: 'policy' };
   }
-  let existingRows: Array<{ id?: unknown; question_id?: unknown; value_jsonb?: unknown }>;
-  try {
-    existingRows = await io.readExisting(questionIds);
-    if (!Array.isArray(existingRows)) return { kind: 'refused', reason: 'read' };
-  } catch {
-    return { kind: 'refused', reason: 'read' };
-  }
-  const existingByQuestionId = new Map<string, { id?: unknown; question_id?: unknown; value_jsonb?: unknown }>();
-  for (const existing of existingRows) {
-    const questionId = String(existing?.question_id ?? '').trim();
-    if (questionId) existingByQuestionId.set(questionId, existing);
-  }
-  for (const questionId of questionIds) {
-    const existing = existingByQuestionId.get(questionId);
-    const existingId = String(existing?.id ?? '').trim();
-    const existingJson = existing && existing.value_jsonb && typeof existing.value_jsonb === 'object' && !Array.isArray(existing.value_jsonb)
-      ? existing.value_jsonb as Record<string, unknown>
-      : {};
-    const nextJson: Record<string, unknown> = { ...existingJson };
-    if (input.nextOmitted) {
-      nextJson.omitted_sensitive = true;
-      delete nextJson.na;
-    } else {
-      delete nextJson.omitted_sensitive;
-    }
-    if (existingId) {
-      await io.update(existingId, nextJson);
-      continue;
-    }
-    if (input.nextOmitted) await io.insert(questionId, nextJson);
-  }
-  return { kind: 'persisted' };
-};
-
-/** The query-builder subset the row Omit adapter uses (structurally the Supabase client). */
-type B7WasteQueryResult = { data: unknown; error: unknown };
-export type B7WasteRowOmitClient = {
-  from: (table: 'disclosure_answer') => {
-    select: (columns: string) => {
-      eq: (column: string, value: string) => {
-        eq: (column: string, value: string) => {
-          in: (column: string, values: string[]) => PromiseLike<B7WasteQueryResult>;
-        };
-      };
-    };
-    update: (values: Record<string, unknown>) => { eq: (column: string, value: string) => PromiseLike<B7WasteQueryResult> };
-    insert: (values: Record<string, unknown>) => PromiseLike<B7WasteQueryResult>;
-  };
-};
-
-const ANSWER_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const isPlainObject = (value: unknown): value is Record<string, unknown> => (
-  value !== null && typeof value === 'object' && !Array.isArray(value)
-);
-/** Answer-state flags of the existing contract: boolean, or the supported legacy strings. */
-const isAnswerStateFlag = (value: unknown) => typeof value === 'boolean' || value === 'true' || value === 'false';
-
-/**
- * W1f: the whole raw-answer read of one row (columns id, question_id,
- * value_jsonb) against the disclosure_answer contract -- every record an
- * object with a uuid id, a question_id among the requested raw questions and
- * a NOT NULL object value_jsonb whose na / omitted_sensitive (when present)
- * are boolean or the supported strings "true" / "false"; ids and question ids
- * unique (one answer per question and row). Any violation rejects the
- * complete read; records are returned unchanged (unknown keys kept).
- */
-const validateB7WasteRowOmitRead = (
-  data: unknown,
-  questionIds: readonly string[],
-): Array<{ id: string; question_id: string; value_jsonb: Record<string, unknown> }> => {
-  if (!Array.isArray(data)) throw new Error('B7 Waste raw answer read returned no array');
-  const requested = new Set(questionIds);
-  const seenIds = new Set<string>();
-  const seenQuestions = new Set<string>();
-  for (const record of data) {
-    if (!isPlainObject(record)) throw new Error('B7 Waste raw answer read: invalid record');
-    const { id, question_id: questionId, value_jsonb: metadata } = record;
-    if (typeof id !== 'string' || !ANSWER_ID_PATTERN.test(id)) throw new Error('B7 Waste raw answer read: invalid answer id');
-    if (typeof questionId !== 'string' || !requested.has(questionId)) throw new Error('B7 Waste raw answer read: unexpected question id');
-    if (!isPlainObject(metadata)) throw new Error('B7 Waste raw answer read: invalid metadata');
-    for (const key of ['na', 'omitted_sensitive']) {
-      if (key in metadata && !isAnswerStateFlag(metadata[key])) throw new Error(`B7 Waste raw answer read: invalid ${key}`);
-    }
-    const idKey = id.toLowerCase();
-    if (seenIds.has(idKey) || seenQuestions.has(questionId)) throw new Error('B7 Waste raw answer read: ambiguous answer identity');
-    seenIds.add(idKey);
-    seenQuestions.add(questionId);
-  }
-  return data as Array<{ id: string; question_id: string; value_jsonb: Record<string, unknown> }>;
+  return { kind: 'request', request: { instanceId, unit, setOmitted: input.nextOmitted } };
 };
 
 /**
- * The database boundary of a row Omit / unomit (report- and row-scoped).
- * W1e / W1f: only a successful array of valid, unambiguous answer records is a
- * read -- anything else throws, which persistB7WasteRowOmit turns into a
- * pre-write refusal (never a read that "confirms" an unomit without writes or
- * lets an Omit insert over records it could not interpret).
+ * Confirmed persistence of save_b7_waste_row_omitted: exactly `data === true`
+ * without error. Anything else (an error, false, null, a malformed payload)
+ * is no confirmation: once the request was attempted, the transaction may
+ * have committed without the client receiving the outcome.
  */
-export const createB7WasteRowOmitIo = (
-  client: B7WasteRowOmitClient,
-  scope: { reportId: string; instanceId: string },
-): B7WasteRowOmitIo => ({
-  readExisting: async (questionIds) => {
-    const { data, error } = await client
-      .from('disclosure_answer')
-      .select('id, question_id, value_jsonb')
-      .eq('report_id', scope.reportId)
-      .eq('repeatable_instance_id', scope.instanceId)
-      .in('question_id', questionIds);
-    if (error) throw error;
-    return validateB7WasteRowOmitRead(data, questionIds);
-  },
-  update: async (answerId, valueJsonb) => {
-    const { error } = await client.from('disclosure_answer').update({ value_jsonb: valueJsonb }).eq('id', answerId);
-    if (error) throw error;
-  },
-  insert: async (questionId, valueJsonb) => {
-    const { error } = await client.from('disclosure_answer').insert({
-      report_id: scope.reportId,
-      question_id: questionId,
-      repeatable_instance_id: scope.instanceId,
-      value_jsonb: valueJsonb,
-    });
-    if (error) throw error;
-  },
-});
-
-// --- Derived-state writer (existing responsibility, until W2) ---------------
-
-export type B7WasteDerivedOmittedSyncIo = {
-  catalogue: B7WasteCatalogue | null;
-  /** Bounded existence check of Omitted raw inputs; null = the read failed. */
-  branchHasOmittedInput: (rawQuestionIds: string[]) => Promise<boolean | null>;
-  /** Stored derived answers; null = the read failed. */
-  readDerived: (derivedQuestionIds: string[]) => Promise<Array<{ id?: unknown; question_id?: unknown; value_jsonb?: unknown }> | null>;
-  updateDerived: (answerId: string, valueJsonb: Record<string, unknown>) => Promise<boolean>;
-};
-
-/**
- * The client derived-state writer (syncB7DerivedTotalsOmittedState) as a pure
- * decision: sets / removes the derived Omitted flags of each branch from the
- * authoritative raw state. Fails -- without ANY write -- for an incomplete or
- * ambiguous catalogue (W1c) or a failed read (W1).
- */
-export const runB7WasteDerivedOmittedSync = async (io: B7WasteDerivedOmittedSyncIo): Promise<boolean> => {
-  const catalogue = io.catalogue;
-  if (!catalogue) return false;
-  try {
-    const massOmitted = await io.branchHasOmittedInput(catalogue.massRawIds);
-    if (massOmitted === null) return false;
-    const volumeOmitted = await io.branchHasOmittedInput(catalogue.volumeRawIds);
-    if (volumeOmitted === null) return false;
-    const branchByQuestionId = new Map<string, B7Branch>();
-    for (const id of catalogue.massDerivedIds) branchByQuestionId.set(id, 'mass');
-    for (const id of catalogue.volumeDerivedIds) branchByQuestionId.set(id, 'volume');
-    const rows = await io.readDerived([...catalogue.massDerivedIds, ...catalogue.volumeDerivedIds]);
-    if (!rows) return false;
-    for (const row of rows) {
-      const id = String(row?.id ?? '').trim();
-      const branch = branchByQuestionId.get(String(row?.question_id ?? '').trim());
-      if (!id || !branch) continue;
-      const shouldOmit = branch === 'mass' ? massOmitted : volumeOmitted;
-      const existing = row?.value_jsonb && typeof row.value_jsonb === 'object' && !Array.isArray(row.value_jsonb)
-        ? row.value_jsonb as Record<string, unknown>
-        : {};
-      const next: Record<string, unknown> = { ...existing };
-      if (shouldOmit) {
-        next.omitted_sensitive = true;
-        delete next.na;
-      } else {
-        delete next.omitted_sensitive;
-      }
-      if (JSON.stringify(existing) === JSON.stringify(next)) continue;
-      if (!(await io.updateDerived(id, next))) return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
+export const b7WasteRowOmitConfirmed = (result: unknown): boolean => {
+  if (result === null || typeof result !== 'object') return false;
+  const { data, error } = result as { data?: unknown; error?: unknown };
+  return (error === null || error === undefined) && data === true;
 };
 
 // --- Report-keyed markers (W1c) ----------------------------------------------
@@ -501,37 +317,39 @@ export const interpretB7WasteRawOmittedRead = (
 
 export type B7WasteOmitIo = {
   /**
-   * persistB7WasteRowOmit: a refusal wrote nothing; several separate writes
-   * otherwise -- a throw leaves the persisted state unknown (possibly partial).
+   * save_b7_waste_row_omitted for a planned request: both raw answers of the
+   * branch and the six derived totals in one transaction. Resolves to the raw
+   * RPC response; may throw.
    */
-  persist: () => Promise<B7WasteRowOmitWriteResult>;
-  /** recompute + derived-state writer + derived refresh + CTA refresh; true only when all succeeded. */
-  synchronize: () => Promise<boolean>;
+  persist: () => Promise<{ data: unknown; error: unknown }>;
+  /** Derived refresh + CTA refresh (never a recompute: the RPC recomputed); true only when both succeeded. */
+  refresh: () => Promise<boolean>;
   /** Omitted disclosure summary. */
   summarize: () => Promise<boolean>;
 };
 
 export type B7WasteOmitResult =
-  /** Nothing was written: the previous confirmed state and its protection stand; no synchronization. */
-  | { kind: 'refused'; reason: B7WasteRowOmitRefusal }
-  /** The persisted raw answer state is unknown: nothing is synchronized; recovery (Retry) required. */
+  /** No confirmed outcome (the transaction may still have committed): nothing is refreshed; recovery (Retry) required. */
   | { kind: 'unconfirmed' }
-  /** Persisted; the subsequent synchronization / summary outcomes are reported separately. */
+  /** Persisted; the subsequent refresh / summary outcomes are reported separately. */
   | { kind: 'saved'; syncFailed: boolean; summaryFailed: boolean };
 
+/**
+ * A planned row Omit / unomit (planB7WasteRowOmit refused nothing): ONE
+ * atomic RPC, confirmed only by b7WasteRowOmitConfirmed; then the refresh and
+ * the summary. Never retried or replayed here.
+ */
 export const runB7WasteOmitPersistence = async (io: B7WasteOmitIo): Promise<B7WasteOmitResult> => {
-  let written: B7WasteRowOmitWriteResult;
+  let confirmed = false;
   try {
-    written = await io.persist();
+    confirmed = b7WasteRowOmitConfirmed(await io.persist());
   } catch {
-    return { kind: 'unconfirmed' };
+    confirmed = false;
   }
-  if (!written || written.kind !== 'persisted') {
-    return { kind: 'refused', reason: written && written.kind === 'refused' ? written.reason : 'read' };
-  }
+  if (!confirmed) return { kind: 'unconfirmed' };
   let synchronized = false;
   try {
-    synchronized = await io.synchronize();
+    synchronized = await io.refresh();
   } catch {
     synchronized = false;
   }
@@ -550,7 +368,7 @@ export type B7WasteRetryIo = {
   applyRawState: (state: Map<string, B7WasteOmittedBranches>) => void;
   /** Confirmed (or unknown) table N/A when the Retry RUNS: never recompute through it. */
   tableNa: () => boolean;
-  /** recompute + derived-state writer + derived refresh + CTA refresh. */
+  /** Server recompute (values and Omitted flags) + derived refresh + CTA refresh. */
   recomputeAndSynchronize: () => Promise<boolean>;
   /** derived refresh + CTA refresh only (table N/A). */
   refreshOnly: () => Promise<boolean>;

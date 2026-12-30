@@ -181,20 +181,17 @@ import {
   b7WasteMarkersAfterRetry,
   b7WasteMarkersWith,
   b7WasteRowsProtectBranch,
-  b7WasteTableNaPersistAllowed,
   b7WasteTotalPresentation,
   b7WasteUnconfirmedAfterConfirmedToggle,
   b7WasteUnconfirmedBranch,
   interpretB7WasteRawOmittedRead,
   isB7OmittedFlag,
-  createB7WasteRowOmitIo,
-  persistB7WasteRowOmit,
+  planB7WasteRowOmit,
   resolveB7WasteCatalogue,
-  runB7WasteDerivedOmittedSync,
   runB7WasteOmitPersistence,
   runB7WasteRetry,
 } from '@/lib/vsme/b7WasteConfidentiality';
-import type { B7WasteCatalogue, B7WasteOmittedBranches, B7WasteReportMarkers, B7WasteRowOmitClient, B7WasteUnconfirmed } from '@/lib/vsme/b7WasteConfidentiality';
+import type { B7WasteCatalogue, B7WasteOmittedBranches, B7WasteReportMarkers, B7WasteRowOmitRequest, B7WasteUnconfirmed } from '@/lib/vsme/b7WasteConfidentiality';
 import {
   ctaCompletionSectionsFrom,
   derivedTotalPresentationFromDisplay,
@@ -2508,9 +2505,6 @@ export default function VsmeSectionClient() {
   const energyQuestionsRef = useRef<EnergyQuestionMap>({});
   const b4RowsHydratedRef = useRef(false);
   const b7RowsHydratedRef = useRef(false);
-  // W1: the derived-Omitted mismatch already handed to the Waste chain (one
-  // operation per signature; reset per report).
-  const b7WasteReconcileSignatureRef = useRef<string | null>(null);
   const b7CreateRowPromiseByRowIdRef = useRef<Record<string, Promise<string | null> | null>>({});
   const b7MaterialRowsHydratedRef = useRef(false);
   const b7CreateMaterialRowPromiseByRowIdRef = useRef<Record<string, Promise<string | null> | null>>({});
@@ -2785,7 +2779,6 @@ export default function VsmeSectionClient() {
     setB7WasteDraftRows([makeB7WastePlaceholderRow()]);
     // P5A.2c: no Waste edits until THIS report's rows are hydrated again.
     setB7WasteHydratedFor(null);
-    b7WasteReconcileSignatureRef.current = null;
     setB7OpenWasteTypeRowId(null);
     setB7TypedWasteTypeRowId(null);
     setB7WasteTypeDropdownPos(null);
@@ -4284,67 +4277,8 @@ export default function VsmeSectionClient() {
     }
   }, [reportId, createB7RelevantMaterialRow, isUuidValue]);
 
-  const syncB7DerivedTotalsOmittedState = useCallback(async () => {
-    if (!reportId || normalizedSectionCode !== 'B7') return false;
-    const targetReportId = reportId;
-    const supabase = createSupabaseBrowserClient();
-    // W1 / W1c: no derived write unless the catalogue is complete and
-    // unambiguous and every raw / derived read succeeded.
-    return runB7WasteDerivedOmittedSync({
-      catalogue: resolveB7WasteCatalogueOf(sectionQuestions as ReadonlyArray<{ question_id?: unknown; vsme_datapoint_id?: unknown; code?: unknown }>),
-      branchHasOmittedInput: async (rawQuestionIds) => {
-        const { data, error } = await supabase
-          .from('disclosure_answer')
-          .select('id')
-          .eq('report_id', targetReportId)
-          .not('repeatable_instance_id', 'is', null)
-          .in('question_id', rawQuestionIds)
-          // W1: matches JSON true and the supported string "true" (as the export).
-          .eq('value_jsonb->>omitted_sensitive', 'true')
-          .limit(1);
-        // W1: a failed read is never read as "no Omitted input".
-        if (error || !Array.isArray(data)) {
-          console.error('B7 derived omitted sync failed to read raw inputs', error);
-          return null;
-        }
-        return data.length > 0;
-      },
-      readDerived: async (derivedQuestionIds) => {
-        const { data, error } = await supabase
-          .from('disclosure_answer')
-          .select('id, question_id, value_jsonb')
-          .eq('report_id', targetReportId)
-          .is('repeatable_instance_id', null)
-          .in('question_id', derivedQuestionIds);
-        if (error || !Array.isArray(data)) {
-          console.error('B7 derived omitted sync failed to load derived rows', error);
-          return null;
-        }
-        return data;
-      },
-      updateDerived: async (answerId, valueJsonb) => {
-        const { error } = await supabase
-          .from('disclosure_answer')
-          .update({ value_jsonb: valueJsonb })
-          .eq('id', answerId);
-        if (error) {
-          console.error('B7 derived omitted sync failed to update derived row', { error, answerId });
-          return false;
-        }
-        return true;
-      },
-    });
-  }, [normalizedSectionCode, reportId, sectionQuestions]);
-
   const saveB7WasteGeneratedTableNa = useCallback(async (nextNa: boolean) => {
     if (!reportId) return false;
-    // W1d: removal runs recalculate_b7_waste_totals inside the RPC (stripping
-    // the derived Omitted flags): refused without a complete catalogue -- no
-    // RPC call; the confirmed N/A stands (a refused persist applies nothing).
-    if (!b7WasteTableNaPersistAllowed(nextNa, resolveB7WasteCatalogueOf(sectionQuestions as ReadonlyArray<{ question_id?: unknown; vsme_datapoint_id?: unknown; code?: unknown }>))) {
-      console.error('saveB7WasteGeneratedTableNa blocked: incomplete Waste question metadata');
-      return false;
-    }
 
     if (nextNa) {
       const relevantB7WasteQuestions = (sectionQuestions as any[]).filter((q: any) => {
@@ -4366,8 +4300,9 @@ export default function VsmeSectionClient() {
     // P5A.1: one atomic RPC (deployed: SECURITY INVOKER, RLS applies). On
     // activation it ensures all six derived answers exist and are N/A (raw
     // and derived Omitted replaced by N/A); on removal it clears na and runs
-    // recalculate_b7_waste_totals itself. Success only for a returned true
-    // without error; nothing is written client-side, and there is no fallback.
+    // recalculate_b7_waste_totals itself (W2.1: derived values and Omitted
+    // flags). Success only for a returned true without error; nothing is
+    // written client-side, and there is no fallback.
     const supabase = createSupabaseBrowserClient();
     const payload = { p_report_id: reportId, p_set_na: nextNa };
     const { data, error: rpcError } = await supabase.rpc('save_b7_waste_generated_table_na', payload);
@@ -4447,23 +4382,20 @@ export default function VsmeSectionClient() {
     return true;
   }, [normalizedSectionCode, reportId, sectionQuestions]);
 
-  // P5A.1: true only when the server recompute, the derived-state sync, the
-  // authoritative refresh and the progress refresh all succeeded (the raw
-  // write before it stands either way). Progress refresh targets its own report.
+  // P5A.1: true only when the server recompute, the authoritative refresh and
+  // the progress refresh all succeeded (the raw write before it stands either
+  // way). Progress refresh targets its own report. W2.2: the server recompute
+  // persists the derived values and their Omitted flags together; the client
+  // never writes derived Omitted metadata.
   const recalculateAndRefreshB7Totals = useCallback(async (): Promise<boolean> => {
     if (normalizedSectionCode !== 'B7' || !reportId) return false;
     const targetReportId = reportId;
-    // W1c: the deployed recompute strips the derived Omitted flags; without a
-    // complete catalogue they could not be restored -- synchronization fails
-    // (fail-closed presentation, Retry) and nothing is recomputed.
-    if (!resolveB7WasteCatalogueOf(sectionQuestions as ReadonlyArray<{ question_id?: unknown; vsme_datapoint_id?: unknown; code?: unknown }>)) return false;
     const recalculated = await recalculateB7WasteTotals();
     if (!recalculated) return false;
-    const synced = await syncB7DerivedTotalsOmittedState();
     const refreshed = await refreshB7DerivedTotalsAnswers();
     const ctaRefreshed = await refreshCta(targetReportId);
-    return synced !== false && refreshed && ctaRefreshed !== false;
-  }, [normalizedSectionCode, reportId, sectionQuestions, recalculateB7WasteTotals, syncB7DerivedTotalsOmittedState, refreshB7DerivedTotalsAnswers, refreshCta]);
+    return refreshed && ctaRefreshed !== false;
+  }, [normalizedSectionCode, reportId, recalculateB7WasteTotals, refreshB7DerivedTotalsAnswers, refreshCta]);
 
   const ensureB7RowInstanceId = useCallback(async (
     rowId: string,
@@ -5650,61 +5582,6 @@ export default function VsmeSectionClient() {
       cancelled = true;
     };
   }, [normalizedSectionCode, reportId]);
-
-  // W1: derived-Omitted reconciliation of the loaded Waste table. It never
-  // writes outside the report-keyed Waste chain: a detected mismatch admits
-  // ONE chain operation per mismatch signature (no autonomous loop), and
-  // nothing is admitted through confirmed or unknown table N/A, while Waste
-  // operations are queued / running, or while a failure awaits the explicit
-  // Retry. The operation re-reads the authoritative raw state (writer).
-  useEffect(() => {
-    if (normalizedSectionCode !== 'B7' || !reportId) return;
-    const targetReportId = reportId;
-    if (!b7RepeatableTableReady({ reportId, sectionCode, hydratedFor: b7WasteHydratedFor, sectionReadyFor: b3SectionReadyFor })) return;
-    if (b7WasteMarkerFor(b7WasteSyncErrorByReport, reportId) || b7WasteMarkerFor(b7WasteRecoveryByReport, reportId)) return;
-    if ((b7IconOperationCounts[operationCountKey(reportId, B7_WASTE_GENERATED_CHAIN_ID)] ?? 0) > 0) return;
-    if (b7WasteTableNaRef.current.reportId !== reportId || b7WasteTableNaRef.current.na) return;
-
-    const derivedQuestionIdByDatapoint = new Map<string, string>();
-    for (const q of sectionQuestions as any[]) {
-      const datapointId = normalizeDatapointId((q as any)?.vsme_datapoint_id ?? (q as any)?.code);
-      if (!B7_DERIVED_TOTAL_DATAPOINT_IDS.includes(datapointId as any)) continue;
-      const questionId = String((q as any)?.question_id ?? '').trim();
-      if (!questionId) continue;
-      derivedQuestionIdByDatapoint.set(datapointId, questionId);
-    }
-    const derivedOmitted = (datapointIds: readonly string[]) => datapointIds.some((datapointId) => {
-      const questionId = derivedQuestionIdByDatapoint.get(datapointId);
-      return questionId ? answersById[questionId]?.omitted_sensitive === true : false;
-    });
-    const derivedMassOmitted = derivedOmitted([B7_TOTAL_HAZARDOUS_MASS_DATAPOINT_ID, B7_TOTAL_NONHAZARDOUS_MASS_DATAPOINT_ID, B7_TOTAL_MASS_DATAPOINT_ID]);
-    const derivedVolumeOmitted = derivedOmitted([B7_TOTAL_HAZARDOUS_VOLUME_DATAPOINT_ID, B7_TOTAL_NONHAZARDOUS_VOLUME_DATAPOINT_ID, B7_TOTAL_VOLUME_DATAPOINT_ID]);
-    const rawMassOmitted = b7WasteRowsProtectBranch(b7WasteDraftRows, 'mass');
-    const rawVolumeOmitted = b7WasteRowsProtectBranch(b7WasteDraftRows, 'volume');
-    if (derivedMassOmitted === rawMassOmitted && derivedVolumeOmitted === rawVolumeOmitted) return;
-
-    const signature = [targetReportId, rawMassOmitted, rawVolumeOmitted, derivedMassOmitted, derivedVolumeOmitted].join('|');
-    if (b7WasteReconcileSignatureRef.current === signature) return;
-    b7WasteReconcileSignatureRef.current = signature;
-    void trackB7IconOperation(targetReportId, B7_WASTE_GENERATED_CHAIN_ID, numericCommitCoordinator.enqueue(targetReportId, B7_WASTE_GENERATED_CHAIN_ID, async () => {
-      // Execution-time checks: still this report, table state known and not N/A.
-      if (reportIdRef.current !== targetReportId) return;
-      if (b7WasteTableNaRef.current.reportId !== targetReportId || b7WasteTableNaRef.current.na) return;
-      const synced = await syncB7DerivedTotalsOmittedState();
-      const refreshed = synced ? await refreshB7DerivedTotalsAnswers() : false;
-      let ctaRefreshed = false;
-      if (refreshed) {
-        try {
-          ctaRefreshed = await refreshCta(targetReportId);
-        } catch {
-          ctaRefreshed = false;
-        }
-      }
-      if (!(synced && refreshed && ctaRefreshed)) setB7WasteSyncErrorByReport((prev) => b7WasteMarkersWith(prev, targetReportId, true));
-    }).catch((error: unknown) => {
-      if (!(error instanceof NumericCommitChainClosedError)) console.error('B7 Waste derived Omitted reconciliation failed', error);
-    }));
-  }, [answersById, b3SectionReadyFor, b7IconOperationCounts, b7WasteDraftRows, b7WasteHydratedFor, b7WasteRecoveryByReport, b7WasteSyncErrorByReport, normalizedSectionCode, numericCommitCoordinator, refreshB7DerivedTotalsAnswers, refreshCta, reportId, sectionCode, sectionQuestions, syncB7DerivedTotalsOmittedState, trackB7IconOperation]);
 
   // P5A.2b: Materials rows from the persisted answers -- the exact stored
   // numeric value (no extra Number() round trip), the stored name answer as
@@ -12283,6 +12160,18 @@ export default function VsmeSectionClient() {
         row.instanceId ? { ...row, ...b7WasteRowOmittedPatch(row, state.get(row.instanceId) ?? NO_OMITTED_BRANCHES) } : row
       )));
     };
+    // Authoritative derived refresh + CTA refresh, without a recompute: under
+    // table N/A, or after an RPC that recomputed itself (row Omit / unomit).
+    const refreshB7WasteTotalsFor = async (targetReportId: string): Promise<boolean> => {
+      const refreshed = await refreshB7DerivedTotalsAnswers();
+      let ctaRefreshed = false;
+      try {
+        ctaRefreshed = await refreshCta(targetReportId);
+      } catch {
+        ctaRefreshed = false;
+      }
+      return refreshed && ctaRefreshed;
+    };
     // W1: explicit Retry on the Waste chain -- never replays the original
     // mutation; confirms the raw state, then recomputes (never through
     // confirmed / unknown table N/A), synchronizes derived answers, CTA and
@@ -12294,16 +12183,7 @@ export default function VsmeSectionClient() {
           applyRawState: (state) => applyB7WasteRawOmittedStateFor(targetReportId, state),
           tableNa: () => confirmedB7TableNaFor(targetReportId),
           recomputeAndSynchronize: () => recalculateAndRefreshB7Totals(),
-          refreshOnly: async () => {
-            const refreshed = await refreshB7DerivedTotalsAnswers();
-            let ctaRefreshed = false;
-            try {
-              ctaRefreshed = await refreshCta(targetReportId);
-            } catch {
-              ctaRefreshed = false;
-            }
-            return refreshed && ctaRefreshed;
-          },
+          refreshOnly: () => refreshB7WasteTotalsFor(targetReportId),
           summarize: () => syncB7WasteOmittedSummaryFor(targetReportId),
         });
         const markers = b7WasteMarkersAfterRetry(result);
@@ -12764,6 +12644,17 @@ export default function VsmeSectionClient() {
     });
     const b7MassDerivedOmitted = b7WasteBranchPresentation('mass') === 'omitted';
     const b7VolumeDerivedOmitted = b7WasteBranchPresentation('volume') === 'omitted';
+    // W2.2: read-only detection of a loaded raw / derived Omitted mismatch
+    // (e.g. history persisted before the atomic server recompute). The branch
+    // stays protected by either side; nothing is written automatically -- it
+    // offers the existing explicit Retry, which recomputes through the server
+    // (never through table N/A, never while a Waste operation is pending).
+    const b7WasteOmittedMismatch = b7WasteReady
+      && !b7TableNaActive
+      && !b7WastePending
+      && (['mass', 'volume'] as const).some((branch) => (
+        b7WasteDerivedOmittedFor(branch) !== b7WasteRowsProtectBranch(b7WasteDraftRows, branch)
+      ));
 
     // CTA.3: fixed 16px icon slot before a derived total's value (xl only;
     // the slot is kept when the icon is absent so the values stay aligned).
@@ -12821,7 +12712,6 @@ export default function VsmeSectionClient() {
       const result = await runB7TableNaToggle(nextNa, {
         persist: saveB7WasteGeneratedTableNa,
         applyConfirmed: (persistedNa) => applyConfirmedB7TableNa(targetReportId, persistedNa),
-        reconcileDerivedState: syncB7DerivedTotalsOmittedState,
         refreshDerived: refreshB7DerivedTotalsAnswers,
         refreshProgress: async () => (await refreshCta(targetReportId)) !== false,
       });
@@ -12832,21 +12722,28 @@ export default function VsmeSectionClient() {
 
     const b7HasOmittedRow = b7WasteDraftRows.some((row) => row.isOmitted === true);
 
-    // W1d: the raw part of a row Omit / unomit -- persistB7WasteRowOmit refuses
-    // (writes nothing) without a complete catalogue, an instance, a branch or
-    // the Omit policy, or when its read fails; a failing write throws.
-    const persistB7RowOmitted = (targetReportId: string, catalogue: B7WasteCatalogue | null, instanceId: string, nextOmitted: boolean, unit: string) => {
+    // W2.2: ONE atomic RPC -- both raw answers of the row's branch and the six
+    // derived totals (values and Omitted flags) in one transaction. Returns
+    // the raw response; only runB7WasteOmitPersistence decides confirmation.
+    const persistB7RowOmitted = async (targetReportId: string, request: B7WasteRowOmitRequest) => {
       const supabase = createSupabaseBrowserClient();
-      return persistB7WasteRowOmit({
-        catalogue,
-        instanceId,
-        unit,
-        nextOmitted,
-        allowsOmit: (questionId) => getAnswerStatePolicy(
-          (sectionQuestions as any[]).find((sq: any) => String(sq?.question_id ?? '').trim() === questionId),
-        ).allowOmit,
-      // W1e: the shared adapter accepts only a successful array read.
-      }, createB7WasteRowOmitIo(supabase as unknown as B7WasteRowOmitClient, { reportId: targetReportId, instanceId }));
+      const { data, error: rpcError } = await supabase.rpc('save_b7_waste_row_omitted', {
+        p_report_id: targetReportId,
+        p_repeatable_instance_id: request.instanceId,
+        p_unit: request.unit,
+        p_set_omitted: request.setOmitted,
+      });
+      if (rpcError || data !== true) {
+        console.error('B7 save_b7_waste_row_omitted not confirmed', {
+          instanceId: request.instanceId,
+          unit: request.unit,
+          setOmitted: request.setOmitted,
+          data,
+          message: rpcError?.message ?? null,
+          code: (rpcError as { code?: string } | null)?.code ?? null,
+        });
+      }
+      return { data, error: rpcError };
     };
 
     // P5A.1: on the Waste chain; acts on the row as it is when it runs.
@@ -12856,10 +12753,20 @@ export default function VsmeSectionClient() {
       // P5A.2c: execution-time readiness.
       if (!b7WasteTableStateKnownFor(targetReportId)) return;
 
-      // W1d: incomplete / ambiguous metadata refuses before any optimistic
-      // change, N/A removal or write -- the confirmed state stands.
-      const catalogue = resolveB7WasteCatalogueOf(sectionQuestions as ReadonlyArray<{ question_id?: unknown; vsme_datapoint_id?: unknown; code?: unknown }>);
-      if (!catalogue) {
+      // W1d / W2.2: the client guards (complete catalogue, instance, branch,
+      // Omit policy) refuse before any optimistic change, N/A removal or
+      // request -- the confirmed state stands.
+      const plan = planB7WasteRowOmit({
+        catalogue: resolveB7WasteCatalogueOf(sectionQuestions as ReadonlyArray<{ question_id?: unknown; vsme_datapoint_id?: unknown; code?: unknown }>),
+        instanceId: row.instanceId,
+        unit: row.unit,
+        nextOmitted,
+        allowsOmit: (questionId) => getAnswerStatePolicy(
+          (sectionQuestions as any[]).find((sq: any) => String(sq?.question_id ?? '').trim() === questionId),
+        ).allowOmit,
+      });
+      if (plan.kind === 'refused') {
+        console.error('B7 toggle row omitted refused', { rowId: row.rowId, reason: plan.reason });
         setB7WasteFeedbackFor(targetReportId, row.rowId, 'row', B7_WASTE_OMIT_REFUSED_MESSAGE);
         return;
       }
@@ -12874,7 +12781,8 @@ export default function VsmeSectionClient() {
           );
         }
 
-        if (b7TableNaActive && nextOmitted) {
+        // Confirmed table N/A of this report when the operation RUNS.
+        if (nextOmitted && confirmedB7TableNaFor(targetReportId)) {
           const confirmed = await new Promise<boolean>((resolve) => {
             const modalRoot = document.getElementById('confirmation-modal-root') || document.body;
             const handleConfirm = () => {
@@ -12916,29 +12824,24 @@ export default function VsmeSectionClient() {
             return;
           }
 
-          // Confirmed table N/A removal (the RPC recomputed): accepted state.
-          // The Omit write below still needs its own recompute (raw data changes).
+          // Confirmed table N/A removal (the RPC recomputed): accepted state,
+          // kept whatever the Omit below does. The Omit RPC recomputes itself.
           applyConfirmedB7TableNa(targetReportId, false);
         }
 
-        // W1: separate writes -- a failure leaves the persisted raw state
-        // unknown (possibly partial): the local row reverts, totals stay
-        // concealed and only the explicit Retry (authoritative read) recovers.
-        const instanceId = row.instanceId;
+        // W2.2: one atomic RPC, confirmed only by `data === true` without
+        // error. Any other outcome -- an error, false, null, a malformed
+        // response or a failed request -- may still have committed: the local
+        // row reverts and is concealed, totals stay concealed and only the
+        // explicit Retry (authoritative read) recovers. Never replayed.
+        const request = plan.request;
         const outcome = await runB7WasteOmitPersistence({
-          persist: () => persistB7RowOmitted(targetReportId, catalogue, instanceId, nextOmitted, row.unit),
-          synchronize: () => recalculateAndRefreshB7Totals(),
+          persist: () => persistB7RowOmitted(targetReportId, request),
+          refresh: () => refreshB7WasteTotalsFor(targetReportId),
           summarize: () => syncB7WasteOmittedSummaryFor(targetReportId),
         });
-        if (outcome.kind === 'refused') {
-          // Nothing written: the previous confirmed state and its protection stand.
-          console.error('B7 toggle row omitted refused', { rowId: row.rowId, reason: outcome.reason });
-          patchB7WasteRowFor(targetReportId, row.rowId, { isOmitted: previousOmitted });
-          setB7WasteFeedbackFor(targetReportId, row.rowId, 'row', B7_WASTE_OMIT_REFUSED_MESSAGE);
-          return;
-        }
         if (outcome.kind === 'unconfirmed') {
-          console.error('B7 toggle row omitted: persisted state unconfirmed', { rowId: row.rowId, instanceId });
+          console.error('B7 toggle row omitted: persisted state unconfirmed', { rowId: row.rowId, instanceId: request.instanceId });
           patchB7WasteRowFor(targetReportId, row.rowId, { isOmitted: previousOmitted, omitUnconfirmed: b7WasteUnconfirmedBranch(row.unit) });
           noteB7WasteRecoveryFor(targetReportId);
           return;
@@ -12952,7 +12855,7 @@ export default function VsmeSectionClient() {
           omittedBranches: b7WasteOmittedBranchesAfterToggle(row, nextOmitted),
           omitUnconfirmed: b7WasteUnconfirmedAfterConfirmedToggle(row.omitUnconfirmed, row.unit),
         });
-        // Persisted either way; a failed synchronization is shown with Retry.
+        // Persisted either way; a failed refresh is shown with Retry.
         noteB7WasteSyncFor(targetReportId, outcome.syncFailed);
         if (outcome.summaryFailed) noteB7WasteRecoveryFor(targetReportId);
       } catch (error) {
@@ -13668,8 +13571,6 @@ export default function VsmeSectionClient() {
         const result = await runB7TableNaToggle(nextNa, {
           persist: saveB7RelevantMaterialsTableNa,
           applyConfirmed: (persistedNa) => applyConfirmedB7MaterialTableNa(target, persistedNa),
-          // No client derived-state writer: the RPC (and its recompute) persists it.
-          reconcileDerivedState: async () => true,
           refreshDerived: refreshB7MaterialDerivedTotalsAnswers,
           refreshProgress: async () => (await refreshCta(target)) !== false,
         });
@@ -14185,9 +14086,9 @@ export default function VsmeSectionClient() {
               <div className="px-1 py-2 text-xs text-gray-500" role="status">Loading waste rows…</div>
             ) : null}
             {/* W1: established B7 synchronization-failure presentation with Retry. */}
-            {reportId && (b7WasteRecoveryActive || b7WasteSyncErrorActive) ? (
+            {reportId && (b7WasteRecoveryActive || b7WasteSyncErrorActive || b7WasteOmittedMismatch) ? (
               <div className="rounded-md border border-red-200 bg-red-50 p-3" role="status">
-                <div className="text-xs text-red-700">{b7WasteRecoveryActive ? B7_WASTE_RECOVERY_MESSAGE : B7_WASTE_SYNC_RETRY_MESSAGE}</div>
+                <div className="text-xs text-red-700">{b7WasteRecoveryActive || !b7WasteSyncErrorActive ? B7_WASTE_RECOVERY_MESSAGE : B7_WASTE_SYNC_RETRY_MESSAGE}</div>
                 <button
                   type="button"
                   onClick={retryB7WasteSync}

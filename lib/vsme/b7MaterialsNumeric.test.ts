@@ -560,7 +560,6 @@ const makeApp = (store: Store, options: { reportId?: string; rows?: Row[]; table
             app.tableNa = { reportId: target, na: n };
             app.rows = app.rows.map((row) => b7RowAfterTableNa(row, n));
           },
-          reconcileDerivedState: async () => true,
           refreshDerived: async () => refreshOk,
           refreshProgress: async () => true,
         });
