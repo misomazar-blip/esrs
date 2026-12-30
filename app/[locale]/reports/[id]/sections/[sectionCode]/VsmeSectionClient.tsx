@@ -12046,6 +12046,24 @@ export default function VsmeSectionClient() {
       || normalizeDatapointId(q?.code) === 'WASTEGENERATEDTABLE'
     )) ?? null;
 
+    // B7 Guidance: each composite card is the Guidance context of one real
+    // question resolved from the section metadata (never a synthetic id) --
+    // Waste generated: WasteDivertedToRecycleOrReuseMass (a stable context for
+    // the whole card, whatever the units, rows, branch or table N/A; the table
+    // question is not in the render data); Relevant Materials:
+    // NameOfMaterialUsed. Same mechanism as the B3 Energy, B4 and B5 cards
+    // (data-question-id + setActiveQuestionId on click / keyboard focus, also
+    // while the table is N/A). Without a resolved question the card stays
+    // inactive, as before.
+    const b7WasteGuidanceQuestionId = String(b7OptionsSourceQuestions.find((q) => (
+      normalizeDatapointId(q?.vsme_datapoint_id) === B7_DIVERTED_MASS_DATAPOINT_ID
+      || normalizeDatapointId(q?.code) === B7_DIVERTED_MASS_DATAPOINT_ID
+    ))?.question_id ?? '').trim();
+    const b7MaterialsGuidanceQuestionId = String(b7OptionsSourceQuestions.find((q) => (
+      normalizeDatapointId(q?.vsme_datapoint_id) === B7_MATERIAL_NAME_DATAPOINT_ID
+      || normalizeDatapointId(q?.code) === B7_MATERIAL_NAME_DATAPOINT_ID
+    ))?.question_id ?? '').trim();
+
     const wasteTypeOptions: string[] = (() => {
       if (preferredWasteOptionsQuestion) {
         const preferred = extractWasteTypeOptions(getB7QuestionConfig(preferredWasteOptionsQuestion));
@@ -13811,7 +13829,17 @@ export default function VsmeSectionClient() {
             content column (640px, as the Circular economy card above) instead of
             the wide breakout; below xl the original breakout is unchanged. */}
         <div className="relative left-1/2 w-screen max-w-[1100px] -translate-x-1/2 px-3 sm:px-4 xl:left-0 xl:translate-x-0 xl:mx-auto xl:w-full xl:max-w-[640px] xl:px-0">
-          <div className="relative space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2 overflow-visible xl:pt-3">
+          {/* Guidance context (see b7WasteGuidanceQuestionId): active border and
+              halo at xl only; same 1px border, so no layout shift. */}
+          <div
+            data-question-id={b7WasteGuidanceQuestionId || undefined}
+            onClick={b7WasteGuidanceQuestionId ? () => setActiveQuestionId(b7WasteGuidanceQuestionId) : undefined}
+            onFocusCapture={b7WasteGuidanceQuestionId ? () => setActiveQuestionId(b7WasteGuidanceQuestionId) : undefined}
+            className={[
+              'relative space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2 overflow-visible xl:pt-3',
+              b7WasteGuidanceQuestionId && activeQuestionId === b7WasteGuidanceQuestionId ? 'xl:border-[#1D6340] xl:shadow-[0_0_0_3px_#E3F0E8]' : '',
+            ].filter(Boolean).join(' ')}
+          >
             {/* xl: active B4 heading pattern -- the right padding reserves the
                 heading space used by the table-level N/A switch lifted into it. */}
             <div className="px-1 pb-2 border-b border-[#DFE5E1] xl:pb-[10px] xl:pl-2 xl:pr-40">
@@ -14276,7 +14304,17 @@ export default function VsmeSectionClient() {
         {/* B7 Phase 3 (xl): same card width, shell, heading and helper pattern as
             the Waste generated card above; below xl unchanged. */}
         <div className="mx-auto w-full max-w-[1100px] px-3 sm:px-4 xl:max-w-[640px] xl:px-0">
-          <div className="relative space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2 overflow-visible xl:pt-3">
+          {/* Guidance context (see b7MaterialsGuidanceQuestionId): active border
+              and halo at xl only; same 1px border, so no layout shift. */}
+          <div
+            data-question-id={b7MaterialsGuidanceQuestionId || undefined}
+            onClick={b7MaterialsGuidanceQuestionId ? () => setActiveQuestionId(b7MaterialsGuidanceQuestionId) : undefined}
+            onFocusCapture={b7MaterialsGuidanceQuestionId ? () => setActiveQuestionId(b7MaterialsGuidanceQuestionId) : undefined}
+            className={[
+              'relative space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2 overflow-visible xl:pt-3',
+              b7MaterialsGuidanceQuestionId && activeQuestionId === b7MaterialsGuidanceQuestionId ? 'xl:border-[#1D6340] xl:shadow-[0_0_0_3px_#E3F0E8]' : '',
+            ].filter(Boolean).join(' ')}
+          >
             <div className="px-1 pb-2 border-b border-[#DFE5E1] xl:pb-[10px] xl:pl-2 xl:pr-40">
               <div className="text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Annual mass-flow of relevant materials</div>
             </div>
