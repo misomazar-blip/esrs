@@ -86,6 +86,10 @@ Viewer cannot:
 - update answers
 - delete answers
 
+Verified effective answer SELECT and CTA access (narrow clarification):
+
+The role descriptions above describe the application model. For disclosure_answer SELECT and get_vsme_ctas_for_report_v2, the effective rule recorded in database/harden_vsme_ctas_v2_access.sql is: membership of the report's company AND (owner / admin OR an explicit company_member_topic_access row with can_view = true for the question's topic). access_type = 'all' alone does not grant answer or CTA topic access. This clarification does not describe every other policy.
+
 ---
 
 # 3. Company lifecycle invariants (critical)
@@ -413,6 +417,14 @@ may expose different datasets for the same report,
 but both must remain bounded by the same tenant/topic access rules.
 
 Different progress totals must never imply broader visibility.
+
+CTA v2 hardening (CTA.1 / CTA.1a, database/harden_vsme_ctas_v2_access.sql):
+
+- get_vsme_ctas_for_report_v2 is SECURITY INVOKER (formerly SECURITY DEFINER): caller RLS applies to every relation read
+- auth.uid() and company membership are required; missing identity, nonexistent and unauthorized reports raise the same 42501; no privileged-role bypass
+- completion inputs (questions, answers, activation, B4 / B8 synthetic items, continue / suggested) are restricted to the caller's authorized topics
+- EXECUTE revoked from PUBLIC and anon; authenticated, service_role and postgres keep it
+- CTA.2 (completion_answer_states) kept these properties and the ACL unchanged
 The same principle applies to lookup helper RPCs.
 
 Lookup search RPCs may expose shared lookup metadata,
@@ -453,6 +465,28 @@ Prefill ownership rules protect answer content from overwrite.
 They do not grant write permission.
 
 A user must still have the required company/report/topic access for the write path.
+
+B5 repeatable write RPCs (repository-verified; deployment state is environment-specific):
+
+set_b5_site_link(uuid, uuid, uuid):
+
+- SECURITY INVOKER: RLS on report_repeatable_instance and disclosure_answer applies
+- search_path set to '' with fully qualified relations
+- owner postgres; EXECUTE for authenticated and service_role only; PUBLIC and anon explicitly revoked
+- validates that the B5 instance and a linked Site belong to the requested report
+- introduces no RLS policy change
+
+upsert_b5_repeatable_row (eight-parameter form):
+
+- SECURITY INVOKER, owner postgres, no function configuration
+- the migration added report-scope validation of the B5 instance but preserved the existing ACL exactly, which still includes EXECUTE for PUBLIC and anon
+- this is not a permission hardening; writes remain subject to RLS on the underlying tables
+
+B7 write RPCs (repository-verified; deployment state is environment-specific):
+
+- recalculate_b7_waste_totals, save_b7_waste_row_omitted: SECURITY INVOKER, search_path = public; explicit auth.uid(), company membership and Waste-topic edit authorization (owner / admin, or editor with can_view and can_edit); submitted reports refused; EXECUTE for authenticated / service_role / postgres, PUBLIC and anon revoked
+- save_b7_waste_generated_table_na: SECURITY INVOKER, same EXECUTE set; no explicit membership check of its own (RLS applies; removal runs the authorized recompute)
+- Waste row / quantity RPCs and all Relevant Materials RPCs: SECURITY INVOKER, search_path = public, EXECUTE granted to authenticated; no explicit membership, topic or report-status checks (RLS applies)
 
 ---
 

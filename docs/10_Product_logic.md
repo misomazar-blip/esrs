@@ -460,6 +460,18 @@ Additional clarification:
 For some controls such as select inputs, product/UI flow may save onChange for stability and predictability.
 This does not change answer-state authority or completion semantics.
 
+Additional clarification (migrated numeric inputs):
+
+Migrated numeric inputs validate the typed value when the field is confirmed: on blur, or with a plain Enter, which leaves the field through the same blur (no separate save).
+
+While a value is invalid, the field keeps the typed text and shows validation feedback; nothing is saved and the previously saved value stays.
+
+An unsaved draft does not change completion or calculated values.
+
+If the value was saved but a follow-up refresh (calculated values or progress) failed, the user is told it was saved and that related values could not be refreshed; this is not a save failure.
+
+Contract: docs/04_answer_contract.md, Section 1A. Not every numeric input is migrated yet.
+
 Additional clarification:
 
 For source datapoints used by server-side derived recompute flows, saving or toggling the source may also trigger a recompute RPC after successful source persistence.
@@ -669,6 +681,8 @@ Derived datapoints included in the report must be taken from persisted disclosur
 Export must not recompute derived datapoints from UI helper logic.
 
 For B3 derived totals and intensity, export should use the persisted disclosure_answer snapshot written by the server-side recompute flow.
+
+For B7 Waste and Relevant Materials, an Omitted answer and every derived total protected by an Omitted raw input of its branch are exported as Omitted, without their values; when that protection cannot be verified, the affected totals are concealed (docs/04_answer_contract.md, Export Implication).
 
 12.1 Repeatable Rows and Export
 
@@ -1680,13 +1694,53 @@ or
 
 provide the total directly.
 
+Additional clarification (current implementation):
+
+Two levels of mutually exclusive modes:
+
+- manual aggregate versus breakdown-driven reporting
+- within a row: manual row total versus Renewable / Non-renewable member detail
+
+Calculation (exact decimal addition, no rounding):
+
+- a row with at least one member is in detail mode; its row total is the sum of the members present
+- a row without members uses its manually entered row total
+- the computed TotalEnergyConsumption is the sum of the row totals present
+- zero is a valid contributor; a missing member is not stored as zero
+- a stored value that cannot be read as a number is shown as unresolved, is never treated as zero and blocks the calculations that depend on it
+
+Non-empty drafts lock the competing inputs while typing; a draft is never persisted or used in a calculation.
+
+Clearing:
+
+- clearing a member or a row total deletes that answer row (existing delete-row clear)
+- TotalEnergyConsumption is cleared through the safe numeric clear (value_numeric NULL; the answer row and metadata are kept)
+- clearing the last breakdown contributor clears the computed TotalEnergyConsumption
+- a standalone manual TotalEnergyConsumption (no breakdown) is never overwritten by breakdown recalculation
+
+Saving is a client-side plan of existing answer writes, not a server-side Energy recompute; the persisted answers remain authoritative.
+Every target is checked against exact numeric transport before the first write (docs/04_answer_contract.md, Section 1A).
+
+If only part of a save succeeds, the card shows the values that are currently saved and offers Retry; earlier successful writes are not rolled back.
+Persisted totals that do not match the persisted breakdown are offered for an explicit "Recalculate totals".
+Details: docs/01_ARCHITECTURE.md, 3.8.1.
+
+The Energy Answer State Policy and CTA completion behavior are unchanged.
+
 20.12 B3 Energy UI-Only Aggregates
 
-The Energy card may show UI-only aggregates such as:
+The Energy card distinguishes persisted calculation values from presentation-only aggregates.
 
-row total
-column total
-grand total display inside the breakdown table
+Persisted (backed by real datapoints, stored in value_numeric; see docs/04_answer_contract.md, B3 Energy Breakdown Storage Contract):
+
+row totals (EnergyConsumptionFromElectricity, EnergyConsumptionFromSelfGeneratedElectricity, EnergyConsumptionFromFuels)
+TotalEnergyConsumption, including when it is computed from the breakdown
+
+The persisted row totals remain calculation inputs excluded from completion (20.10).
+
+Presentation-only:
+
+the Renewable and Non-renewable column totals
 
 These are calculation aids.
 
@@ -1814,6 +1868,18 @@ Rules:
 Formatting is presentation-only.
 
 The stored numeric value remains authoritative.
+
+Additional clarification:
+
+Migrated editable numeric inputs use lossless formatting on blur: every significant decimal digit is kept (no rounding), thousands are space-grouped and the decimal separator is a dot; only insignificant trailing zeros may be dropped for display.
+
+A comma or a dot may be typed as the decimal separator.
+
+An invalid typed value is shown as typed, never as a different valid number.
+
+General and calculated displays, and inputs not yet migrated, keep the existing formatting, which rounds to two decimals.
+
+Contract: docs/04_answer_contract.md, Section 1A.
 
 22. UX Design Principle
 
@@ -2005,6 +2071,11 @@ Important:
 The old longer-form title in this example is intentional.
 
 Do not replace it with "Additional info – Environment".
+
+Synchronization outcome (current implementation):
+
+The client summary synchronization reports success only after the summary was persisted; an unresolved summary question is a failure.
+B7 Waste and Relevant Materials use this outcome to keep their recovery Retry; other existing callers have not migrated to it.
 
 25. Repeatable Entity Product Pattern
 
@@ -2355,6 +2426,25 @@ This is currently treated as acceptable UI synchronization debt rather than comp
 
 Manual QA after the B4 desktop redesign again observed that counters may require a page refresh after a new medium is added. The redesign did not change or resolve this synchronization behavior.
 
+25.4.8 Amount Input and Medium Change
+
+Amount uses the shared numeric contract (docs/04_answer_contract.md, Section 1A) in both B4 rendering paths:
+
+- validated before any instance creation, clear or save
+- invalid input keeps the draft with field feedback
+- zero is valid; the existing negative-value behavior is preserved (negative values are accepted)
+- empty input on an unpersisted draft row creates no instance
+- clearing a persisted Amount uses the existing save_repeatable_b4_pollutant_answer clear (p_clear)
+- the value is saved under the selected medium's datapoint (AmountOfEmissionToAir / Water / Soil)
+- a failed save is shown as not saved and is never marked as saved
+
+Medium change:
+
+- active (non-grouped) path: validate, clear the previous medium's Amount, then save under the new medium. This is not atomic: a failed clear keeps the previous selection; if the clear succeeded and the new save failed, the previous value is not restored and the new medium is kept for a subsequent Amount retry.
+- legacy grouped path: validate (invalid input reverts the selection), then save under the new medium. The previous medium's answer is not cleared (docs/09_known_limits.md, item 33).
+
+The pollutant lookup, repeatable identity, synthetic completion, ACTIVE medium rules, table N/A, public disclosure metadata and the desktop layout are unchanged.
+
 25.5 B5 Biodiversity-Sensitive Sites Product Pattern
 
 B5 biodiversity-sensitive sites use a repeatable table-style UX pattern linked to B1 Sites.
@@ -2537,6 +2627,28 @@ Target UX feeling:
 
 The goal is to guide SMEs through biodiversity disclosure without creating heavy table-management complexity.
 
+25.5.9 Persistence Coordination (current implementation)
+
+- one coordinator per report orders each logical row's actions; the row keeps a stable identity when a draft row becomes a persisted instance, and at most one instance is created per row
+- Site, Relation, Area, N/A, Omit and delete are separate actions, each planned from the row's accepted (persisted) values, never from another field's unconfirmed draft
+- Site assignment and unlinking use the dedicated set_b5_site_link RPC
+- Area is validated with the shared numeric contract before any instance creation or write; an unchanged Area, or an empty Area on an untouched draft, writes nothing
+- clearing Area uses the Area-only clear while the row still has a Site or a Relation; a row that would become entirely empty uses the existing full-row clear
+- a field error is shown on its own field and is not cleared by an unrelated successful action; a failed Site / Relation / N/A / Omit write reverts that field unless the user edited it again
+- a newer edit is never overwritten by an older write's rollback or settlement
+- N/A and Omit remain datapoint states; a partial failure is reconciled by a scoped read-back, and a failed read-back is shown as unconfirmed, never as a rollback
+- a successful write stays successful when the following CTA or summary refresh fails
+
+Delete:
+
+- an untouched local draft is removed locally
+- a delete is ordered after the row's previously admitted actions
+- a failed delete keeps the row
+- after a confirmed delete, actions queued later for the row do not run, so the row is not recreated
+
+Ordering is client-side only; there is no cross-session serialization and no atomicity across a whole B5 action.
+Relation exclusivity, completion rules, the Answer State Policy and the visual design are unchanged.
+
 25.6 B7 Waste Generated Product Pattern
 
 B7 Waste Generated uses a repeatable table-style UX pattern.
@@ -2552,8 +2664,8 @@ EFRAG_VSME_2025
 
 Persistence model:
 
-- UI displays waste labels
-- disclosure_answer stores canonical waste codes
+- UI displays waste labels (Hazard status · Description · Code)
+- the canonical Waste Type code is stored in report_repeatable_instance.axis_identifier and its label in report_repeatable_instance.label; the Waste Type is not a disclosure_answer value
 
 Current raw repeatable waste datapoints include:
 
@@ -2610,6 +2722,45 @@ If the business generates only household-type waste, the user may mark the Waste
 The MVP uses the existing block-level N/A state for this product behavior.
 
 No separate household_waste_only datapoint or metadata flag is persisted.
+
+25.6.1 Waste Aggregation and Confidentiality
+
+Per branch (Mass in t, kg converted; Volume in m3):
+
+- Hazardous total: rows whose persisted label classifies as Hazardous; 0 when only Non-hazardous rows have values; otherwise empty
+- Non-hazardous total: rows whose label classifies as Non-hazardous; otherwise empty
+- overall total: every value of the branch; otherwise empty
+- known non-N/A numeric values of a branch contribute to its sum, including values marked Omitted; zero is a valid value
+- an ordinary missing quantity does not invalidate an otherwise calculable total; without any eligible numeric value the total normally stays NULL
+- an Omitted raw input propagates confidentiality: the affected derived total(s) of its branch are persisted with value_jsonb.omitted_sensitive = true
+- an Omitted raw input without a known numeric value makes the affected total(s) of its branch NULL and Omitted
+- the other Mass / Volume branch is independent
+- a stored total value may coexist with omitted_sensitive; the UI and export never disclose it
+- an Omitted raw input protects all three totals of its branch
+
+25.6.2 Waste Table N/A
+
+- activation marks the raw answers and all six totals N/A and removes conflicting Omitted flags; rows and values are preserved
+- removal clears N/A and the server recomputes once; previous Omitted flags are not restored
+- the confirmed result is applied; there is no second client recompute
+
+25.6.3 Waste Persistence and Recovery
+
+- quantities need a unit, are non-negative (zero is valid) and use the shared numeric input contract; a unit change relabels accepted quantities without converting them
+- row Omit / unomit is one atomic server RPC (both raw answers of the row's branch plus the recompute); success requires a confirmed true response
+- an unconfirmed Omit / unomit (lost response or refusal) keeps the row's values concealed and shows the recovery Retry; a successful unrelated operation does not clear it
+- totals are concealed while an operation is pending, data is loading, or a synchronization / recovery error is shown
+- Retry reads the authoritative raw Omitted state first; if that read fails, nothing else runs. After a confirmed read it recomputes and refreshes only when table N/A is confirmed inactive (refresh-only when table N/A is active or unknown) and then synchronizes the Omitted summary. It never replays the original action
+- every confirmed deletion of a persisted row synchronizes the Omitted summary, whatever the local row's Omitted flag
+
+25.6.4 Waste Type Selection
+
+- the selection shown while saving is pending; the accepted Waste Type changes only after the row context update returns the row's own ID
+- a new row is created blank first and then receives the Waste Type through the context update, which rejects a code already used in another row
+- selecting the same code again, or leaving the selector, saves nothing
+- Waste Type changes are refused while the row or table is N/A or the row is Omitted
+- a confirmed change runs the existing recompute and refresh
+- an ambiguous outcome is checked by one read-back of the row context; if that read-back fails, the row's selector is locked with a reload message until the rows are reloaded (queued selections and Retry do not unlock it)
 
 25.7 B7 Relevant Materials Product Pattern
 
@@ -2723,18 +2874,23 @@ Rows support Omitted (Sensitive / Confidential).
 Product behavior:
 
 - omitted values remain preserved
-- omitted rows are excluded from aggregation
 - removing Omitted restores normal answer-state interpretation
-- remaining eligible numeric rows continue to contribute to the derived total
-- numeric zero remains a valid value
+- known non-N/A numeric values of a branch contribute to its sum, including values marked Omitted; zero is a valid value
+- an ordinary missing quantity does not invalidate an otherwise calculable total; without any eligible numeric value the total normally stays NULL
+- an Omitted raw input propagates confidentiality: the affected derived total(s) of its branch are persisted with value_jsonb.omitted_sensitive = true
+- an Omitted raw input without a known numeric value makes the affected total(s) of its branch NULL and Omitted
+- the other Mass / Volume branch is independent
+- a stored total value may coexist with omitted_sensitive; the UI and export never disclose it
 
-Raw-row Omitted state does not automatically propagate to the derived total.
+Examples (overall branch total):
 
-Each derived total follows its own canonical answer-state contract.
+100 + 50 → 150, answered
+100 + 50 (Omitted) → 150, Omitted
+100 + unknown (Omitted, no value) → NULL, Omitted
+100 + ordinary Missing → 100, answered
+0 → 0, answered
 
-If a derived total is explicitly marked Omitted, that explicit state remains authoritative according to normal answer-state precedence.
-
-This behavior is datapoint-specific and must not be generalized to other derived datapoints.
+This behavior is B7-specific and must not be generalized to other derived datapoints.
 25.7.5 Not Applicable Semantics
 
 The table supports table-level Not applicable.
@@ -2746,7 +2902,7 @@ Behavior:
 - repeatable rows are preserved
 - derived totals receive na = true
 
-Removing Not applicable restores the previous values and rows.
+Removing Not applicable restores the preserved values and rows and recomputes the totals once; Omitted flags replaced by N/A at activation are not restored.
 
 25.7.6 UX Behavior
 
@@ -2763,6 +2919,17 @@ Current helper guidance:
 The table should be completed only when material-flow reporting is relevant to the undertaking.
 
 If not relevant, the user should mark the table as Not applicable.
+
+25.7.6.1 Persistence (current implementation)
+
+- one optional material name and one quantity per row; the quantity goes to WeightOfMaterialUsed (kg / t) or VolumeOfMaterialUsed (m3)
+- the name and the quantity are written by one RPC; because an empty name deletes the stored name, amount, clear and unit writes always pass the latest confirmed name, never an unsaved draft
+- a unit change relabels the confirmed amount through the same RPC, which removes the other branch's answer
+- name changes update the row context (duplicate names are rejected) and then the name answer; a partial outcome is reconciled by read-back
+- Omit / unomit writes the branch answer's flag, then the server recomputes and the Omitted summary is synchronized; this sequence is not atomic, and while its outcome is unconfirmed the affected totals stay concealed
+- every confirmed deletion of a persisted row synchronizes the Omitted summary, also when the row was not marked Omitted; a later recompute or summary failure does not undo the deletion
+- the row Retry reads back and reconciles the affected persisted row, without replaying the write or recomputing the totals
+- the table-sync Retry recomputes and refreshes the totals when table N/A is confirmed inactive (refresh-only when table N/A is active or unknown) and synchronizes the Omitted summary; it never repeats a row write
 
 25.7.7 Completion Philosophy
 

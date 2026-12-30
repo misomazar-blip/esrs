@@ -1348,6 +1348,19 @@ Important rule:
 
 Displayed totals must come from this RPC, not from client-side recomputation over render rows.
 
+Authorization (CTA.1 / CTA.1a, database/harden_vsme_ctas_v2_access.sql):
+
+- SECURITY INVOKER (caller RLS applies), owner postgres, search_path = public
+- auth.uid() must be set and the caller must be a member of the report's company; missing identity, a nonexistent report and an unauthorized report raise the same generic permission denied (SQLSTATE 42501); there is no privileged-role bypass (service_role without an authenticated identity is denied)
+- the completion query is bound to the authorized company in one snapshot
+- completion inputs come from authorized projections: questions of topics the caller may view and answers the caller may read — owner / admin, or an explicit company_member_topic_access row with can_view = true; access_type alone grants nothing
+- every answer read (fact roll-up, conditional-child and gate-parent activation, B7 branch activity, B4 medium activity, B8 Country state) uses the authorized answers, so a hidden parent answer cannot activate a visible child
+- synthetic B4 (empty table) and B8 Country items are emitted only when all their driver questions are authorized
+- continue / suggested sections are derived from the authorized section totals only
+- EXECUTE revoked from PUBLIC and anon; authenticated, service_role and postgres keep it
+
+The user recorded a verified dry-run and deployed hashes for this migration before this documentation; this documentation does not independently verify the live database.
+
 Dataset Authority
 
 get_vsme_ctas_for_report_v2 is completion-aware and is not identical to the raw render dataset.
@@ -1680,6 +1693,19 @@ missing_count = total - completed
 total = completion-scope denominator
 progress_ratio = completed / total
 last_updated_at = latest answer update in that section’s completion dataset
+
+completion_answer_states (CTA.2, database/expose_vsme_cta_v2_completion_answer_states.sql; additive, appended to each section object):
+
+{ "<disclosure_question.id>": "answered" | "missing" | "na" | "omitted", ... }
+
+- built from the existing authoritative answer_states of the authorized completion dataset; no new classification or answer read
+- contains only real, authorized, eligible completion questions; technical, inactive, excluded and unauthorized questions (including the excluded B7 raw helper datapoints) never appear
+- synthetic B4 / B8 items keep their counter contribution but are not mapped, so the number of keys may be lower than total
+- a duplicate real question item raises an error instead of being deduplicated
+- section counts, continue and suggested semantics are unchanged
+- B7 branch eligibility remains based on preserved raw value_numeric IS NOT NULL (zero included); N/A / Omitted overlays do not erase a used branch
+
+Current consumer: the eight B7 derived-total status icons (lib/vsme/ctaCompletionProjection.ts). Not every rendered question has a mapped state.
 
 Export readiness must be informative and never blocking.
 
@@ -2158,6 +2184,105 @@ Important rules:
 - completion semantics remain datapoint-based
 
 The RPC must merge value_jsonb metadata rather than blindly replacing it.
+
+Current committed contract (database/fix_b5_upsert_area_clear_and_report_scope.sql; repository-verified, deployment state is environment-specific):
+
+upsert_b5_repeatable_row(
+  p_report_id uuid,
+  p_b5_repeatable_instance_id uuid,
+  p_linked_site_repeatable_instance_id uuid DEFAULT NULL,
+  p_area_numeric numeric DEFAULT NULL,
+  p_relation_choice text DEFAULT NULL,
+  p_set_omitted boolean DEFAULT false,
+  p_clear_row boolean DEFAULT false,
+  p_clear_area boolean DEFAULT false
+) RETURNS void
+
+The former seven-parameter function is dropped and replaced in the same migration; no ambiguous overload remains.
+Existing callers that omit p_clear_area keep working through its default.
+
+Validation:
+
+- the B5 instance must belong to p_report_id, with section_code 'B5' and group_code 'B5_BIODIVERSITY_TABLE'
+- p_relation_choice must be 'in', 'near', 'clear' or NULL
+
+Area-only clear (p_clear_area = true):
+
+- standalone operation: refused when combined with a non-null p_area_numeric, p_clear_row, p_set_omitted, a non-null Site or a non-null Relation
+- sets value_numeric to NULL on the existing Area answer only
+- creates no Area answer
+- preserves the answer row, its value_jsonb (unit, linked_site_id, na, omitted_sensitive and other keys), the Site, the Relation answers, the repeatable instance and other datapoints
+
+Area value update (non-null p_area_numeric):
+
+- merges value_jsonb; existing keys are preserved
+- assigns unit = 'ha' and linked_site_id = p_linked_site_repeatable_instance_id, as before (the client passes the row's accepted Site)
+- a non-object value_jsonb is replaced, as before
+
+Full-row clear (p_clear_row = true) remains a distinct operation:
+
+- deletes the Area answer
+- sets both Relation booleans to NULL and resets their value_jsonb to { "linked_site_id": p_linked_site_repeatable_instance_id }, then removes omitted_sensitive
+- existing behavior / limitation: the merge requirement above applies to the ordinary metadata-preserving updates (Area value, Relation choice, Omit, linkage-only updates), to the Area-only clear and to set_b5_site_link; the legacy full-row clear path is the implemented exception — it deletes the Area answer and resets the Relation answers' metadata as described. This documents current behavior and is not a recommendation for other RPCs.
+
+Legacy linkage parameter:
+
+p_linked_site_repeatable_instance_id is still accepted: it drives a linkage-only Area metadata update when no other change is requested, and it is assigned by Area and Relation writes.
+Standalone Site assignment and unlinking use set_b5_site_link.
+
+Security:
+
+- SECURITY INVOKER (RLS applies), owner postgres, no function configuration (no SET search_path)
+- the migration preserved the existing ACL exactly, including EXECUTE for PUBLIC and anon; it did not harden these permissions
+
+---
+
+### set_b5_site_link(...)
+
+Source: database/add_b5_site_link_rpc.sql (repository-verified; deployment state is environment-specific).
+
+Signature:
+
+set_b5_site_link(
+  p_report_id uuid,
+  p_b5_repeatable_instance_id uuid,
+  p_linked_site_repeatable_instance_id uuid
+) RETURNS void
+
+Purpose:
+
+Standalone structural Site linkage of one B5 row. Explicit NULL unlinks.
+
+Validation:
+
+- p_report_id and p_b5_repeatable_instance_id are required
+- the B5 instance must belong to p_report_id with section_code 'B5' and group_code 'B5_BIODIVERSITY_TABLE'
+- a non-null linked Site must be a B1 instance (group_code 'sites') of the same report
+- a B5 answer whose value_jsonb is neither an object nor NULL is refused (the call fails); it is never overwritten
+
+Assign / change:
+
+- sets value_jsonb.linked_site_id on every existing B5 answer row of the instance (Area and Relation), merged with the existing metadata
+- if no B5 answer row exists, inserts only an Area metadata carrier: value_numeric NULL, value_jsonb { "unit": "ha", "linked_site_id": ... }
+- no Relation answer is created by linkage alone
+
+Unlink (NULL):
+
+- removes linked_site_id from the existing B5 answer rows
+- no answer row is inserted or deleted; the row is not cleared
+
+Never changes:
+
+- Area numeric values, Relation booleans, na / omitted_sensitive flags or other metadata
+- repeatable instances
+- completion or applicability: linkage is not a completion fact, and a metadata-only Area answer remains Missing
+
+Security:
+
+- SECURITY INVOKER (RLS applies), owner postgres
+- search_path set to '' with fully qualified relations
+- EXECUTE granted to authenticated and service_role; PUBLIC and anon explicitly revoked
+- no existing RPC, permission or RLS policy was changed by the migration
 
 ---
 
@@ -2763,6 +2888,73 @@ Important rules:
 
 CTA branch eligibility remains governed by `get_vsme_ctas_for_report_v2`
 and is not redefined by this recompute RPC.
+
+W2.1 final contracts (database/atomic_b7_waste_omitted.sql; repository-verified):
+
+recalculate_b7_waste_totals(p_report_id uuid) RETURNS jsonb
+
+- returns the six totals as a JSON object keyed by datapoint
+- raw inputs: both quantities of every B7_WASTE_GENERATED_TABLE row; kg is converted to t; raw N/A inputs are excluded
+- hazard classification from the persisted row label: "non-hazardous" / "non hazardous" / "nonhazardous" → Non-hazardous, otherwise "hazardous" → Hazardous, otherwise other
+- per branch: Hazardous = sum of Hazardous values; 0 when only Non-hazardous values exist; otherwise NULL
+- per branch: Non-hazardous = sum of Non-hazardous values, otherwise NULL
+- per branch: overall total = sum of all values (other categories included), otherwise NULL
+- Omitted: known Omitted values are aggregated; any Omitted raw input of a branch (boolean true or the legacy string "true", metadata-only answers included) sets omitted_sensitive on all three totals of that branch; an Omitted input without a value makes all three NULL; the other branch is independent; without Omitted inputs the flags are removed
+- one statement reads raw and derived state and writes all six totals (values and flags) from the same snapshot
+- confirmed table N/A (all six totals N/A): nothing is written and the persisted values are returned
+- fails closed (nothing written) for partial derived N/A, malformed na / omitted_sensitive flags and raw inputs that are both N/A and Omitted
+- requires a complete ten-question Waste catalogue
+
+save_b7_waste_row_omitted(p_report_id uuid, p_repeatable_instance_id uuid, p_unit text, p_set_omitted boolean) RETURNS boolean
+
+- unit routing: kg / t → Mass, m3 → Volume; other units are refused
+- validates parameters, report access, report status, row identity (the B7 Waste row of the report), unit, catalogue, the Omit answer-state policy (allow_omit = false on a branch raw question or protected total refuses Omit) and table N/A (refused; partial or malformed derived N/A fails closed) before any write
+- Omit: sets omitted_sensitive (and removes na) on both raw answers of the branch; a missing answer becomes a metadata-only Omitted answer; no numeric value is invented
+- unomit: removes omitted_sensitive from the existing answers of the branch; nothing is created
+- then runs recalculate_b7_waste_totals in the same transaction; returns true; errors propagate (all or nothing)
+
+save_b7_waste_generated_table_na(p_report_id uuid, p_set_na boolean DEFAULT true) RETURNS boolean
+
+- activation: na on the existing raw answers and on all six totals (created where missing), omitted_sensitive removed; no recompute
+- removal: na removed from raw answers and totals, then recalculate_b7_waste_totals runs once; previous Omitted flags are not restored
+- W2.1 added only the shared lock; behaviour, signature and ACL are unchanged
+
+Shared rules:
+
+- the three functions take a report-scoped transaction advisory lock (720007, derived from the report id) before reading or writing Waste state
+- quantity saves, row deletion and Waste Type updates do not take this lock; they are not atomic with the recompute that the client runs afterwards
+- authorization in recalculate_b7_waste_totals and save_b7_waste_row_omitted: auth.uid() set, caller a member of the report's company, and owner / admin or an editor with an explicit topic row (can_view and can_edit) for every Waste topic; missing identity, unknown report or another company's report raise 42501; submitted reports are refused
+- save_b7_waste_generated_table_na has no explicit membership check of its own (RLS applies; removal is subject to the recompute's checks)
+- all three: SECURITY INVOKER, owner postgres, search_path = public; EXECUTE for authenticated, service_role and postgres; PUBLIC and anon revoked
+
+Deployment: the user recorded a verified dry-run and deployed function-body hashes for W2.1 before this documentation; this documentation does not independently verify the live database.
+
+---
+
+7.2 B7 Relevant Materials RPCs (database/add_b7_relevant_materials_table_rpc.sql)
+
+create_b7_relevant_material_row(p_report_id uuid, p_sort_order integer DEFAULT NULL, p_axis_identifier text DEFAULT NULL, p_label text DEFAULT NULL) RETURNS uuid
+update_b7_relevant_material_row_context(p_report_id uuid, p_repeatable_instance_id uuid, p_axis_identifier text, p_label text, p_sort_order integer DEFAULT NULL) RETURNS uuid
+delete_b7_relevant_material_row(p_report_id uuid, p_repeatable_instance_id uuid) RETURNS boolean
+save_b7_relevant_material_answer(p_report_id uuid, p_repeatable_instance_id uuid, p_name_text text DEFAULT NULL, p_value_numeric numeric DEFAULT NULL, p_unit text DEFAULT NULL, p_clear_numeric boolean DEFAULT false) RETURNS uuid
+recalculate_b7_relevant_material_totals(p_report_id uuid) RETURNS jsonb
+save_b7_relevant_materials_table_na(p_report_id uuid, p_set_na boolean DEFAULT true) RETURNS boolean
+
+save_b7_relevant_material_answer writes the name and the quantity in one call:
+
+- a NULL or empty p_name_text deletes the NameOfMaterialUsed answer; the client therefore always passes the latest confirmed name, never a draft
+- p_clear_numeric deletes both quantity answers
+- a quantity requires a non-negative value and kg / t / m3; it is written to WeightOfMaterialUsed (kg / t) or VolumeOfMaterialUsed (m3) and the incompatible branch answer is deleted
+- written answers drop na / omitted_sensitive and get source = 'user'
+
+recalculate_b7_relevant_material_totals:
+
+- per branch: sum of non-N/A values (kg converted to t), Omitted values included; NULL when an Omitted input has no value; NULL without values
+- sets omitted_sensitive on a branch total when the branch has an Omitted input; otherwise removes na / omitted_sensitive from the totals — it does not preserve table N/A, so the client never runs it while the table is N/A or its N/A state is unknown
+
+save_b7_relevant_materials_table_na follows the same activation / removal pattern as the Waste N/A RPC (removal recomputes once; Omitted flags are not restored).
+
+Security: SECURITY INVOKER, search_path = public, EXECUTE granted to authenticated; no explicit membership, topic or submitted-report checks in these functions (RLS applies). Materials Omit / unomit uses a direct client write of the branch answer's metadata, not an RPC, and is not atomic with the recompute.
 
 8. Questionnaire Interaction Metadata (non-RPC scope authority)
 

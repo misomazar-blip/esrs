@@ -551,6 +551,30 @@ Optimistic local updates are protected by an active-report guard.
 Under the current Next.js routing configuration, different report IDs use separate component instances and report-keyed synchronization state.
 Changes to report routing, component ownership or cacheComponents configuration require re-verification of these isolation assumptions.
 
+B3 Energy coordination (separate from the GHG FIFO above):
+
+The Energy Breakdown inputs and the manual TotalEnergyConsumption are not B3 recompute sources and are not admitted to this FIFO.
+They use the shared NumericCommitCoordinator (docs/04_answer_contract.md, Section 1A) with one report-scoped Energy chain keyed by the TotalEnergyConsumption question.
+Breakdown edits, manual aggregate edits, the aggregate's N/A / Omit actions and Energy recovery run on that chain in request order.
+
+Each breakdown commit is planned from the latest accepted (persisted) state when it runs and executed as sequential saveAnswer / clearAnswer writes that stop at the first failed write.
+This is client-side orchestration, not a server-side Energy recompute RPC, and there is no transaction: earlier successful writes are not rolled back.
+
+Outcomes:
+
+not saved — the first write failed; nothing was persisted
+saved, not synchronized — every write persisted; a follow-up refresh failed
+partial — earlier writes persisted, a later one failed; the Energy answers are read back authoritatively (only while the originating report is active) and the card shows the confirmed values with Retry
+unconfirmed — the read-back failed; breakdown and manual total commits are refused until a successful Retry
+
+Retry always starts from an authoritative read-back.
+It is refused when a value of the affected row is neither its previous nor its planned value (a newer value is never overwritten).
+The aggregate is recalculated from the confirmed rows.
+
+Persisted totals that do not match the persisted breakdown are corrected only through the explicit "Recalculate totals" action, which is blocked while a contributor cannot be resolved and never changes a standalone manual total.
+
+Energy recovery is unrelated to the GHG recompute FIFO and its Retry.
+
 4. Render dataset vs completion dataset
 
 This distinction is critical.
@@ -1059,6 +1083,21 @@ optimistic UI update
 refresh progress via RPC as needed
 trigger deterministic helper recompute RPCs where source datapoints affect persisted derived datapoints
 
+Migrated numeric inputs (contract: docs/04_answer_contract.md, Section 1A):
+
+draft — the text being edited; never a persisted answer and never an input to completion or derived values
+accepted value — the value confirmed as persisted (hydrated or confirmed by a successful write)
+ordered save admission — NumericCommitCoordinator orders the commits and N/A / Omit actions of one migrated question per report; client-side only, no transaction or cross-session guarantee
+synchronization outcome — recompute / derived refresh / CTA refresh after a successful write; a failure there is reported as saved but not synchronized, never as a failed write
+
+Invalid numeric input is not persisted and triggers no recompute or progress refresh.
+
+Coordinator boundaries:
+
+B3 recompute sources stay owned by the existing report-keyed B3 mutation queue
+specialized Energy and repeatable-table flows keep their own ordering and persistence contracts
+non-migrated numeric inputs keep their existing save behaviour
+
 Additional provenance / ownership rule:
 
 Where the write flow supports provenance metadata:
@@ -1328,6 +1367,35 @@ Explicit answer states on derived totals must still be respected.
 This B7-specific projection prevents unused sibling measurement branches
 from incorrectly remaining Missing while preserving the canonical
 answer-state model.
+
+9.2 B7 Waste and Relevant Materials persistence architecture
+
+Shared contract:
+
+Each table keeps separate Mass (kg / t) and Volume (m3) branches; the server normalizes kg to t; no measurement_mode is persisted.
+Quantities follow the shared numeric contract (docs/04_answer_contract.md, Section 1A), must be non-negative (zero is valid) and require a selected unit.
+A unit change relabels accepted quantities; it never converts the entered number.
+Drafts and accepted (persisted) values stay separate; an invalid or pending draft never becomes a persisted quantity through a unit or context change.
+
+Ordering and identity:
+
+Waste and Relevant Materials each have one report-scoped operation chain (NumericCommitCoordinator keys b7:waste-generated and b7:relevant-materials).
+Operations resolve the latest row by its stable row ID when they run and check readiness and the confirmed table N/A state at that time.
+A deleted row's identity is never reused: a replacement placeholder gets a fresh client ID, so operations queued for a deleted row find no row and are skipped (no resurrection).
+Repeatable instances are created lazily on the first real write; an unpersisted row is removed locally, a persisted row through its delete RPC.
+Rows whose stored quantities carry mixed or ambiguous units are surfaced and repaired explicitly from an authoritative read-back; nothing is repaired automatically.
+The client chains are not transactions.
+
+Confidentiality (B7-specific; docs/04_answer_contract.md):
+
+Known non-N/A values, Omitted included, contribute to the branch sum; an Omitted raw input protects the derived total(s) of its branch, and an unknown Omitted value makes them NULL.
+Waste: save_b7_waste_row_omitted changes both raw answers of one row branch and recomputes in the same transaction; recalculate_b7_waste_totals writes all six totals with their flags in one statement. The client never writes derived Omitted metadata.
+Relevant Materials: Omit / unomit is a client flag write followed by a separate server recompute; it is not atomic.
+The client presentation fails closed: persisted raw or derived Omitted state protects a branch, and totals are concealed while operations are pending, data is not loaded, or synchronization / recovery is unresolved.
+
+Completion projection consumer:
+
+get_vsme_ctas_for_report_v2 publishes completion_answer_states per section; the client uses it only for the eight B7 derived-total status icons and never derives a state locally (docs/03_rpc_contracts.md, Section 4).
 
 10. Conditional activation logic
 
@@ -1672,6 +1740,12 @@ Current export caveat:
 
 Export currently reads persisted disclosure_answer rows, but should be further aligned to current v2 render/completion and explicit Omitted semantics contracts where legacy paths remain.
 
+Export confidentiality boundary (lib/vsme/getVsmeExportSnapshot.ts, lib/vsme/export/renderVsmeHtml.ts):
+
+an Omitted answer (boolean true or the compatible string "true") is presented as Omitted before any typed value or JSON fallback is serialized
+B7 derived totals are also concealed when a bounded, report-scoped, metadata-only check finds an Omitted raw input in their branch (Waste: all three totals of the branch; Materials: the branch total), or when that check fails or cannot be resolved
+this is a defensive presentation layer: it does not calculate a replacement value, persist Omitted state or change completion counters; the persisted answer states remain authoritative
+
 16. Where logic lives
 
 DB/RPC owns:
@@ -1715,6 +1789,14 @@ Additional clarification:
 UI may orchestrate richer repeatable flows
 (add/remove rows, row-local save, helper messaging, prefill hints, soft validation),
 but answer-state, scope, completion, and ownership semantics must still reconcile to DB/RPC contracts.
+
+B5 Biodiversity persistence boundary (lib/vsme/b5RowPersistence.ts):
+
+one B5RowCoordinator per report orders the operations of each logical row; independent rows run in parallel
+a logical row has a stable key that survives the conversion of a draft row to a persisted repeatable instance; at most one instance is created per row and a concurrent creation is shared
+Site, Relation, Area, N/A, Omit and delete are distinct actions; each write carries its own action value plus the row's accepted values, never another field's unconfirmed draft
+Site assignment and unlinking use set_b5_site_link; the other actions use the existing B5 RPCs and N/A / Omit metadata writes (docs/03_rpc_contracts.md, 6.1)
+ordering is client-side only: no cross-session serialization and no atomicity across a multi-write action
 
 Additional clarification:
 

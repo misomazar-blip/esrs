@@ -50,6 +50,140 @@ where supported by the product flow.
 
 ---
 
+# 1A. Numeric Input & Persistence (shared contract)
+
+This section is the canonical contract of the shared numeric input and persistence architecture.
+Other documents reference it instead of repeating it.
+
+It describes the shared architecture. It does not mean that every numeric input already uses it:
+migration is incremental and opt-in per input path (see "Migration coverage" below).
+
+It does not change the typed-column mapping of Section 3 (including the legacy number → value_number mapping),
+the answer-state rules, completion logic, unit resolution or any RPC contract.
+
+Implementation:
+
+- lib/parseNumericInput.ts — commit-time parser
+- lib/exactNumericTransport.ts — exact JSON-number transport check
+- lib/numericAnswerCommit.ts — commit resolution, non-finite guard, NumericCommitCoordinator
+- lib/numericEnterKey.ts — Enter confirmation
+- lib/formatNumericDisplay.ts — formatLosslessNumericInputDisplay (migrated editable fields) and the existing formatNumericDisplay / formatNumericInputDisplay
+- components/FormattedNumberInput.tsx — explicit opt-ins: losslessDisplay, formatWhenBlurred, enterConfirm
+
+## Parsing (parseNumericInput)
+
+- A numeric draft is validated at commit time (blur, or Enter through the real blur), not while typing.
+- Comma and dot are both accepted as the decimal separator.
+- A single comma or dot is always the decimal separator, never a thousands separator ("1,234" and "1.234" both mean 1.234).
+- Thousands may be grouped with exactly one grouping character between correctly sized groups of three digits
+  (for example "1 234 567,89"). Accepted grouping characters: U+0020 space, U+00A0 no-break space,
+  U+202F narrow no-break space, U+2009 thin space.
+- A leading fraction is accepted (",5" / ".5" mean 0.5).
+- One leading sign is recognized: ASCII hyphen-minus or U+2212 minus sign.
+- Rejected (invalid, with a reason): mixed decimal separators ("1,234.56"), more than one decimal separator,
+  malformed grouping ("12 34", "1 234 5"), incomplete tokens ("-", ",", "3,"), exponent notation typed by a user ("1e3"),
+  hexadecimal notation ("0x10"), any other character, and a repeated or misplaced sign.
+- Empty or whitespace-only input is "empty": it is neither invalid nor zero.
+- Zero is valid. Negative zero ("-0", "−0", "-0,0") is normalized to zero and is accepted regardless of the negative-value policy.
+- Negative values and the integer restriction are caller options (allowNegative, integer).
+  The parser defines no datapoint validation policy; ranges, maximums and scale remain the caller's or the DB/RPC layer's responsibility.
+  Current callers keep their pre-existing policies (for example: standard flat numeric answers, B4 Amount and B5 Area allow negatives;
+  B7 Waste quantities and B7 Materials Amount do not). No current caller enables the integer option.
+- Output is a canonical decimal string: optional "-", integer digits without grouping or redundant leading zeros,
+  then "." and the fractional digits exactly as typed. No rounding, no precision reduction, no conversion through a JavaScript number.
+
+## Exact numeric transport (toExactJsonNumber)
+
+Parsing, transport and database storage are separate steps.
+
+Where an existing persistence path sends the value as a JSON number (standard saveAnswer writes and the B4, B5 and B7 RPC parameters),
+toExactJsonNumber accepts the canonical decimal only when the JSON-number serialization reproduces exactly the same decimal value.
+
+- A value that cannot be transported exactly is refused with validation feedback; it is never rounded, truncated, overflowed to Infinity or underflowed to zero.
+- No fixed significant-digit limit is applied.
+- This is a transport guarantee only. It does not guarantee unlimited PostgreSQL numeric precision or scale.
+- Existing typed columns and RPC parameter contracts are unchanged.
+
+## Trusted persisted values
+
+A value already persisted is not new user input. Hydrated values may serialize in exponent notation (for example "1e-7").
+
+Implemented behaviour, per supported integration path:
+
+- If the untouched field text equals the field's accepted (persisted) text, it is accepted without being re-parsed as user input.
+- Standard numeric answers (including the B3 manual total and Energy Breakdown) and B7 Waste / Materials additionally require that text to be an exact JavaScript number serialization.
+- B4 Amount and B5 Area require the hydrated text to be a finite number.
+
+This rule applies only to these integration paths. Newly typed exponent notation is always rejected.
+
+## Draft, accepted value and persistence
+
+- A draft is the text currently being edited. It is not a persisted answer.
+- Drafts do not drive authoritative completion, answer state, dependent calculations or persisted derived values.
+- The accepted value is the value confirmed as persisted (hydrated, or confirmed by a successful write).
+- Invalid input keeps its draft and validation feedback. It does not overwrite or clear the persisted answer,
+  and it triggers no write, no recompute and no CTA refresh.
+- An explicit empty commit follows the existing field-specific clear contract (Section 7 "Clearing Value" and the repeatable clear rules).
+  This section does not redefine physical deletion versus NULL clearing.
+- Non-finite values are refused before persistence. saveAnswer refuses, for every caller, a non-empty numeric value whose Number() is NaN or ±Infinity
+  (isRefusedNonFiniteNumericValue); the persisted answer is kept and nothing is recomputed or refreshed.
+- Persistence and the follow-up synchronization (recompute, derived refresh, CTA refresh) are reported separately.
+  When the write succeeded but a follow-up refresh failed, the outcome is "saved, not synchronized"
+  (for example "Saved. Related values or progress could not be refreshed; reload the page to update them.").
+  It must never be presented as a failed database write.
+
+## Ordered persistence (NumericCommitCoordinator)
+
+NumericCommitCoordinator is client-side ordering, not a database guarantee.
+
+- It keeps one ordered chain per report and ordering key. For migrated standard numeric questions the key is the question:
+  numeric commits and the N/A / Omit actions of that same question run in request order.
+- Draft generations: an edit made after a commit marks that commit's settlement as stale, so an older settlement never clears or replaces a newer draft.
+- UI updates of an operation apply only while its report is still the active report.
+- B3 recompute sources are admitted directly to the existing report-keyed B3 mutation queue; that queue keeps sole ownership of their ordering.
+- Specialized flows keep their own ordering and persistence contracts. Some reuse the coordinator class with a dedicated ordering key
+  (the B3 Energy chain, the B7 Waste and Relevant Materials table chains); their contracts are documented with those flows.
+- Not every numeric field uses the same queue, and non-migrated inputs keep their existing save behaviour.
+- Client-side serialization provides no transaction-level or cross-session guarantee.
+
+## Presentation and Enter confirmation
+
+Applies to inputs that opt in through FormattedNumberInput (UI presentation rules: docs/13_ui_visual_pattern.md).
+
+- While focused, the raw editable text is shown.
+- losslessDisplay: the blurred display uses formatLosslessNumericInputDisplay — space-grouped thousands, dot decimal,
+  every significant fractional digit kept; insignificant trailing fractional zeros may be dropped for display only. No rounding.
+- Text the parser rejects (an invalid draft, or a hydrated exponent value such as "1e-7") is shown exactly as given,
+  so it never looks like a different valid number.
+- formatWhenBlurred={false} shows the raw value while blurred where a caller needs it.
+- Formatting never changes drafts or stored values.
+- formatNumericDisplay / formatNumericInputDisplay remain the existing formatters for general and calculated display paths
+  and for inputs without losslessDisplay; they round to two decimals. Lossless formatting is not universal.
+- enterConfirm: a plain Enter confirms through the real blur; onBlur remains the only commit admission (no second save path).
+  Invalid input keeps focus and shows the field's existing validation feedback.
+  A handled Enter prevents form submission. Key repeat is swallowed; IME composition, modified Enter (Shift / Ctrl / Alt / Meta),
+  disabled and read-only inputs are left alone; a caller's own onKeyDown runs first and its preventDefault wins.
+
+## Migration coverage
+
+Verified call sites (VsmeSectionClient.tsx) using the shared parser, exact transport, losslessDisplay and enterConfirm:
+
+- standard numeric question cards: persisted inline rows and the standard numeric answer branches
+  (excluding the B1 primary-operations country question and the B8 turnover question), with N/A / Omit on the same ordered chain
+- B3 manual TotalEnergyConsumption and the Energy Breakdown inputs
+- B4 pollutant Amount
+- B5 Area
+- B7 Waste Generated quantities
+- B7 Relevant Materials Amount
+
+Not migrated (examples; existing behaviour unchanged): UI-only inline rows, the B1 Company Information grouped card,
+Site repeatable answers, B8 turnover inputs, B8 country rows and other B8 table inputs, B9 inputs, B10 inputs and other specialized inputs.
+
+Before changing a numeric input, inspect whether its path is migrated. Do not assume the shared contract applies to a non-migrated path,
+and do not extend migration coverage as a side effect of unrelated work.
+
+---
+
 # 2. Canonical Answer States
 
 Each in-scope ACTIVE question is always in exactly one state.
@@ -280,6 +414,8 @@ Pollutant:
 BENZENE
 
 Storage always follows answer_type.
+
+Exception: the B7 Waste Type lookup is persisted as repeatable-row context, not as an answer value: report_repeatable_instance.axis_identifier holds the canonical code and report_repeatable_instance.label the lookup label (docs/02_schema_map.md).
 
 Important clarification:
 
@@ -555,6 +691,17 @@ Important clarification:
 The logical UI row is not itself a persisted answer object.
 
 Persistence authority remains per underlying datapoint row.
+
+Current storage and clear rules (repository-verified; RPCs: docs/03_rpc_contracts.md, 6.1):
+
+- Area: value_numeric of AreaOfSiteInBiodiversitySensitiveArea, with value_jsonb.unit = 'ha'
+- Relation: value_boolean of SiteLocatedInABiodiversitySensitiveArea / SiteLocatedNearABiodiversitySensitiveArea (one true, one false)
+- Site: value_jsonb.linked_site_id on the row's B5 answers — structural metadata, not a completion fact
+- an Area-only clear sets the existing Area value_numeric to NULL and keeps the answer row and all its metadata; it creates no answer
+- a full-row clear (used only when the row would become entirely empty) deletes the Area answer and sets both Relation booleans to NULL
+- a metadata-only Area answer (value_numeric NULL) remains Missing
+- Area values follow the shared numeric contract (Section 1A); Area value updates merge value_jsonb
+- N/A and Omitted remain states of the underlying answers; the logical row has no persisted row state
 
 ---
 
@@ -1584,6 +1731,35 @@ The UI write flow must trigger recompute after the flag is removed.
 
 ---
 
+## B3 Energy Breakdown Storage Contract
+
+This contract applies to B3 Energy only. It is not a derived-datapoint model and does not apply to B3 GHG derived datapoints.
+
+Storage (unchanged):
+
+- member inputs (..._RenewableEnergyMember / ..._NonRenewableEnergyMember): value_text, holding the canonical decimal
+- row totals (EnergyConsumptionFromElectricity, EnergyConsumptionFromSelfGeneratedElectricity, EnergyConsumptionFromFuels): value_numeric
+- TotalEnergyConsumption: value_numeric
+
+Members, row totals and TotalEnergyConsumption are persisted answers.
+The Renewable / Non-renewable column totals are presentation-only.
+
+Writes are planned client-side and executed through the existing saveAnswer / clearAnswer operations; there is no server-side Energy recompute RPC.
+The persisted answers are the authoritative report state.
+
+Clear rules:
+
+- member and row-total clear: existing delete-row clear (clearAnswer)
+- TotalEnergyConsumption clear: safe numeric clear (value_numeric NULL; the answer row and its metadata are preserved)
+- clearing the last breakdown contributor clears the computed TotalEnergyConsumption
+- a standalone manual TotalEnergyConsumption is never overwritten by breakdown recalculation
+
+Calculation and mode rules: docs/10_Product_logic.md, 20.11. Ordering and recovery: docs/01_ARCHITECTURE.md, 3.8.1.
+Numeric parsing and transport: Section 1A.
+The Answer State Policy (TotalEnergyConsumption: allow_na = false, allow_omit = true) and the completion exclusions are unchanged.
+
+---
+
 ## B3 Derived Storage Contract
 
 Current B3 derived totals:
@@ -1999,20 +2175,26 @@ Normalization rules:
 ---
 ### Raw-row Answer-State Handling
 
-B7 Relevant Materials recompute respects answer-state overlays on repeatable raw inputs.
+B7-specific rules (Relevant Materials and Waste Generated; generic derived-datapoint and B3 GHG Omitted rules are unchanged):
 
-For aggregation:
+- raw answers marked N/A are excluded from the aggregation
+- known non-N/A numeric values of a branch contribute to its sum, including values marked Omitted; zero is a valid value
+- an ordinary missing quantity does not invalidate an otherwise calculable total; without any eligible numeric value the total normally stays NULL
+- an Omitted raw input propagates confidentiality: the affected derived total(s) of its branch are persisted with value_jsonb.omitted_sensitive = true
+- an Omitted raw input without a known numeric value makes the affected total(s) of its branch NULL and Omitted
+- the other Mass / Volume branch is independent
+- a stored total value may coexist with omitted_sensitive; the UI and export never disclose it
 
-- raw rows marked N/A are excluded from the numeric aggregation
-- raw rows marked Omitted are excluded from the numeric aggregation
-- remaining eligible numeric rows continue to be aggregated
-- numeric zero is a valid value and must not be treated as Missing
+Examples (overall branch total):
 
-Raw-row N/A or Omitted state does not automatically propagate the same answer state to the derived total.
+100 + 50 → 150, answered
+100 + 50 (Omitted) → 150, Omitted
+100 + unknown (Omitted, no value) → NULL, Omitted
+100 + ordinary Missing → 100, answered
+0 → 0, answered
 
-The derived total follows its own canonical answer-state contract.
-
-If the derived total itself is explicitly marked N/A or Omitted, that state must be preserved and must take precedence over any stored numeric value.
+The recompute derives the totals' omitted_sensitive from the raw inputs and removes other na / omitted_sensitive flags from the totals; a manually set flag on a total is not preserved by it.
+Table-level N/A is applied and removed through the table N/A RPC (Waste additionally preserves a confirmed all-six table N/A inside its recompute).
 ---
 
 ### Block-level N/A
@@ -2031,6 +2213,25 @@ Omitted > N/A > Answered > Missing
 
 ---
 
+## B7 Waste Generated Derived Totals
+
+Current authority:
+
+recalculate_b7_waste_totals(p_report_id uuid) (docs/03_rpc_contracts.md, 7.1)
+
+Derived totals per branch (Mass in t, Volume in m3):
+
+- TotalHazardousWasteGenerated{Mass,Volume}: sum of the values of rows whose persisted label classifies as Hazardous; 0 when the branch only has Non-hazardous values; otherwise NULL
+- TotalNonHazardousWasteGenerated{Mass,Volume}: sum of the Non-hazardous values, otherwise NULL
+- TotalWasteGenerated{Mass,Volume}: sum of all values of the branch, otherwise NULL
+
+The hazard classification comes from the persisted row label (report_repeatable_instance.label); no other mechanism exists.
+
+Omitted and N/A follow the B7-specific rules above: an Omitted raw input protects all three totals of its branch; an unknown Omitted value makes all three NULL.
+A confirmed table N/A (all six totals N/A) is preserved by the recompute; partial derived N/A fails closed.
+
+---
+
 ## Export Implication
 
 Persisted derived datapoints are part of the report snapshot.
@@ -2038,6 +2239,13 @@ Persisted derived datapoints are part of the report snapshot.
 Export must use persisted disclosure_answer values.
 
 Export must not recompute B3 derived totals or intensity from UI helper logic.
+
+B7 export confidentiality:
+
+- an Omitted answer is presented as Omitted; its typed value and any JSON fallback are never serialized
+- a B7 derived total is concealed when its branch has an Omitted raw input (Waste: all three totals of the branch; Materials: the branch total), checked by a bounded, report-scoped metadata-only lookup that recognizes boolean true and the string "true"
+- a failed or unresolvable lookup conceals the affected totals
+- this concealment computes no replacement value, persists nothing and does not change completion counters
 
 ## B8 Employee Turnover Rate
 

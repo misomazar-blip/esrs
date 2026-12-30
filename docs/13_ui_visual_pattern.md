@@ -635,6 +635,16 @@ Rules:
 - formatting must not modify persisted values
 - formatting is presentation-only
 
+Shared editable numeric field behaviour (migrated inputs only; technical contract: docs/04_answer_contract.md, Section 1A):
+
+- focused: the raw typed text is shown, without formatting while typing
+- blurred: lossless display — space-grouped thousands, dot decimal, all significant decimals kept, no rounding
+- an invalid draft stays visibly as typed with the field's validation message; it never looks like a different valid number
+- plain Enter confirms like leaving the field; an invalid value keeps focus and shows the validation message
+- inputs not yet migrated keep the existing formatting
+
+These rules do not change input layout, typography or spacing.
+
 8. SPACING & DENSITY
 
 Goals:
@@ -1652,6 +1662,15 @@ clicking or focusing its content selects that question, including interaction wi
 at xl, the whole Energy card shows the existing active styling (green #1D6340 border and #E3F0E8 halo) while TotalEnergyConsumption is the active question
 alignment rules: Section 33.5
 
+Input locks and recovery presentation (all breakpoints; behavior: docs/10_Product_logic.md, 20.11):
+
+non-empty drafts disable the competing inputs while typing, with the existing mode helper text; nothing is saved from a draft
+an invalid or refused input shows its message under the input and keeps the typed text
+a stored value that cannot be read as a number is shown as stored, with a warning
+a partial or unconfirmed save shows one card-level alert with Retry; after a conflicting Retry the alert is shown without Retry
+totals that do not match the saved breakdown show an amber notice with "Recalculate totals"
+no new layout, typography or spacing is introduced
+
 23. B3 GHG Visual Pattern
 
 B3 GHG is a composite card with normal source inputs and derived outputs.
@@ -1822,6 +1841,8 @@ at xl, active highlighting uses the existing green border (#1D6340) and halo (#E
 no synthetic question IDs and no additional selection state
 
 The redesign does not change calculation, persistence, answer-state policy, activation or completion.
+
+Amount input presentation (both B4 paths): the shared editable numeric field behaviour applies (see the numeric clarification before Section 8); an invalid, precision-refused or failed Amount shows its message below the Amount field and keeps the typed text.
 
 24. Derived Warning / Not-Computable Pattern
 
@@ -2070,6 +2091,13 @@ table-level N/A is disabled when an omitted row exists; the existing tooltip and
 Omitted rows retain their existing message and row options
 no new aggregate status icon is introduced
 
+Feedback and confirmed state (B5 rows):
+
+each field shows only its own error; an unrelated successful action does not clear it
+an invalid Area keeps the typed text with its message; a failed Site / Relation / N/A / Omit change returns the control to the last saved value
+"The saved state could not be confirmed..." is shown when an N/A / Omit outcome could not be read back; "Saved, but the latest progress could not be refreshed..." when only the refresh failed
+while table-level N/A hides the rows, outstanding row errors are shown at card level
+
 25.8 B5 Density Principle
 
 B5 should feel visually lighter than B4.
@@ -2252,9 +2280,7 @@ Rules:
 
 Aggregation behavior:
 
-- omitted Mass rows are excluded from the Mass total calculation
-- omitted Volume rows are excluded from the Volume total calculation
-- raw-row Omitted does not automatically mark the corresponding derived total as Omitted
+- an Omitted row's known value still contributes to its branch total, and that total is protected (Omitted); the total is never displayed while protected (docs/10_Product_logic.md, 25.7.4)
 
 26.6 Advanced Actions Menu Behavior
 
@@ -2276,7 +2302,7 @@ Rules:
 - underlying row values remain preserved
 - repeatable rows remain preserved
 - N/A state is reflected on the derived completion outputs
-- removing Not applicable restores the previous table state
+- removing Not applicable restores the preserved rows and values; Omitted flags replaced at activation are not restored
 
 The table-level N/A interaction must not delete or clear preserved repeatable-row data.
 
@@ -2297,6 +2323,51 @@ already established in:
 - Sites
 - Subsidiaries
 - canonical repeatable flows
+
+26.9 Desktop Presentation and Derived Status Icons
+
+Desktop (xl):
+
+- single-line rows: narrow Row ID, flexible Name of key material, compact Unit, Amount, utility Actions (trash icon delete and the ⋯ row options menu)
+- totals below the table in the shared compact totals grid: a label column and Mass / Volume value columns, with tabular digits
+- below xl the existing presentation is preserved
+
+Derived status icons (TotalMassOfMaterialUsed, TotalVolumeOfMaterialUsed): see 26A.4.
+
+26A. B7 Waste Generated Visual Pattern
+
+26A.1 Table Layout (xl)
+
+- neutral composite card using the shared shell, table header: Row ID, Type of waste, Unit, Waste diverted to recycle or reuse, Waste directed to disposal, Total
+- each row uses two lines in a six-column grid (20px Row ID, 88px Unit, two flexible quantity columns, 92px Total, 64px actions): the Waste Type selector spans the first line; Unit, the two quantities and the row Total share the second line
+- Waste Type labels read Hazard status · Description · Code
+- the row Total is a read-only calculated field (neutral #F3F5F7 background, "Total (calculated automatically)"); it is presentation-only
+- utility actions: trash icon delete and the ⋯ row options menu (Omit)
+- an Omitted row hides its inputs and shows the Omitted message; an unconfirmed row shows its concealment message without values
+- below xl the existing responsive presentation is preserved
+
+26A.2 Totals
+
+- totals sit below the table in a compact grid: Waste category label column, then Total mass (t) and Total volume (m3) columns of 160px each
+- rows: Hazardous waste generated, Non-hazardous waste generated and the semibold Total waste generated
+- a protected branch shows the Omitted message instead of its three values; if both branches are protected, one message replaces both
+- concealed (pending, loading, unsynchronized) values show "—"
+
+26A.3 Feedback
+
+- row-level messages appear below the Waste Type selector (refusals, duplicate Waste Type, save failures, unconfirmed Waste Type)
+- a table-level recovery or synchronization message with Retry appears above the totals; a Waste Type selector locked by an unconfirmed outcome stays disabled until reload
+
+26A.4 Derived Status Icons (Waste and Relevant Materials)
+
+- six Waste totals and two Materials totals each show the existing QuestionStatusIcon at 16px in a fixed slot before the value, at xl and above only
+- question IDs come from the existing catalogue metadata; the state comes only from the CTA completion_answer_states projection, never from a locally inferred Missing
+- a missing, malformed or duplicate entry (question ID or section code) suppresses the icon
+- icons are suppressed while the CTA request is pending or failed; only the matching admitted request may publish for the active view (a response for report A is not applied after switching to B and back to A)
+- icons are suppressed while a table operation is pending, data is unavailable, a synchronization / recovery error is shown, the table N/A message is shown, or the value is concealed or Omitted
+- a valid Missing state may show the Missing icon; numeric zero may show Answered when the RPC reports it
+- when the displayed value and the published state disagree, the icon is suppressed instead of reclassifying either side
+- no layout change and no global icon migration
 
 27. B8 Workforce Visual Pattern
 

@@ -254,6 +254,14 @@ The breakdown is a calculation aid.
 
 This avoids creating multiple answer-state decisions for a helper breakdown where one aggregate disclosure decision is expected.
 
+Current persistence (B3 Energy only):
+
+- member datapoints: value_text; row aggregate datapoints and TotalEnergyConsumption: value_numeric
+- row aggregates and TotalEnergyConsumption are persisted; only the Renewable / Non-renewable column totals are presentation-only
+- writes are planned client-side from the persisted values and executed sequentially through existing answer writes (docs/04_answer_contract.md, B3 Energy Breakdown Storage Contract; docs/01_ARCHITECTURE.md, 3.8.1)
+
+This does not change the generic multi-member model.
+
 ---
 
 # 4. UI input structure
@@ -979,6 +987,14 @@ Underlying datapoints remain authoritative.
 
 ---
 
+## Site linkage and persistence coordination
+
+- the linked B1 Site is structural metadata (value_jsonb.linked_site_id) maintained by set_b5_site_link, not a completion-bearing datapoint
+- row actions (Site, Relation, Area, N/A, Omit, delete) are planned and ordered per logical row (docs/10_Product_logic.md, 25.5.9)
+- an Area-only clear keeps the row's other datapoints and its metadata
+
+---
+
 ## Omitted / N/A behavior
 
 Omitted and N/A semantics remain datapoint-based.
@@ -1175,18 +1191,37 @@ Rows support Omitted.
 Rules:
 
 - omitted values remain preserved
-- omitted rows are excluded from aggregation
 - removing Omitted restores normal answer-state interpretation
-- remaining eligible numeric rows continue to contribute to the derived total
-- numeric zero remains a valid value
+- known non-N/A numeric values of a branch contribute to its sum, including values marked Omitted; zero is a valid value
+- an ordinary missing quantity does not invalidate an otherwise calculable total; without any eligible numeric value the total normally stays NULL
+- an Omitted raw input propagates confidentiality: the affected derived total(s) of its branch are persisted with value_jsonb.omitted_sensitive = true
+- an Omitted raw input without a known numeric value makes the affected total(s) of its branch NULL and Omitted
+- the other Mass / Volume branch is independent
+- a stored total value may coexist with omitted_sensitive; the UI and export never disclose it
 
-Raw-row Omitted state does not automatically propagate to the derived total.
+This behavior is B7-specific and must not be generalized to other derived datapoints.
 
-Each derived total follows its own canonical answer-state contract.
+---
 
-If a derived total is explicitly marked Omitted, that explicit state remains authoritative according to normal answer-state precedence.
+## B7 Waste Generated vs Relevant Materials persistence
 
-This behavior is datapoint-specific and must not be generalized to other derived datapoints.
+Both tables use separate Mass / Volume branches, the shared numeric input contract, one report-scoped operation chain each and server-side recompute authority.
+
+Waste Generated:
+
+- two quantities per row (diverted to recycle or reuse, directed to disposal), written by separate RPCs
+- the Waste Type is row context (report_repeatable_instance axis_identifier / label), not an answer
+- row Omit / unomit is atomic with the recompute (save_b7_waste_row_omitted)
+- three derived totals per branch (Hazardous, Non-hazardous, overall)
+
+Relevant Materials:
+
+- one optional material name and one quantity per row, written together by save_b7_relevant_material_answer
+- the material name is an answer (NameOfMaterialUsed) and row context
+- row Omit / unomit is a client flag write followed by a separate recompute (not atomic)
+- one derived total per branch
+
+Details: docs/03_rpc_contracts.md, 7.1 and 7.2; docs/10_Product_logic.md, 25.6 and 25.7.
 ---
 
 ## N/A semantics
@@ -1200,7 +1235,8 @@ Rules:
 * repeatable rows are preserved
 * derived totals receive na = true
 
-Removing Not applicable restores the previous state.
+Removing Not applicable clears the N/A markers and recomputes the derived totals from the preserved inputs.
+Omitted flags removed when table-level N/A was activated are not automatically restored.
 
 ## Completion branch eligibility
 

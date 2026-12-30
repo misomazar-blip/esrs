@@ -1248,6 +1248,13 @@ breakdown-required reporting profiles
 Until then:
 UI must not attempt to “fix” this asymmetry client-side.
 
+Additional clarification (Energy persistence):
+
+A breakdown save is a sequence of separate saveAnswer / clearAnswer writes without a transaction.
+If a later write fails, earlier writes stay persisted; the client reads back the saved values and offers Retry.
+If the read-back also fails, breakdown and manual total writes are blocked until Retry or a page refresh.
+Ordering is client-side only (no cross-session serialization).
+
 30) Strict B3 derived computation semantics
 Current B3 Scope 1 + Scope 2 and Scope 1 + Scope 2 + Scope 3 derived totals intentionally use strict computation semantics.
 Current behavior:
@@ -1417,6 +1424,12 @@ Such rows:
 
 This is intentional product behavior.
 
+Additional clarification (Amount and medium change):
+
+In the active B4 path, a medium change clears the previous medium's Amount and then saves the new one in two RPC calls without a transaction; if the second call fails, the previous value is not restored automatically and the new medium is kept for a later Amount retry.
+
+Code finding (not verified at runtime): the legacy grouped B4 path saves the Amount under the new medium without clearing the previous medium's answer, so a previous-medium value can remain stored. That path is used only when B4 question-group metadata exists.
+
 34) B5 repeatable completion projection
 
 B5 biodiversity-sensitive site disclosures use a specialized CTA completion
@@ -1452,7 +1465,12 @@ Where the user chooses not to report an optional land-use disclosure, the
 existing Not applicable state is used according to the current product
 guidance.
 
-35) B7 Relevant Materials derived-total semantics
+Additional clarification (persistence):
+
+B5 row actions are ordered per logical row by a client-side coordinator, without cross-session serialization.
+An N/A or Omit action spans several writes without a transaction; a failure is reconciled by a scoped read-back, and when that read-back fails the state is reported as unconfirmed.
+
+35) B7 Waste and Relevant Materials derived-total semantics
 
 B7 Annual mass-flow of relevant materials uses datapoint-specific derived-total
 semantics.
@@ -1466,25 +1484,31 @@ Current persistence authority:
 
 recalculate_b7_relevant_material_totals(p_report_id uuid)
 
-Current behavior:
+Waste derived datapoints: TotalHazardousWasteGenerated{Mass,Volume}, TotalNonHazardousWasteGenerated{Mass,Volume}, TotalWasteGenerated{Mass,Volume} (recalculate_b7_waste_totals).
 
-- raw repeatable rows marked N/A are excluded from aggregation
-- raw repeatable rows marked Omitted are excluded from aggregation
-- remaining eligible numeric rows continue to contribute
-- numeric zero remains a valid value
+Current behavior (both tables):
+
+- raw answers marked N/A are excluded from aggregation
+- known non-N/A numeric values of a branch contribute to its sum, including values marked Omitted; zero is a valid value
+- an ordinary missing quantity does not invalidate an otherwise calculable total; without any eligible numeric value the total normally stays NULL
+- an Omitted raw input propagates confidentiality: the affected derived total(s) of its branch are persisted with value_jsonb.omitted_sensitive = true
+- an Omitted raw input without a known numeric value makes the affected total(s) of its branch NULL and Omitted
+- the other Mass / Volume branch is independent
+- a stored total value may coexist with omitted_sensitive; the UI and export never disclose it
 - derived totals remain persisted
 
-Important:
-
-Raw-row N/A or Omitted state does not automatically propagate the same state
-to the derived total.
-
-The derived total follows its own canonical answer-state contract.
-
-If a derived total is explicitly N/A or Omitted, that explicit state remains
-authoritative according to normal answer-state precedence.
-
 This behavior must not be generalized to other derived datapoints.
+
+Remaining limitations:
+
+- Relevant Materials Omit / unomit is a client metadata write followed by a separate recompute and summary synchronization, without a transaction; an unknown outcome keeps the branch concealed until the row is confirmed again
+- Waste quantity saves, unit changes, row deletion and Waste Type changes are separate RPCs followed by a separate recompute; they are outside the Waste advisory lock until that recompute runs
+- cross-session concurrency of the client chains has not been verified; ordering is per browser session
+- an ambiguous Waste Type update whose read-back fails locks that row's Waste Type selector until the rows are reloaded
+- a blank Waste instance whose creation committed but whose response was lost may remain as an orphan row; creation is not replayed automatically
+- the Relevant Materials recompute does not preserve table N/A; correctness relies on the client never recomputing through confirmed or unknown table N/A
+- the Omitted summary lists answers flagged with JSON boolean true only; the legacy string "true" is protected by export and the B7 reads but not listed (code finding, not verified at runtime)
+- the existing summary callers outside Waste and Relevant Materials do not use the summary synchronization outcome
 
 Derived datapoint semantics remain datapoint-specific unless explicitly
 standardized by architecture documentation.
@@ -1747,6 +1771,12 @@ Not verified:
 B3 derived rendering deliberately does not use value_number as a fallback.
 
 The general legacy numeric storage problem is not resolved. No migration is proposed here.
+
+Clarification (shared numeric input):
+
+The shared numeric input and persistence contract (docs/04_answer_contract.md, Section 1A) is migrated incrementally, path by path.
+
+It changes how migrated inputs parse, transport and confirm values. It does not resolve the legacy value_number mapping or this storage inconsistency, and no data migration was performed.
 
 45) B3 total-GHG intensity completion exclusions (historical — resolved by commit 6e2237e)
 

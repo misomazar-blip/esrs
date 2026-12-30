@@ -1112,6 +1112,52 @@ lookup rendering second
 
 Do not debug these issues as pure UI dropdown problems.
 
+6.20.2 B4 Amount and medium change
+
+First check which B4 rendering path is active: the active (non-grouped) path or the legacy grouped path (docs/13_ui_visual_pattern.md, 23.1).
+
+Amount feedback:
+
+invalid Amount — the field keeps the typed text with its validation message; no instance is created and nothing is written
+precision message — the value cannot be sent as an exact JSON number (docs/04_answer_contract.md, Section 1A)
+"could not be saved" — the save RPC failed; the row is not marked as saved
+
+Medium change (read-only checks):
+
+active path — the previous medium's Amount answer is cleared first, then the Amount is saved under the new medium's datapoint (two RPC calls, not atomic)
+  previous clear failed: the previous medium stays selected and its answer remains
+  previous clear succeeded, new save failed: the previous value is not restored; the new medium stays selected so the next Amount blur saves there
+legacy grouped path — the Amount is saved under the new medium's datapoint without clearing the previous medium's answer
+
+For the row's repeatable_instance_id, inspect which of AmountOfEmissionToAir / AmountOfEmissionToWater / AmountOfEmissionToSoil hold a value.
+
+6.20.3 B5 Site, Area and Relation persistence failures
+
+Symptoms:
+
+Site link missing or wrong
+Area value reverts, or remains after a clear
+Relation reverts
+N/A / Omit state unclear
+
+Check (read-only), per repeatable_instance_id:
+
+report_repeatable_instance: report_id, section_code 'B5', group_code 'B5_BIODIVERSITY_TABLE'
+linked Site: a B1 'sites' instance of the same report
+value_jsonb.linked_site_id on the row's B5 answers (Site changes go through set_b5_site_link; Area and Relation upserts also assign it from the legacy parameter)
+Area answer value_numeric (NULL after an Area-only clear; the answer row and metadata are kept)
+Relation answers value_boolean (one true, one false)
+na / omitted_sensitive on each answer
+
+Expected client behavior:
+
+a field error stays on its own field; an unrelated successful action does not clear it
+a failed Site / Relation / N/A / Omit write reverts that field unless the user edited it again
+an invalid Area keeps its draft and error; nothing is created or written
+after a failed N/A / Omit write the row is read back; if the read-back fails, "The saved state could not be confirmed..." is shown and no rollback is claimed
+"Saved, but the latest progress could not be refreshed..." means the write succeeded and only the refresh failed
+a failed delete keeps the row; after a confirmed delete, actions queued later for that row do not run
+
 6.21 Repeatable completion mismatch
 
 Symptoms:
@@ -1379,6 +1425,23 @@ Diagnostic procedure:
 
 Do not invoke a write RPC merely to diagnose this issue.
 
+6.22.1.3 B3 Energy partial writes and conflicting Retry
+
+Card messages:
+
+"Some energy values could not be saved..." — a breakdown save stopped after earlier writes succeeded; the table shows the read-back (saved) values; earlier writes were not rolled back
+"The saved energy values could not be confirmed..." — the read-back failed; breakdown and manual total commits are refused until Retry succeeds
+"The incomplete save could not be finished because the saved values have changed..." — Retry found a newer value in the affected row and wrote nothing
+"The saved totals do not match the saved breakdown values." — offered "Recalculate totals"
+
+Check (read-only):
+
+member answers in value_text; row totals and TotalEnergyConsumption in value_numeric
+whether each detail-mode row total equals the sum of its members and TotalEnergyConsumption the sum of the row totals (exact decimals)
+stored values that cannot be read as numbers block recalculation and are never treated as zero
+
+Energy recovery is not the B3 GHG Retry (6.22.1.1).
+
 6.22.2 B7 derived total / branch mismatch
 
 Symptoms:
@@ -1437,6 +1500,20 @@ CTA branch eligibility remains authoritative in:
 
 get_vsme_ctas_for_report_v2
 
+B7 confidentiality and recovery (read-only checks):
+
+expected totals: known non-N/A values of a branch, Omitted included, are summed; an Omitted raw input sets omitted_sensitive on the branch total(s); an Omitted input without a value makes them NULL (docs/04_answer_contract.md)
+a total shown as "—" or replaced by the Omitted message while a row is Omitted, an operation is pending, data is not loaded or a recovery / synchronization error is shown is expected fail-closed presentation
+Retry differs by path; none of them replays the original mutation:
+  Waste Retry — reads the authoritative raw Omitted metadata of the report; if that read fails, nothing else runs (no write, no recompute, no refresh, no summary); after a confirmed read it recomputes and refreshes only when table N/A is confirmed inactive, uses refresh-only (derived answers and CTA) when table N/A is active or unknown, and then synchronizes the Omitted summary
+  Materials row Retry — reads back the affected persisted row and reconciles it (releasing its unconfirmed concealment); it does not replay the write and does not recompute the derived totals
+  Materials table-sync Retry — recomputes and refreshes the derived totals when table N/A is confirmed inactive, refreshes the derived answers and CTA without recompute when table N/A is active or unknown, then synchronizes the Omitted summary
+Retry is not a reload: a Waste row whose Waste Type could not be confirmed stays locked with "...Reload the page before making further changes." until the rows are loaded again
+Waste: inspect raw answers of both branches per row (value_numeric, unit, na, omitted_sensitive, including metadata-only Omitted answers) and the six totals; a raw / derived Omitted mismatch on load shows the recovery Retry and writes nothing automatically
+Waste Type: inspect report_repeatable_instance.axis_identifier and label (section_code 'B7', group_code 'B7_WASTE_GENERATED_TABLE'), not disclosure_answer
+Materials: an unconfirmed Omit outcome keeps the branch concealed until the row is confirmed again (read-back, reload or confirmed deletion)
+do not call recalculate_b7_waste_totals or any write RPC merely to diagnose
+
 6.23 Omitted summary mismatch
 
 Symptoms:
@@ -1465,6 +1542,25 @@ Expected behavior:
 
 - section appears once
 - section disappears when last omitted datapoint is cleared
+
+Additional checks:
+
+the summary query matches value_jsonb omitted_sensitive as JSON boolean true; an answer flagged with the legacy string "true" is protected by export and the B7 reads but not listed by the summary
+the client summary synchronization returns false when the summary question cannot be resolved; Waste and Relevant Materials keep their recovery Retry in that case
+
+6.23.1 CTA access and completion_answer_states
+
+Symptoms:
+
+progress unavailable (permission denied, SQLSTATE 42501)
+a section or count differs between users
+a B7 total shows no status icon
+
+Check (read-only):
+
+the caller's company membership, role and company_member_topic_access rows (can_view); access_type alone does not grant CTA topic access
+the section's completion_answer_states contains the total's question ID (synthetic B4 / B8 items are never mapped)
+B7 icons are suppressed by design while the CTA request is pending or failed, a table operation is pending, the table is N/A, a sync / recovery error is shown, the value is concealed, or the displayed value and the published state disagree
 - output shows reporting sections, not datapoint IDs
 
 If omitted state is correct in DB but summary is stale:
@@ -1516,6 +1612,43 @@ stored:
 
 display:
 1 234.56
+
+Additional diagnostics for migrated numeric inputs (contract: docs/04_answer_contract.md, Section 1A; read-only checks):
+
+First check whether the input is migrated (FormattedNumberInput with losslessDisplay / enterConfirm and the shared parser). Non-migrated inputs keep the older two-decimal formatting and save behaviour.
+
+Invalid draft:
+
+the field keeps the typed text and shows validation feedback
+check the typed text against the parser grammar, not the stored value
+expected: no write, no recompute, no CTA refresh; the previously persisted value is unchanged
+
+Decimal separators and grouping:
+
+"1,234" and "1.234" both mean 1.234 (a single separator is always decimal)
+"1 234,56" is valid; "1,234.56" (mixed separators) and "12 34" (malformed grouping) are invalid
+typed exponent ("1e3") and hexadecimal ("0x10") input is invalid
+
+Transport precision refusal:
+
+message "This number has more digits than can be saved exactly." (or the field's precision message)
+the value cannot be sent as an exact JSON number; it is refused, never rounded
+
+Accepted versus persisted value:
+
+compare the draft, the accepted (persisted) value in the client and the stored typed column
+a hydrated value in exponent notation (for example "1e-7") is shown as stored and is trusted while untouched
+
+Duplicate blur / Enter concerns:
+
+Enter performs a real blur; onBlur remains the only commit path
+held Enter (key repeat) is swallowed
+check the commits of one migrated question are ordered (NumericCommitCoordinator), not raced
+
+Saved but not synchronized:
+
+message "Saved. Related values or progress could not be refreshed; reload the page to update them."
+the value is persisted; check the recompute / derived refresh / CTA refresh, not the write
 
 6.25 Omitted Summary Timing Dependency
 

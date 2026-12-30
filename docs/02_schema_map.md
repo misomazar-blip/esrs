@@ -231,6 +231,8 @@ If `access_type = all`, the user can access all topics.
 
 If `access_type = selected`, access is determined by this table.
 
+Clarification (verified answer and CTA access only): for disclosure_answer SELECT and get_vsme_ctas_for_report_v2, the recorded effective rule is company membership AND (owner / admin OR an explicit row in this table with can_view = true for the question's topic); access_type = 'all' alone does not grant answer or CTA topic access (database/harden_vsme_ctas_v2_access.sql). This does not describe every other policy.
+
 ---
 
 ## report
@@ -357,6 +359,8 @@ Examples:
 - NACE code
 - waste type code
 - pollutant code
+
+Exception: the B7 Waste Type is not stored in disclosure_answer. It is repeatable-row context of a report_repeatable_instance with section_code 'B7' and group_code 'B7_WASTE_GENERATED_TABLE': axis_identifier = canonical lookup code (waste_type / EFRAG_VSME_2025), label = lookup label. A row without a Waste Type carries a generated internal axis_identifier (waste_...).
 ---
 
 ## report_repeatable_instance
@@ -1014,6 +1018,14 @@ Returned completion fields per section include:
 
 Completion semantics:
 
+Additional property per section (additive):
+
+- completion_answer_states — real, authorized, eligible completion question IDs mapped to answered | missing | na | omitted (synthetic B4 / B8 items are counted but not mapped; see 03_rpc_contracts.md, Section 4)
+
+The function is SECURITY INVOKER and bound to the caller's authorized company and topics (05_rls_policies.md, Section 10).
+
+Completion semantics:
+
 - `answered_count` = typed answers only
 - `na_count` = explicit N/A rows
 - `omitted_count` = explicit Omitted / Sensitive rows
@@ -1023,6 +1035,14 @@ Completion semantics:
 ### B7-specific completion projection
 
 B7 repeatable Waste and Relevant Materials inputs use a raw-input / derived-output model.
+
+Current answer structure:
+
+- Waste rows: report_repeatable_instance (B7_WASTE_GENERATED_TABLE) with the Waste Type context; raw answers WasteDivertedToRecycleOrReuse{Mass,Volume} and WasteDirectedToDisposal{Mass,Volume} (value_numeric, unit)
+- Waste derived totals (flat answers): TotalHazardousWasteGenerated{Mass,Volume}, TotalNonHazardousWasteGenerated{Mass,Volume}, TotalWasteGenerated{Mass,Volume}
+- Relevant Materials rows: report_repeatable_instance (B7_RELEVANT_MATERIALS_TABLE); answers NameOfMaterialUsed (value_text), WeightOfMaterialUsed or VolumeOfMaterialUsed (value_numeric, unit)
+- Materials derived totals (flat answers): TotalMassOfMaterialUsed, TotalVolumeOfMaterialUsed
+- an Omitted raw answer may be metadata-only (value_numeric NULL, value_jsonb.omitted_sensitive = true)
 
 - repeatable raw input facts are excluded from CTA completion
 - derived totals are the completion-bearing outputs
@@ -1714,6 +1734,15 @@ The table-style pattern does not change:
 
 It changes only the interaction and rendering model.
 
+Current B3 Energy typed storage (no schema change):
+
+- Renewable / Non-renewable member inputs (..._RenewableEnergyMember, ..._NonRenewableEnergyMember): value_text, holding the canonical decimal
+- row totals (EnergyConsumptionFromElectricity, EnergyConsumptionFromSelfGeneratedElectricity, EnergyConsumptionFromFuels): value_numeric
+- TotalEnergyConsumption: value_numeric
+
+Row totals and TotalEnergyConsumption are persisted answers; only the Renewable / Non-renewable column totals are presentation-only.
+This storage model applies to B3 Energy only; B3 GHG derived datapoints follow their own contract (docs/04_answer_contract.md).
+
 Additional clarification:
 
 If Omitted / Sensitive is supported in composite cards,
@@ -1757,6 +1786,10 @@ Examples:
 - B4 pollutant rows use Pollutant lookup
 - B7 waste rows use Waste Type lookup
 - B8 workforce country rows use Country lookup
+
+B5 biodiversity rows (repeatable instances with section_code 'B5' and group_code 'B5_BIODIVERSITY_TABLE') carry the linked B1 Site as structural metadata: value_jsonb.linked_site_id on the row's B5 answers.
+It is not a completion-bearing datapoint and is maintained by set_b5_site_link (docs/03_rpc_contracts.md, 6.1).
+A Site linkage on a row without answers is carried by a metadata-only Area answer (value_numeric NULL, value_jsonb with unit and linked_site_id), which remains Missing.
 
 Lookup-backed repeatable fields still persist normal `disclosure_answer` rows linked to `repeatable_instance_id` where applicable.
 

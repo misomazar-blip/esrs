@@ -307,6 +307,8 @@ BENZENE
 
 Translated labels are presentation-only and must never be persisted as report answers.
 
+Exception (B7 Waste Type): the Waste Type is repeatable-row context, not an answer value. Its canonical lookup code (waste_type / EFRAG_VSME_2025) is stored in report_repeatable_instance.axis_identifier and its label in report_repeatable_instance.label (docs/02_schema_map.md).
+
 Optional metadata is stored in:
 
 value_jsonb
@@ -328,6 +330,18 @@ Example metadata:
 { "source": "user" }
 
 { "source": "system" }
+
+## Numeric input & persistence (shared)
+
+Migrated numeric inputs use the shared numeric contract (docs/04_answer_contract.md, Section 1A):
+
+- drafts are validated at commit time with parseNumericInput (comma or dot decimal, space grouping)
+- JSON-number transport must be exact (toExactJsonNumber); a value that cannot be sent exactly is refused, never rounded
+- a draft is never a persisted answer; invalid input writes, recomputes and refreshes nothing
+- a successful write followed by a failed refresh is "saved, not synchronized", not a failed write
+
+Migration is incremental. Before changing a numeric input, inspect whether its path is already migrated;
+do not assume the shared contract applies to every numeric field.
 
 ---
 
@@ -807,6 +821,18 @@ B3 Energy current behavior:
 - TotalEnergyConsumption is the completion-driving aggregate datapoint
 - TotalEnergyConsumption permits Omitted but not N/A according to its documented explicit answer_state_policy (allow_na=false, allow_omit=true). The N/A control is displayed disabled; its visibility does not permit the N/A state.
 
+B3 Energy persistence boundary:
+
+- members are stored in value_text; row totals and TotalEnergyConsumption in value_numeric (docs/04_answer_contract.md, B3 Energy Breakdown Storage Contract)
+- Energy writes are a client-side plan of existing saveAnswer / clearAnswer writes on one report-scoped Energy chain — not a server recompute RPC and not the B3 GHG mutation queue
+- writes are sequential and not atomic; a partial failure is reconciled by read-back and explicit Retry (docs/01_ARCHITECTURE.md, 3.8.1)
+
+B5 persistence boundary:
+
+- B5 rows are coordinated per report by B5RowCoordinator with a stable logical row identity (docs/01_ARCHITECTURE.md)
+- the Site link is structural metadata (linked_site_id) written by set_b5_site_link; the Area-only clear uses upsert_b5_repeatable_row with p_clear_area (docs/03_rpc_contracts.md, 6.1)
+- B5 rows do not create a row-level answer-state model
+
 ---
 
 # Derived Datapoints
@@ -1063,6 +1089,10 @@ This RPC defines the authoritative completion state.
 UI may optimistically update local progress state,
 but must reconcile with RPC results.
 
+Authorization (database/harden_vsme_ctas_v2_access.sql): SECURITY INVOKER; the caller must be authenticated and a member of the report's company, otherwise a generic permission denied (42501) is raised. Completion inputs are limited to questions and answers the caller may see (owner / admin, or an explicit company_member_topic_access row with can_view = true; access_type alone grants nothing). EXECUTE is revoked from PUBLIC and anon.
+
+Each section also carries completion_answer_states (database/expose_vsme_cta_v2_completion_answer_states.sql): real, authorized, eligible completion question IDs mapped to answered | missing | na | omitted from the existing answer states. Synthetic items (B4 empty table, B8 Country) are counted but not mapped. The current consumer is the eight B7 derived-total status icons; it is not a state for every rendered question.
+
 Current B3 completion exclusions include:
 
 - B3 Energy breakdown calculation inputs:
@@ -1181,8 +1211,11 @@ Core rules:
 - numeric zero is valid
 - raw repeatable facts are not completion authority
 - eligible derived totals represent completion outputs
-- row-level Omitted preserves the raw value and excludes that row from aggregation
-- raw-row Omitted does not automatically propagate Omitted to a derived total
+- row-level Omitted preserves the raw value; known non-N/A values (Omitted included) contribute to the branch sum
+- a raw Omitted input propagates omitted_sensitive to the derived total(s) of its branch; an Omitted input without a known value makes them NULL and Omitted; the other branch is independent
+- the UI and export never disclose a protected total; these are B7-specific rules and do not change generic derived-datapoint or B3 GHG Omitted rules
+- Waste row Omit / unomit and the Waste recompute are atomic server RPCs; Relevant Materials Omit remains a client-side sequence (docs/03_rpc_contracts.md, 7.1 and 7.2)
+- the Waste Type is stored on the repeatable instance (axis_identifier / label), not in disclosure_answer
 - table-level N/A preserves repeatable data
 - branch eligibility and completion projection are authoritative in get_vsme_ctas_for_report_v2
 
