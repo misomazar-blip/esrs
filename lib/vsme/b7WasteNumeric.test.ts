@@ -12,6 +12,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as nodeModule from 'node:module';
+import * as fs from 'node:fs';
 import type { B7Branch, B7RawAnswer, B7Unit, B7WasteField, B7WasteRowState } from './b7WasteNumeric';
 
 type ResolveResult = { url: string; format?: string | null; shortCircuit?: boolean };
@@ -1278,4 +1279,542 @@ test('multiple rows: deleting one keeps the others and their identities (unchang
   assert.deepEqual(results, ['deleted', 'skipped', 'saved']);
   assert.deepEqual(table.rows().map((candidate) => candidate.rowId), ['b'], 'no placeholder while another row remains');
   assert.equal(table.store.created(), 0);
+});
+
+// --- W3: Waste Type persistence (update_b7_waste_row_context) ------------------------
+
+const {
+  B7_WASTE_TYPE_CHANGED_MESSAGE,
+  B7_WASTE_TYPE_DUPLICATE_MESSAGE,
+  B7_WASTE_TYPE_SAVE_FAILED_MESSAGE,
+  B7_WASTE_TYPE_UNCONFIRMED_MESSAGE,
+  b7WasteContextUpdateOutcome,
+  b7WasteTypeContextOf,
+  interpretB7WasteRowContextRead,
+  runB7WasteTypeCommit,
+  sameB7WasteTypeCode,
+} = b7;
+type WasteTypeContext = { code: string; label: string };
+
+const uuidOf = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const HAZ = { code: '01 03 04*', label: '01 03 04* - Hazardous - Acid-generating tailings' };
+const NONHAZ = { code: '02 01 01', label: '02 01 01 - Non-Hazardous - Sludges from washing and cleaning' };
+const OTHER = { code: '15 01 01', label: '15 01 01 - Non-Hazardous - Paper and cardboard packaging' };
+
+/** One report's B7 Waste instances with the deployed create / update context RPC semantics. */
+const makeContextStore = () => {
+  const instances = new Map<string, { axis: string; label: string | null }>();
+  const calls: string[] = [];
+  let seq = 0;
+  const fail = { create: null as null | 'error' | 'throw' | 'blank', update: null as null | 'error' | 'throw' | 'null' | 'false' | 'malformed' | 'other-uuid' | 'lost', readBack: null as null | 'error' | 'throw' | 'empty' };
+  const store = {
+    instances,
+    calls,
+    fail,
+    create: async (): Promise<string | null> => {
+      calls.push('create');
+      if (fail.create === 'throw') throw new Error('network');
+      if (fail.create === 'error') return null; // createB7WasteRow returns null on an RPC error
+      if (fail.create === 'blank') return 'not-a-uuid';
+      seq += 1;
+      const id = uuidOf(seq);
+      instances.set(id, { axis: `waste_${id}`, label: null }); // blank: generated internal axis
+      return id;
+    },
+    update: async (instanceId: string, context: WasteTypeContext): Promise<{ data: unknown; error: unknown }> => {
+      calls.push(`update ${context.code}`);
+      if (fail.update === 'throw') throw new Error('Failed to fetch');
+      if (fail.update === 'error') return { data: null, error: { code: 'P0001', message: 'permission denied' } };
+      const duplicate = [...instances].some(([id, ctx]) => id !== instanceId && ctx.axis.toLowerCase() === context.code.toLowerCase());
+      if (duplicate) return { data: null, error: { code: 'P0001', message: `axis_identifier ${context.code} already exists in B7 waste rows for report r` } };
+      const target = instances.get(instanceId);
+      if (!target) return { data: null, error: { code: 'P0001', message: 'not a B7 waste row' } };
+      const commit = () => { target.axis = context.code; target.label = context.label; };
+      switch (fail.update) {
+        case 'null': return { data: null, error: null };
+        case 'false': return { data: false, error: null };
+        case 'malformed': return { data: 'yes', error: null };
+        case 'other-uuid': return { data: uuidOf(999), error: null };
+        case 'lost': commit(); return { data: null, error: { message: 'TypeError: Failed to fetch', code: '' } };
+        default: commit(); return { data: instanceId, error: null };
+      }
+    },
+    readBack: async (instanceId: string): Promise<WasteTypeContext | null> => {
+      calls.push('readBack');
+      if (fail.readBack === 'throw') throw new Error('network');
+      const ctx = instances.get(instanceId);
+      const data = fail.readBack === 'empty' || !ctx ? [] : [{ id: instanceId, axis_identifier: ctx.axis, label: ctx.label }];
+      return interpretB7WasteRowContextRead({ data, error: fail.readBack === 'error' ? { message: 'x' } : null }, instanceId);
+    },
+  };
+  return store;
+};
+
+const wasteTypeIo = (store: ReturnType<typeof makeContextStore>, recompute: () => Promise<boolean> = async () => { store.calls.push('recompute'); return true; }) => ({
+  ensureInstance: store.create,
+  update: store.update,
+  readBack: store.readBack,
+  recompute,
+  isUuid: (value: string) => /^[0-9a-f-]{36}$/i.test(value),
+});
+const typeRow = (patch: Partial<{ instanceId: string | null; accepted: WasteTypeContext; isNa: boolean; isOmitted: boolean; tableNa: boolean }> = {}) => ({
+  instanceId: null as string | null, accepted: { code: '', label: '' }, isNa: false, isOmitted: false, tableNa: false, ...patch,
+});
+const existingRow = async (store: ReturnType<typeof makeContextStore>, accepted: WasteTypeContext) => {
+  const id = (await store.create()) as string;
+  store.instances.set(id, { axis: accepted.code, label: accepted.label });
+  store.calls.length = 0;
+  return typeRow({ instanceId: id, accepted });
+};
+
+test('W3: a selection on an existing row is one context update and one recompute; code and label together', async () => {
+  const store = makeContextStore();
+  const current = await existingRow(store, NONHAZ);
+  const result = await runB7WasteTypeCommit(current, HAZ, wasteTypeIo(store));
+  assert.deepEqual(result, { kind: 'saved', instanceId: current.instanceId, accepted: HAZ, syncFailed: false });
+  assert.deepEqual(store.calls, [`update ${HAZ.code}`, 'recompute']);
+  assert.deepEqual(store.instances.get(current.instanceId!), { axis: HAZ.code, label: HAZ.label });
+});
+
+test('W3: only the requested instance UUID without error confirms an update', () => {
+  const id = uuidOf(7);
+  assert.equal(b7WasteContextUpdateOutcome({ data: id, error: null }, id), 'confirmed');
+  assert.equal(b7WasteContextUpdateOutcome({ data: id.toUpperCase(), error: undefined }, id), 'confirmed');
+  for (const data of [null, false, true, undefined, '', 'yes', 42, {}, [id], uuidOf(8), `${id} `]) {
+    assert.equal(b7WasteContextUpdateOutcome({ data, error: null }, id), 'ambiguous', String(data));
+  }
+  assert.equal(b7WasteContextUpdateOutcome(null, id), 'ambiguous');
+  assert.equal(b7WasteContextUpdateOutcome({ data: id, error: { message: 'Failed to fetch', code: '' } }, id), 'ambiguous', 'no server answer');
+  assert.equal(b7WasteContextUpdateOutcome({ data: null, error: { code: 'P0001', message: 'x already exists in B7 waste rows' } }, id), 'duplicate');
+  assert.equal(b7WasteContextUpdateOutcome({ data: id, error: { code: '42501', message: 'permission denied' } }, id), 'rejected');
+});
+
+test('W3: null, false, malformed and another UUID are never a confirmed update (one read-back decides)', async () => {
+  for (const response of ['null', 'false', 'malformed', 'other-uuid'] as const) {
+    const store = makeContextStore();
+    const current = await existingRow(store, NONHAZ);
+    store.fail.update = response;
+    const result = await runB7WasteTypeCommit(current, HAZ, wasteTypeIo(store));
+    // Nothing was committed: the read-back confirms the previous context.
+    assert.deepEqual(result, { kind: 'rejected', instanceId: current.instanceId, message: B7_WASTE_TYPE_SAVE_FAILED_MESSAGE }, response);
+    assert.deepEqual(store.calls, [`update ${HAZ.code}`, 'readBack'], `${response}: one read-back, no recompute, no replay`);
+  }
+});
+
+test('W3: a rejected update keeps the previous confirmed code and label (no read-back, no recompute)', async () => {
+  const store = makeContextStore();
+  const current = await existingRow(store, NONHAZ);
+  store.fail.update = 'error';
+  const result = await runB7WasteTypeCommit(current, HAZ, wasteTypeIo(store));
+  assert.deepEqual(result, { kind: 'rejected', instanceId: current.instanceId, message: B7_WASTE_TYPE_SAVE_FAILED_MESSAGE });
+  assert.deepEqual(store.calls, [`update ${HAZ.code}`]);
+  assert.deepEqual(store.instances.get(current.instanceId!), { axis: NONHAZ.code, label: NONHAZ.label });
+});
+
+test('W3: an ambiguous response with a successful read-back of the requested context is persisted', async () => {
+  for (const ambiguity of ['lost', 'throw'] as const) {
+    const store = makeContextStore();
+    const current = await existingRow(store, NONHAZ);
+    store.fail.update = ambiguity;
+    if (ambiguity === 'throw') {
+      // The request committed but threw on the client.
+      const update = store.update;
+      store.update = async (id, ctx) => { store.fail.update = null; await update(id, ctx); throw new Error('reset'); };
+    }
+    const result = await runB7WasteTypeCommit(current, HAZ, wasteTypeIo(store));
+    assert.deepEqual(result, { kind: 'saved', instanceId: current.instanceId, accepted: HAZ, syncFailed: false }, ambiguity);
+    assert.deepEqual(store.calls, [`update ${HAZ.code}`, 'readBack', 'recompute'], ambiguity);
+  }
+});
+
+test('W3: a failed or empty read-back never asserts persistence; another current context is projected', async () => {
+  for (const readBack of ['error', 'throw', 'empty'] as const) {
+    const store = makeContextStore();
+    const current = await existingRow(store, NONHAZ);
+    store.fail.update = 'lost';
+    store.fail.readBack = readBack;
+    const result = await runB7WasteTypeCommit(current, HAZ, wasteTypeIo(store));
+    assert.deepEqual(result, { kind: 'unconfirmed', instanceId: current.instanceId }, readBack);
+    assert.deepEqual(store.calls, [`update ${HAZ.code}`, 'readBack'], `${readBack}: no recompute, no replay`);
+  }
+  // Someone else changed the context meanwhile: the authoritative context is projected.
+  const store = makeContextStore();
+  const current = await existingRow(store, NONHAZ);
+  store.update = async (id) => { store.calls.push('update'); store.instances.set(id, { axis: OTHER.code, label: OTHER.label }); return { data: null, error: null }; };
+  const result = await runB7WasteTypeCommit(current, HAZ, wasteTypeIo(store));
+  assert.deepEqual(result, { kind: 'changed', instanceId: current.instanceId, confirmed: OTHER, syncFailed: false });
+  assert.equal(B7_WASTE_TYPE_CHANGED_MESSAGE.length > 0, true);
+});
+
+test('W3: a confirmed context followed by a failed recompute stays saved (sync failure reported)', async () => {
+  for (const recompute of [async () => false, async () => { throw new Error('x'); }]) {
+    const store = makeContextStore();
+    const current = await existingRow(store, NONHAZ);
+    const result = await runB7WasteTypeCommit(current, HAZ, wasteTypeIo(store, recompute));
+    assert.deepEqual(result, { kind: 'saved', instanceId: current.instanceId, accepted: HAZ, syncFailed: true });
+  }
+});
+
+test('W3: a new placeholder gets ONE blank instance and ONE context update -- no Waste Type at creation', async () => {
+  const store = makeContextStore();
+  const created: Array<string | null> = [];
+  const result = await runB7WasteTypeCommit(typeRow(), HAZ, {
+    ...wasteTypeIo(store),
+    ensureInstance: async () => { const id = await store.create(); created.push(id); return id; },
+  });
+  assert.equal(result.kind, 'saved');
+  assert.deepEqual(store.calls, ['create', `update ${HAZ.code}`, 'recompute']);
+  assert.equal(created.length, 1);
+  assert.deepEqual(store.instances.get(created[0]!), { axis: HAZ.code, label: HAZ.label });
+});
+
+test('W3: a failed or invalid creation never fabricates a saved row and is not replayed', async () => {
+  for (const failure of ['error', 'throw', 'blank'] as const) {
+    const store = makeContextStore();
+    store.fail.create = failure;
+    const result = await runB7WasteTypeCommit(typeRow(), HAZ, wasteTypeIo(store));
+    assert.deepEqual(result, { kind: 'not_created' }, failure);
+    assert.deepEqual(store.calls, ['create'], `${failure}: one creation attempt, no update`);
+  }
+});
+
+test('W3: a duplicate Waste Type is refused by the RPC; the previous selection stands', async () => {
+  const store = makeContextStore();
+  await existingRow(store, HAZ);
+  const second = await existingRow(store, NONHAZ);
+  const result = await runB7WasteTypeCommit(second, { code: HAZ.code.toLowerCase(), label: HAZ.label }, wasteTypeIo(store));
+  assert.deepEqual(result, { kind: 'rejected', instanceId: second.instanceId, message: B7_WASTE_TYPE_DUPLICATE_MESSAGE });
+  assert.deepEqual(store.calls, [`update ${HAZ.code.toLowerCase()}`]);
+  assert.deepEqual(store.instances.get(second.instanceId!), { axis: NONHAZ.code, label: NONHAZ.label });
+});
+
+test('W3: table N/A, row N/A and row Omitted refuse before any creation or write; identical selection is a no-op', async () => {
+  for (const blocked of [{ tableNa: true }, { isNa: true }, { isOmitted: true }]) {
+    const store = makeContextStore();
+    const result = await runB7WasteTypeCommit(typeRow(blocked), HAZ, wasteTypeIo(store));
+    assert.deepEqual(result, { kind: 'refused', message: B7_ANSWER_STATE_BLOCKED_MESSAGE }, JSON.stringify(blocked));
+    assert.deepEqual(store.calls, []);
+  }
+  const store = makeContextStore();
+  const current = await existingRow(store, HAZ);
+  // Same canonical code (lookup formatting of the label may differ): nothing written or recomputed.
+  assert.deepEqual(await runB7WasteTypeCommit(current, { code: ` ${HAZ.code.toLowerCase()} `, label: 'other formatting' }, wasteTypeIo(store)), { kind: 'unchanged' });
+  assert.deepEqual(await runB7WasteTypeCommit(null, HAZ, wasteTypeIo(store)), { kind: 'skipped' });
+  assert.deepEqual(store.calls, []);
+});
+
+test('W3: read-back and context mapping mirror the hydration (internal identifiers are no Waste Type)', () => {
+  const id = uuidOf(3);
+  assert.deepEqual(interpretB7WasteRowContextRead({ data: [{ id, axis_identifier: HAZ.code, label: HAZ.label }], error: null }, id), HAZ);
+  assert.deepEqual(interpretB7WasteRowContextRead({ data: [{ id, axis_identifier: `waste_${id}`, label: null }], error: null }, id), { code: '', label: '' });
+  for (const result of [
+    { data: null, error: { message: 'x' } },
+    { data: [{ id, axis_identifier: 'A', label: 'A' }], error: { message: 'x' } },
+    { data: [], error: null },
+    { data: [{ id, axis_identifier: 'A' }, { id, axis_identifier: 'B' }], error: null },
+    { data: [{ id: uuidOf(4), axis_identifier: 'A', label: 'A' }], error: null },
+    { data: [null], error: null },
+    { data: 'rows', error: null },
+  ]) {
+    assert.equal(interpretB7WasteRowContextRead(result, id), null, JSON.stringify(result));
+  }
+  assert.deepEqual(b7WasteTypeContextOf('waste_x', 'Legacy label'), { code: '', label: 'Legacy label' });
+  assert.deepEqual(b7WasteTypeContextOf('02 01 01', 'waste_x'), { code: '02 01 01', label: '02 01 01' });
+  assert.equal(sameB7WasteTypeCode(' 02 01 01 ', '02 01 01'), true);
+  assert.equal(sameB7WasteTypeCode('01 03 04*', '01 03 04'), false);
+});
+
+test('W3: the persisted label keeps the Hazardous / Non-hazardous classification of the server recompute', async () => {
+  // recalculate_b7_waste_totals classifies by the persisted instance label.
+  const classify = (label: string | null) => {
+    const lc = String(label ?? '').toLowerCase();
+    return /non[ -]?hazardous/.test(lc) ? 'nonhaz' : /hazardous/.test(lc) ? 'haz' : 'other';
+  };
+  const store = makeContextStore();
+  const a = await runB7WasteTypeCommit(typeRow(), HAZ, wasteTypeIo(store));
+  const b = await runB7WasteTypeCommit(typeRow(), NONHAZ, wasteTypeIo(store));
+  assert.ok(a.kind === 'saved' && b.kind === 'saved');
+  assert.equal(classify(store.instances.get(a.instanceId)!.label), 'haz');
+  assert.equal(classify(store.instances.get(b.instanceId)!.label), 'nonhaz');
+});
+
+/**
+ * The client wiring (requestB7WasteTypeSelection / runB7WasteTypeSelectionOp)
+ * on the real coordinator: the accepted Waste Type changes only on
+ * confirmation; a pending selection drives the selector, and a replayed
+ * emission of the current intent (lookup blur) is no new selection.
+ */
+const makeWasteTypeClient = () => {
+  const coordinator = new NumericCommitCoordinator();
+  type ClientRow = { rowId: string; instanceId: string | null; wasteTypeCode: string; wasteType: string; isNa?: boolean; isOmitted?: boolean; wasteTypeUnconfirmed?: boolean };
+  const reports = new Map<string, { store: ReturnType<typeof makeContextStore>; rows: ClientRow[]; tableNa: boolean; feedback: Record<string, string | null>; syncErrors: number }>();
+  for (const id of [R1, R2]) reports.set(id, { store: makeContextStore(), rows: [{ rowId: 'p1', instanceId: null, wasteTypeCode: '', wasteType: '' }], tableNa: false, feedback: {}, syncErrors: 0 });
+  const pending: Record<string, WasteTypeContext> = {};
+  let active = R1;
+  const at = (reportId: string) => reports.get(reportId)!;
+  const latest = (reportId: string, rowId: string) => at(reportId).rows.find((r) => r.rowId === rowId) ?? null;
+  const patch = (reportId: string, rowId: string, values: Partial<ClientRow>) => {
+    if (active !== reportId) return;
+    at(reportId).rows = at(reportId).rows.map((r) => (r.rowId === rowId ? { ...r, ...values } : r));
+  };
+  const op = async (reportId: string, rowId: string, selection: WasteTypeContext) => {
+    const row = latest(reportId, rowId);
+    if (!row) return;
+    const report = at(reportId);
+    const result = await runB7WasteTypeCommit({
+      instanceId: row.instanceId, isNa: row.isNa, isOmitted: row.isOmitted, tableNa: report.tableNa,
+      accepted: { code: row.wasteTypeCode, label: row.wasteType },
+      contextUnconfirmed: row.wasteTypeUnconfirmed === true,
+    }, selection, {
+      ...wasteTypeIo(report.store),
+      ensureInstance: async () => {
+        const id = await report.store.create();
+        if (id) patch(reportId, rowId, { instanceId: id }); // ensureB7RowInstanceId attaches a created instance
+        return id;
+      },
+    });
+    if (result.kind === 'saved') {
+      patch(reportId, rowId, { instanceId: result.instanceId, wasteTypeCode: result.accepted.code, wasteType: result.accepted.label });
+      report.feedback[rowId] = null;
+      if (result.syncFailed) report.syncErrors += 1;
+    } else if (result.kind === 'refused' || result.kind === 'rejected') {
+      report.feedback[rowId] = result.message;
+    } else if (result.kind === 'not_created') {
+      report.feedback[rowId] = B7_WASTE_TYPE_SAVE_FAILED_MESSAGE;
+    } else if (result.kind === 'unconfirmed') {
+      patch(reportId, rowId, { wasteTypeUnconfirmed: true });
+      report.feedback[rowId] = B7_WASTE_TYPE_UNCONFIRMED_MESSAGE;
+      report.syncErrors += 1;
+    }
+  };
+  const select = (reportId: string, rowId: string, selection: WasteTypeContext): Promise<void> => {
+    const row = latest(reportId, rowId);
+    if (!row || row.wasteTypeUnconfirmed === true) return Promise.resolve();
+    const key = `${reportId}::${rowId}`;
+    const intended = pending[key] ?? { code: row.wasteTypeCode, label: row.wasteType };
+    if (sameB7WasteTypeCode(intended.code, selection.code)) return Promise.resolve();
+    pending[key] = selection;
+    return coordinator.enqueue(reportId, CHAIN, async () => {
+      if (active !== reportId) return;
+      await op(reportId, rowId, selection);
+    }).catch(() => undefined).finally(() => { if (pending[key] === selection) delete pending[key]; });
+  };
+  const displayed = (reportId: string, rowId: string) => pending[`${reportId}::${rowId}`]?.code ?? latest(reportId, rowId)?.wasteTypeCode ?? '';
+  const remove = (reportId: string, rowId: string) => coordinator.enqueue(reportId, CHAIN, async () => {
+    at(reportId).rows = at(reportId).rows.filter((r) => r.rowId !== rowId);
+  });
+  /** Successful authoritative row hydration: rows rebuilt from the persisted contexts (no marker). */
+  const hydrate = (reportId: string) => {
+    const report = at(reportId);
+    report.rows = report.rows.map((r) => {
+      const ctx = r.instanceId ? report.store.instances.get(r.instanceId) : null;
+      const accepted = ctx ? b7WasteTypeContextOf(ctx.axis, ctx.label) : { code: '', label: '' };
+      return { rowId: r.rowId, instanceId: r.instanceId, wasteTypeCode: accepted.code, wasteType: accepted.label };
+    });
+  };
+  /** The totals-only Retry: it patches only the row Omitted state (b7WasteRowOmittedPatch) and recomputes. */
+  const retryTotals = async (reportId: string) => {
+    const report = at(reportId);
+    report.rows = report.rows.map((r) => ({ ...r, isOmitted: false, omittedBranches: { mass: false, volume: false }, omitUnconfirmed: false }));
+    report.store.calls.push('recompute');
+    report.syncErrors = 0;
+  };
+  return { at, select, displayed, remove, latest, hydrate, retryTotals, setActive: (id: string) => { active = id; }, coordinator };
+};
+
+test('W3 client: no optimistic accepted state; a lookup blur replay of the pending selection writes nothing', async () => {
+  const client = makeWasteTypeClient();
+  const done = client.select(R1, 'p1', HAZ);
+  // Pending: the selector shows the request, the accepted state is unchanged.
+  assert.equal(client.displayed(R1, 'p1'), HAZ.code);
+  assert.equal(client.latest(R1, 'p1')!.wasteTypeCode, '');
+  // The lookup's blur re-emits the displayed (pending) code: de-duplicated.
+  await Promise.all([done, client.select(R1, 'p1', { ...HAZ, label: 'formatted differently' })]);
+  assert.deepEqual(client.at(R1).store.calls, ['create', `update ${HAZ.code}`, 'recompute'], 'one creation, one update, one recompute');
+  assert.deepEqual(client.latest(R1, 'p1')!.wasteTypeCode, HAZ.code);
+  // A later blur / repeated selection of the accepted Waste Type: nothing.
+  await client.select(R1, 'p1', HAZ);
+  assert.equal(client.at(R1).store.calls.length, 3);
+});
+
+test('W3 client: rapid A -> B keeps queue order and ends on B; a blur of B never restores A', async () => {
+  const client = makeWasteTypeClient();
+  const a = client.select(R1, 'p1', HAZ);
+  const b = client.select(R1, 'p1', NONHAZ);
+  const blur = client.select(R1, 'p1', NONHAZ);
+  assert.equal(client.displayed(R1, 'p1'), NONHAZ.code);
+  await Promise.all([a, b, blur]);
+  assert.deepEqual(client.at(R1).store.calls, ['create', `update ${HAZ.code}`, 'recompute', `update ${NONHAZ.code}`, 'recompute'], 'B reuses the instance created for A');
+  assert.deepEqual(client.latest(R1, 'p1')!.wasteTypeCode, NONHAZ.code);
+  assert.equal(client.displayed(R1, 'p1'), NONHAZ.code);
+});
+
+test('W3 client: creation confirmed, update failed -> the next selection reuses the instance', async () => {
+  const client = makeWasteTypeClient();
+  const store = client.at(R1).store;
+  store.fail.update = 'error';
+  await client.select(R1, 'p1', HAZ);
+  const created = client.latest(R1, 'p1')!.instanceId;
+  assert.ok(created, 'the created identity is kept');
+  assert.equal(client.latest(R1, 'p1')!.wasteTypeCode, '', 'nothing claimed as saved');
+  assert.equal(client.at(R1).feedback.p1, B7_WASTE_TYPE_SAVE_FAILED_MESSAGE);
+  assert.equal(client.displayed(R1, 'p1'), '', 'the selector returns to the accepted state');
+  store.fail.update = null;
+  await client.select(R1, 'p1', HAZ);
+  assert.deepEqual(store.calls, ['create', `update ${HAZ.code}`, `update ${HAZ.code}`, 'recompute'], 'no second creation');
+  assert.equal(client.latest(R1, 'p1')!.instanceId, created);
+  assert.equal(client.at(R1).feedback.p1, null, 'feedback cleared on success');
+});
+
+test('W3 client: a selection queued behind a deletion never resurrects the row', async () => {
+  const client = makeWasteTypeClient();
+  await client.select(R1, 'p1', HAZ);
+  const callsBefore = client.at(R1).store.calls.length;
+  const removal = client.remove(R1, 'p1');
+  const queued = client.select(R1, 'p1', NONHAZ);
+  await Promise.all([removal, queued]);
+  assert.equal(client.latest(R1, 'p1'), null);
+  assert.equal(client.at(R1).store.calls.length, callsBefore, 'no create / update after the deletion');
+});
+
+test('W3 client: report A / B isolation -- a selection in A never writes or patches B', async () => {
+  const client = makeWasteTypeClient();
+  // A running Waste operation in A holds its chain; the selection is queued behind it.
+  let release!: () => void;
+  const running = client.coordinator.enqueue(R1, CHAIN, () => new Promise<void>((resolve) => { release = resolve; }));
+  const inA = client.select(R1, 'p1', HAZ);
+  client.setActive(R2);
+  release();
+  await Promise.all([running, inA]);
+  assert.deepEqual(client.at(R1).store.calls, [], 'a queued operation of an inactive report does nothing');
+  await client.select(R2, 'p1', NONHAZ);
+  assert.deepEqual(client.at(R2).store.calls, ['create', `update ${NONHAZ.code}`, 'recompute']);
+  assert.equal(client.latest(R1, 'p1')!.wasteTypeCode, '');
+  assert.equal(client.displayed(R1, 'p1'), '', 'no stale pending selection in A');
+  assert.equal(client.latest(R2, 'p1')!.wasteTypeCode, NONHAZ.code);
+});
+
+test('W3 client: table N/A and Omitted rows refuse at execution time with row feedback', async () => {
+  const client = makeWasteTypeClient();
+  client.at(R1).tableNa = true;
+  await client.select(R1, 'p1', HAZ);
+  assert.equal(client.at(R1).feedback.p1, B7_ANSWER_STATE_BLOCKED_MESSAGE);
+  assert.deepEqual(client.at(R1).store.calls, []);
+  assert.equal(client.displayed(R1, 'p1'), '');
+});
+
+test('W3 client wiring (static): confirmed persistence only, one helper, no optimistic Waste Type write', () => {
+  const CLIENT = fs.readFileSync(new URL('../../app/[locale]/reports/[id]/sections/[sectionCode]/VsmeSectionClient.tsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const between = (start: string, end: string) => {
+    const i = CLIENT.indexOf(start);
+    const j = CLIENT.indexOf(end, i);
+    assert.ok(i >= 0 && j > i, `${start} .. ${end}`);
+    return CLIENT.slice(i, j);
+  };
+  const selector = between('<WasteTypeSearchSelect', 'inputStyle={{');
+  assert.ok(selector.includes('requestB7WasteTypeSelection(row.rowId, selection);'));
+  assert.doesNotMatch(selector, /wasteTypeCode:|wasteType:|updateB7WasteDraftRow|persistB7WasteTypeSelection/, 'no optimistic accepted state');
+  assert.ok(selector.includes('b7WasteTypePendingByKey[b7WasteTypePendingKey(reportId, row.rowId)]?.code'));
+  const op = between('const runB7WasteTypeSelectionOp = async', 'const requestB7WasteTypeSelection = ');
+  assert.ok(op.includes('const latest = latestB7WasteRow(rowId);\n      if (!latest) return;'), 'latest row by stable id; deleted rows skipped');
+  assert.ok(op.includes('ensureInstance: () => ensureB7RowInstanceId(rowId, rowIndex + 1),'), 'blank instance (no Waste Type at creation)');
+  assert.ok(op.includes('recompute: () => recalculateAndRefreshB7Totals(),'));
+  assert.equal(op.split('patchB7WasteRowFor(').length - 1, 3, 'accepted state only on saved / authoritative changed; plus the unconfirmed marker');
+  assert.ok(op.includes('contextUnconfirmed: latest.wasteTypeUnconfirmed === true,'), 'execution-time guard');
+  assert.ok(op.includes("patchB7WasteRowFor(targetReportId, rowId, { wasteTypeUnconfirmed: true });"));
+  assert.ok(selector.includes('disabled={!b7WasteReady || row.wasteTypeUnconfirmed === true}'));
+  assert.ok(between('const requestB7WasteTypeSelection = ', 'const addB7WasteDraftRow = ').includes('if (!row || row.wasteTypeUnconfirmed === true) return;'));
+  // Set in exactly one place, never cleared by a patch: only a hydration (which never carries it) clears it.
+  assert.equal(CLIENT.split('wasteTypeUnconfirmed: true').length - 1, 1);
+  assert.equal(CLIENT.split('wasteTypeUnconfirmed: false').length - 1, 0);
+  assert.doesNotMatch(between('const hydrateB7Rows = async', 'void hydrateB7Rows();'), /wasteTypeUnconfirmed/);
+  assert.doesNotMatch(between('const applyB7WasteRawOmittedStateFor', 'const retryB7WasteSync'), /wasteTypeUnconfirmed/, 'totals-only Retry');
+  assert.equal(CLIENT.split("rpc('update_b7_waste_row_context'").length - 1, 1);
+  assert.equal(CLIENT.split('updateB7WasteRowContext(').length - 1, 1, 'one caller');
+  const update = between('const updateB7WasteRowContext = useCallback(', 'const deleteB7WasteRow = useCallback(');
+  assert.doesNotMatch(update, /p_sort_order/, 'the persisted sort order is kept');
+  assert.ok(update.includes('return { data, error: rpcError };'));
+  const read = between('const readBackB7WasteRowContext = async', 'const runB7WasteTypeSelectionOp');
+  for (const filter of [".eq('report_id', targetReportId)", ".eq('id', instanceId)", ".eq('section_code', 'B7')", ".eq('group_code', 'B7_WASTE_GENERATED_TABLE')", ".select('id, axis_identifier, label')"]) {
+    assert.ok(read.includes(filter), filter);
+  }
+  // Hydration still derives the accepted Waste Type as b7WasteTypeContextOf does.
+  assert.ok(CLIENT.includes("wasteTypeCode: !isInternalWasteIdentifier(axisIdentifier) ? axisIdentifier : '',"));
+});
+
+test('W3 fix: A -> B committed, response ambiguous, read-back failed -> selecting A again can never succeed silently', async () => {
+  const store = makeContextStore();
+  const current = await existingRow(store, NONHAZ); // accepted A
+  store.fail.update = 'lost'; // B commits, the response is lost
+  store.fail.readBack = 'error';
+  const first = await runB7WasteTypeCommit(current, HAZ, wasteTypeIo(store));
+  assert.deepEqual(first, { kind: 'unconfirmed', instanceId: current.instanceId });
+  assert.deepEqual(store.instances.get(current.instanceId!), { axis: HAZ.code, label: HAZ.label }, 'the database holds B');
+  // Previous behaviour: the stale accepted A made "select A" an unchanged no-op.
+  store.calls.length = 0;
+  assert.deepEqual(await runB7WasteTypeCommit(current, NONHAZ, wasteTypeIo(store)), { kind: 'unchanged' }, 'legacy: silent no-op');
+  // Fixed: the row carries the unconfirmed marker; A (and any other type) is refused with the reload message.
+  const marked = { ...current, contextUnconfirmed: true };
+  for (const selection of [NONHAZ, HAZ, OTHER]) {
+    assert.deepEqual(await runB7WasteTypeCommit(marked, selection, wasteTypeIo(store)), { kind: 'refused', message: B7_WASTE_TYPE_UNCONFIRMED_MESSAGE });
+  }
+  assert.deepEqual(store.calls, [], 'no write, no read-back, no recompute');
+});
+
+test('W3 fix client: the unconfirmed row disables selection; a previously queued selection cannot bypass the guard', async () => {
+  const client = makeWasteTypeClient();
+  await client.select(R1, 'p1', NONHAZ); // accepted A (new row: one instance)
+  const store = client.at(R1).store;
+  store.fail.update = 'lost';
+  store.fail.readBack = 'error';
+  // B is attempted; A is admitted right behind it, before the outcome is known.
+  const b = client.select(R1, 'p1', HAZ);
+  const a = client.select(R1, 'p1', NONHAZ);
+  await Promise.all([b, a]);
+  assert.equal(client.latest(R1, 'p1')!.wasteTypeUnconfirmed, true);
+  assert.equal(client.latest(R1, 'p1')!.wasteTypeCode, NONHAZ.code, 'never shown as B (unconfirmed)');
+  assert.equal(client.at(R1).feedback.p1, B7_WASTE_TYPE_UNCONFIRMED_MESSAGE, 'reload-required feedback kept');
+  assert.equal(store.calls.filter((call) => call.startsWith('update')).length, 2, 'A (initial) and B only: the queued A was refused at execution');
+  // New selections (same code included) are not even admitted.
+  store.fail.update = null;
+  store.fail.readBack = null;
+  const before = store.calls.length;
+  await client.select(R1, 'p1', NONHAZ);
+  await client.select(R1, 'p1', OTHER);
+  assert.equal(store.calls.length, before);
+});
+
+test('W3 fix client: totals-only Retry and successful operations on other rows keep the uncertainty; hydration restores editing', async () => {
+  const client = makeWasteTypeClient();
+  const report = client.at(R1);
+  report.rows.push({ rowId: 'p2', instanceId: null, wasteTypeCode: '', wasteType: '' });
+  await client.select(R1, 'p1', NONHAZ);
+  report.store.fail.update = 'lost';
+  report.store.fail.readBack = 'error';
+  await client.select(R1, 'p1', HAZ);
+  report.store.fail.update = null;
+  report.store.fail.readBack = null;
+  await client.retryTotals(R1);
+  assert.equal(client.latest(R1, 'p1')!.wasteTypeUnconfirmed, true, 'totals-only Retry does not confirm the context');
+  await client.select(R1, 'p2', OTHER);
+  assert.equal(client.latest(R1, 'p2')!.wasteTypeCode, OTHER.code, 'other rows work normally');
+  assert.equal(client.latest(R1, 'p1')!.wasteTypeUnconfirmed, true, 'an ordinary success on another row does not clear it');
+  // Successful authoritative hydration: the persisted B is projected and editing is restored.
+  client.hydrate(R1);
+  assert.equal(client.latest(R1, 'p1')!.wasteTypeUnconfirmed, undefined);
+  assert.equal(client.latest(R1, 'p1')!.wasteTypeCode, HAZ.code, 'the database value, not the stale A');
+  const before = report.store.calls.length;
+  await client.select(R1, 'p1', NONHAZ);
+  assert.deepEqual(report.store.calls.slice(before), [`update ${NONHAZ.code}`, 'recompute']);
+  assert.equal(client.latest(R1, 'p1')!.wasteTypeCode, NONHAZ.code);
+  // Report isolation: R2 never saw the marker.
+  assert.equal(client.at(R2).rows.some((r) => r.wasteTypeUnconfirmed === true), false);
+});
+
+test('W3 fix client: normal A -> B -> A ordering is unchanged', async () => {
+  const client = makeWasteTypeClient();
+  await Promise.all([client.select(R1, 'p1', HAZ), client.select(R1, 'p1', NONHAZ), client.select(R1, 'p1', HAZ)]);
+  assert.deepEqual(client.at(R1).store.calls, ['create', `update ${HAZ.code}`, 'recompute', `update ${NONHAZ.code}`, 'recompute', `update ${HAZ.code}`, 'recompute']);
+  assert.equal(client.latest(R1, 'p1')!.wasteTypeCode, HAZ.code);
+  assert.equal(client.latest(R1, 'p1')!.wasteTypeUnconfirmed, undefined);
 });

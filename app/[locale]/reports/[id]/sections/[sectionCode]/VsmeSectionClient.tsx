@@ -30,6 +30,9 @@ import {
   B7_UNIT_PENDING_MESSAGE,
   B7_QUANTITY_SAVE_FAILED_MESSAGE,
   B7_ROW_DELETE_FAILED_MESSAGE,
+  B7_WASTE_TYPE_CHANGED_MESSAGE,
+  B7_WASTE_TYPE_SAVE_FAILED_MESSAGE,
+  B7_WASTE_TYPE_UNCONFIRMED_MESSAGE,
   applyB7TableNaResult,
   b7AcceptedRowTotal,
   b7RowAfterTableNa,
@@ -39,6 +42,7 @@ import {
   b7RowIssueMessage,
   b7WasteTableNaActive,
   interpretB7WasteAnswers,
+  interpretB7WasteRowContextRead,
   nextB7WastePlaceholderRowId,
   normalizeB7Unit,
   planB7UnitChange,
@@ -48,6 +52,8 @@ import {
   runB7TableNaToggle,
   runB7UnitChange,
   runB7UnitRepair,
+  runB7WasteTypeCommit,
+  sameB7WasteTypeCode,
 } from '@/lib/vsme/b7WasteNumeric';
 import type {
   B7Quantity,
@@ -56,6 +62,7 @@ import type {
   B7Unit,
   B7WasteField,
   B7WasteRowState,
+  B7WasteTypeContext,
 } from '@/lib/vsme/b7WasteNumeric';
 import {
   B7_MATERIAL_AMOUNT_SAVE_FAILED_MESSAGE,
@@ -1361,6 +1368,13 @@ type B7WasteDraftRow = {
    * or a confirmed write of the same branch replaces it.
    */
   omitUnconfirmed?: B7WasteUnconfirmed | false;
+  /**
+   * W3: the persisted Waste Type context of this row is unconfirmed (an
+   * ambiguous update whose read-back failed). The selector is disabled and
+   * queued Waste Type operations are refused until a successful row
+   * hydration (which never carries this flag) confirms the context.
+   */
+  wasteTypeUnconfirmed?: boolean;
 };
 
 // P5A.1: accepted Waste row state for the pure B7 helper.
@@ -1682,6 +1696,11 @@ export default function VsmeSectionClient() {
   // report. Cleared only by a successful explicit Retry (never by an unrelated
   // operation or CTA refresh); totals stay concealed meanwhile.
   const [b7WasteRecoveryByReport, setB7WasteRecoveryByReport] = useState<B7WasteReportMarkers>({});
+  // W3: the latest REQUESTED Waste Type per report and row while its queued
+  // persistence is pending (selector display and replay de-duplication only;
+  // the accepted wasteTypeCode / wasteType change only on confirmation).
+  const [b7WasteTypePendingByKey, setB7WasteTypePendingByKey] = useState<Record<string, B7WasteTypeContext>>({});
+  const b7WasteTypePendingRef = useRef<Record<string, B7WasteTypeContext>>({});
   // P5A.1: confirmed table-level N/A of Waste Generated (all six derived totals
   // carry na in answersById -- the existing accepted model), published by the
   // B7 render for the report it was computed for. Read by queued operations.
@@ -3853,8 +3872,9 @@ export default function VsmeSectionClient() {
     axisIdentifier: string;
     label: string;
     sortOrder?: number | null;
-  }) => {
-    if (!reportId) return false;
+  }): Promise<{ data: unknown; error: unknown }> => {
+    // Nothing was sent: a definite refusal.
+    if (!reportId) return { data: null, error: { code: 'client', message: 'report_id is required' } };
 
     const supabase = createSupabaseBrowserClient();
     const payload = {
@@ -3864,7 +3884,10 @@ export default function VsmeSectionClient() {
       p_label: params.label,
     };
 
-    const { error: rpcError } = await supabase.rpc('update_b7_waste_row_context', payload);
+    // W3: the raw response -- runB7WasteTypeCommit decides confirmation (the
+    // returned UUID must be the requested instance). No sort order is sent:
+    // the RPC keeps the persisted one.
+    const { data, error: rpcError } = await supabase.rpc('update_b7_waste_row_context', payload);
     if (rpcError) {
       console.error('B7 update_b7_waste_row_context failed', {
         code: rpcError.code,
@@ -3875,10 +3898,9 @@ export default function VsmeSectionClient() {
         payload,
         requestedSortOrder: params.sortOrder ?? null,
       });
-      return false;
     }
 
-    return true;
+    return { data, error: rpcError };
   }, [reportId]);
 
   const deleteB7WasteRow = useCallback(async (instanceId: string) => {
@@ -12037,10 +12059,6 @@ export default function VsmeSectionClient() {
       return [];
     })();
 
-    const updateB7WasteDraftRow = (rowId: string, patch: Partial<B7WasteDraftRow>) => {
-      setB7WasteDraftRows((prev) => prev.map((row) => (row.rowId === rowId ? { ...row, ...patch } : row)));
-    };
-
     // --- P5A.1 Waste Generated: ordering, drafts, commits, unit changes -------
     // ONE ordered chain per report for every operation that can interfere with
     // Waste persistence (quantity commits, unit changes, waste type, add /
@@ -12308,28 +12326,114 @@ export default function VsmeSectionClient() {
       void enqueueB7Waste((targetReportId) => runB7WasteRepairOp(targetReportId, rowId, targetUnit));
     };
 
-    const persistB7WasteTypeSelection = (rowId: string, nextWasteTypeCode: string, nextWasteTypeLabel: string, rowIndex: number) => {
-      const code = String(nextWasteTypeCode ?? '').trim();
-      const label = String(nextWasteTypeLabel ?? '').trim();
-      if (!code || !label) return;
-
-      void enqueueB7Waste(async (targetReportId) => {
-        if (!latestB7WasteRow(rowId)) return;
-        // P5A.2c: execution-time readiness (unknown table state blocks writes).
-        if (!b7WasteTableStateKnownFor(targetReportId)) return;
-        const instanceId = await ensureB7RowInstanceId(rowId, rowIndex + 1, code, label);
-        if (!instanceId || !isB7WasteReportActive(targetReportId)) return;
-
-        const updated = await updateB7WasteRowContext({
+    // --- W3 Waste Type: confirmed persistence of code + label together -------
+    const b7WasteTypePendingKey = (targetReportId: string, rowId: string) => `${targetReportId}::${rowId}`;
+    const setB7WasteTypePending = (key: string, next: B7WasteTypeContext | null, onlyIf?: B7WasteTypeContext) => {
+      const current = b7WasteTypePendingRef.current;
+      if (onlyIf && current[key] !== onlyIf) return; // a newer selection is pending
+      const updated = { ...current };
+      if (next) updated[key] = next;
+      else delete updated[key];
+      b7WasteTypePendingRef.current = updated;
+      setB7WasteTypePendingByKey(updated);
+    };
+    // One authoritative read-back of the instance context (exact report,
+    // instance, section and group); null when not confirmed.
+    const readBackB7WasteRowContext = async (targetReportId: string, instanceId: string): Promise<B7WasteTypeContext | null> => {
+      try {
+        const supabase = createSupabaseBrowserClient();
+        const result = await supabase
+          .from('report_repeatable_instance')
+          .select('id, axis_identifier, label')
+          .eq('report_id', targetReportId)
+          .eq('id', instanceId)
+          .eq('section_code', 'B7')
+          .eq('group_code', 'B7_WASTE_GENERATED_TABLE')
+          .limit(2);
+        return interpretB7WasteRowContextRead(result, instanceId);
+      } catch (readError) {
+        console.error('B7 Waste row context read-back failed', readError);
+        return null;
+      }
+    };
+    // On the Waste chain: the latest row by its stable id when it RUNS (a
+    // deleted row is skipped, never recreated); a new row gets a blank
+    // instance, then the Waste Type through update_b7_waste_row_context.
+    const runB7WasteTypeSelectionOp = async (targetReportId: string, rowId: string, selection: B7WasteTypeContext) => {
+      const latest = latestB7WasteRow(rowId);
+      if (!latest) return;
+      // P5A.2c: execution-time readiness (unknown table state blocks writes).
+      if (!b7WasteTableStateKnownFor(targetReportId)) return;
+      const state = toB7WasteRowState(latest, isUuidValue, confirmedB7TableNaFor(targetReportId));
+      const rowIndex = b7WasteDraftRowsRef.current.findIndex((candidate) => candidate.rowId === rowId);
+      const result = await runB7WasteTypeCommit({
+        instanceId: state.instanceId,
+        isNa: state.isNa,
+        isOmitted: state.isOmitted,
+        tableNa: state.tableNa,
+        accepted: { code: latest.wasteTypeCode, label: latest.wasteType },
+        contextUnconfirmed: latest.wasteTypeUnconfirmed === true,
+      }, selection, {
+        ensureInstance: () => ensureB7RowInstanceId(rowId, rowIndex + 1),
+        update: (instanceId, context) => updateB7WasteRowContext({
           repeatableInstanceId: instanceId,
-          axisIdentifier: code,
-          label,
-          sortOrder: rowIndex + 1,
-        });
-        if (updated) {
-          noteB7WasteSyncFor(targetReportId, !(await recalculateAndRefreshB7Totals()));
-        }
+          axisIdentifier: context.code,
+          label: context.label,
+        }),
+        readBack: (instanceId) => readBackB7WasteRowContext(targetReportId, instanceId),
+        recompute: () => recalculateAndRefreshB7Totals(),
+        isUuid: isUuidValue,
       });
+      switch (result.kind) {
+        case 'skipped':
+        case 'unchanged':
+          return;
+        case 'refused':
+          setB7WasteFeedbackFor(targetReportId, rowId, 'row', result.message);
+          return;
+        case 'not_created':
+          setB7WasteFeedbackFor(targetReportId, rowId, 'row', B7_WASTE_TYPE_SAVE_FAILED_MESSAGE);
+          return;
+        case 'rejected':
+          // The previous accepted Waste Type stands (a created instance stays attached).
+          setB7WasteFeedbackFor(targetReportId, rowId, 'row', result.message);
+          return;
+        case 'saved':
+          patchB7WasteRowFor(targetReportId, rowId, { instanceId: result.instanceId, wasteTypeCode: result.accepted.code, wasteType: result.accepted.label });
+          setB7WasteFeedbackFor(targetReportId, rowId, 'row', null);
+          noteB7WasteSyncFor(targetReportId, result.syncFailed);
+          return;
+        case 'changed':
+          patchB7WasteRowFor(targetReportId, rowId, { instanceId: result.instanceId, wasteTypeCode: result.confirmed.code, wasteType: result.confirmed.label });
+          setB7WasteFeedbackFor(targetReportId, rowId, 'row', B7_WASTE_TYPE_CHANGED_MESSAGE);
+          noteB7WasteSyncFor(targetReportId, result.syncFailed);
+          return;
+        case 'unconfirmed':
+          // Never shown as saved, never replayed; totals concealed (existing
+          // sync error + Retry), the row message stays until a confirmed
+          // Waste Type write (a totals-only Retry does not clear it).
+          patchB7WasteRowFor(targetReportId, rowId, { wasteTypeUnconfirmed: true });
+          setB7WasteFeedbackFor(targetReportId, rowId, 'row', B7_WASTE_TYPE_UNCONFIRMED_MESSAGE);
+          noteB7WasteSyncFor(targetReportId, true);
+          return;
+      }
+    };
+    // A selection from the lookup (option click or blur). A replayed emission
+    // of the current intent -- the pending selection, else the accepted one --
+    // is no new selection: no duplicate write, no restore of an older choice.
+    const requestB7WasteTypeSelection = (rowId: string, selection: { code: string; label: string }) => {
+      if (!reportId) return;
+      const requested: B7WasteTypeContext = { code: String(selection.code ?? '').trim(), label: String(selection.label ?? '').trim() };
+      if (!requested.code || !requested.label) return;
+      const row = latestB7WasteRow(rowId);
+      // An unconfirmed context admits nothing (not even a same-code selection).
+      if (!row || row.wasteTypeUnconfirmed === true) return;
+      const key = b7WasteTypePendingKey(reportId, rowId);
+      const intended = b7WasteTypePendingRef.current[key] ?? { code: row.wasteTypeCode, label: row.wasteType };
+      if (sameB7WasteTypeCode(intended.code, requested.code)) return;
+      setB7WasteTypePending(key, requested);
+      void enqueueB7Waste((targetReportId) => runB7WasteTypeSelectionOp(targetReportId, rowId, requested))
+        .finally(() => setB7WasteTypePending(key, null, requested));
     };
 
     const addB7WasteDraftRow = () => {
@@ -13819,25 +13923,19 @@ export default function VsmeSectionClient() {
                       <label htmlFor={`b7-wastetype-input-${row.rowId}`} className="sr-only">Type of waste</label>
                       <WasteTypeSearchSelect
                         id={`b7-wastetype-input-${row.rowId}`}
-                        valueCode={row.wasteTypeCode}
+                        valueCode={(reportId ? b7WasteTypePendingByKey[b7WasteTypePendingKey(reportId, row.rowId)]?.code : undefined) ?? row.wasteTypeCode}
                         fallbackOptions={wasteTypeOptions}
                         excludedCodes={excludedCodes}
-                        disabled={!b7WasteReady}
-                        onChangeCode={(nextCode) => {
-                          // An emptied search is not a confirmed clear: the
-                          // accepted selection stays (the selector shows it
-                          // again when it closes). Delete row removes a row.
-                          if (!String(nextCode ?? '').trim()) return;
-                          updateB7WasteDraftRow(row.rowId, { wasteTypeCode: nextCode });
+                        disabled={!b7WasteReady || row.wasteTypeUnconfirmed === true}
+                        onChangeCode={() => {
+                          // W3: a code alone never changes the accepted Waste
+                          // Type (it changes with its label, on a confirmed
+                          // persistence: onChangeSelection). An emptied search
+                          // is not a confirmed clear; Delete row removes a row.
                         }}
                         onChangeSelection={(selection) => {
                           if (!selection) return;
-
-                          updateB7WasteDraftRow(row.rowId, {
-                            wasteTypeCode: selection.code,
-                            wasteType: selection.label,
-                          });
-                          void persistB7WasteTypeSelection(row.rowId, selection.code, selection.label, rowIndex);
+                          requestB7WasteTypeSelection(row.rowId, selection);
                         }}
                         inputStyle={{
                           height: '2rem',

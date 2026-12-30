@@ -535,6 +535,189 @@ export const runB7RowDelete = async (
   return { kind: 'deleted', syncFailed: !recomputed };
 };
 
+// --- Waste Type (W3) ------------------------------------------------------------------
+
+export const B7_WASTE_TYPE_SAVE_FAILED_MESSAGE = 'The type of waste could not be saved. Try again.';
+export const B7_WASTE_TYPE_DUPLICATE_MESSAGE = 'This type of waste is already used in another row.';
+export const B7_WASTE_TYPE_CHANGED_MESSAGE = 'The type of waste of this row was changed meanwhile. The saved type is shown.';
+export const B7_WASTE_TYPE_UNCONFIRMED_MESSAGE =
+  'The type of waste of this row could not be confirmed. Reload the page before making further changes.';
+
+/**
+ * A Waste Type as persisted on the repeatable instance (implemented contract:
+ * axis_identifier = canonical lookup code, label = lookup label). Code and
+ * label always travel together.
+ */
+export type B7WasteTypeContext = { code: string; label: string };
+
+const isInternalWasteIdentifier = (value: string) => /^waste_/i.test(value);
+
+/**
+ * The accepted Waste Type of a persisted instance context, exactly as the
+ * row hydration interprets it: a generated internal identifier (waste_...)
+ * is no Waste Type.
+ */
+export const b7WasteTypeContextOf = (axisIdentifier: unknown, label: unknown): B7WasteTypeContext => {
+  const axis = String(axisIdentifier ?? '').trim();
+  const text = String(label ?? '').trim();
+  return {
+    code: isInternalWasteIdentifier(axis) ? '' : axis,
+    label: !isInternalWasteIdentifier(text) ? text : (!isInternalWasteIdentifier(axis) ? axis : ''),
+  };
+};
+
+const wasteTypeCodeKey = (code: unknown) => String(code ?? '').trim().toUpperCase();
+
+/** Same Waste Type: the canonical code decides (case-insensitive, as the RPC's duplicate rule). */
+export const sameB7WasteTypeCode = (a: unknown, b: unknown): boolean => wasteTypeCodeKey(a) === wasteTypeCodeKey(b);
+
+const sameB7WasteTypeContext = (a: B7WasteTypeContext, b: B7WasteTypeContext) => (
+  sameB7WasteTypeCode(a.code, b.code) && String(a.label ?? '').trim() === String(b.label ?? '').trim()
+);
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export type B7WasteContextUpdateOutcome = 'confirmed' | 'duplicate' | 'rejected' | 'ambiguous';
+
+/**
+ * update_b7_waste_row_context returns the updated instance UUID:
+ * - confirmed: no error and exactly the requested instance's UUID;
+ * - duplicate / rejected: a server error response (it carries an error code;
+ *   the transaction did not commit) -- the duplicate-code validation or
+ *   another refusal;
+ * - ambiguous: anything else (an error without a code, i.e. no server
+ *   answer; null, false, a malformed or another UUID).
+ */
+export const b7WasteContextUpdateOutcome = (result: unknown, instanceId: string): B7WasteContextUpdateOutcome => {
+  if (result === null || typeof result !== 'object') return 'ambiguous';
+  const { data, error } = result as { data?: unknown; error?: unknown };
+  if (error !== null && error !== undefined) {
+    const code = typeof error === 'object' ? String((error as { code?: unknown }).code ?? '').trim() : '';
+    if (!code) return 'ambiguous';
+    return /already exists/i.test(String((error as { message?: unknown }).message ?? '')) ? 'duplicate' : 'rejected';
+  }
+  return typeof data === 'string' && UUID_PATTERN.test(data) && data.toLowerCase() === String(instanceId).trim().toLowerCase()
+    ? 'confirmed'
+    : 'ambiguous';
+};
+
+/**
+ * The authoritative read-back of ONE instance context (report-, instance-,
+ * section- and group-scoped): exactly one record of the requested instance,
+ * or null (failed, empty, ambiguous or foreign).
+ */
+export const interpretB7WasteRowContextRead = (
+  result: { data: unknown; error: unknown },
+  instanceId: string,
+): B7WasteTypeContext | null => {
+  if (result.error || !Array.isArray(result.data) || result.data.length !== 1) return null;
+  const record = result.data[0] as { id?: unknown; axis_identifier?: unknown; label?: unknown } | null;
+  if (!record || typeof record !== 'object') return null;
+  if (String(record.id ?? '').trim().toLowerCase() !== String(instanceId).trim().toLowerCase()) return null;
+  return b7WasteTypeContextOf(record.axis_identifier, record.label);
+};
+
+/** The accepted (confirmed) Waste Type and answer state of a row when the operation RUNS. */
+export type B7WasteTypeRow = Pick<B7WasteRowState, 'instanceId' | 'isNa' | 'isOmitted' | 'tableNa'> & {
+  accepted: B7WasteTypeContext;
+  /**
+   * An earlier Waste Type outcome of this row could not be confirmed: the
+   * persisted context is unknown and `accepted` is not authoritative. Only an
+   * authoritative row hydration (reload) clears it.
+   */
+  contextUnconfirmed?: boolean;
+};
+
+export type B7WasteTypeCommitIo = {
+  /** Existing instance creation: a BLANK instance (generated internal axis identifier). */
+  ensureInstance: () => Promise<string | null>;
+  /** update_b7_waste_row_context: the raw RPC response; may throw. */
+  update: (instanceId: string, selection: B7WasteTypeContext) => Promise<{ data: unknown; error: unknown }>;
+  /** One authoritative read-back of the instance context; null = not confirmed. */
+  readBack: (instanceId: string) => Promise<B7WasteTypeContext | null>;
+  /** Existing server recompute + refresh path. */
+  recompute: () => Promise<boolean>;
+  isUuid: (value: string) => boolean;
+};
+
+export type B7WasteTypeCommitResult =
+  /** The row no longer exists (deleted earlier in the chain): nothing is created. */
+  | { kind: 'skipped' }
+  | { kind: 'refused'; message: string }
+  /** The accepted Waste Type already is the selection: no mutation, no recompute. */
+  | { kind: 'unchanged' }
+  /** No confirmed instance: nothing was saved. */
+  | { kind: 'not_created' }
+  | { kind: 'saved'; instanceId: string; accepted: B7WasteTypeContext; syncFailed: boolean }
+  /** Not saved: the previous accepted Waste Type stands. */
+  | { kind: 'rejected'; instanceId: string; message: string }
+  /** The read-back found another persisted context: it is projected. */
+  | { kind: 'changed'; instanceId: string; confirmed: B7WasteTypeContext; syncFailed: boolean }
+  /** The persisted context could not be confirmed. */
+  | { kind: 'unconfirmed'; instanceId: string };
+
+/**
+ * One Waste Type selection, planned from the CONFIRMED row when it runs. A
+ * new row gets a blank instance first (existing creation path); the Waste
+ * Type itself is always written by update_b7_waste_row_context (duplicate
+ * validation). Nothing is ever replayed: an ambiguous update gets at most ONE
+ * read-back; a confirmed context gets exactly ONE recompute.
+ */
+export const runB7WasteTypeCommit = async (
+  row: B7WasteTypeRow | null,
+  selection: B7WasteTypeContext,
+  io: B7WasteTypeCommitIo,
+): Promise<B7WasteTypeCommitResult> => {
+  if (!row) return { kind: 'skipped' };
+  // Never compared with a non-authoritative accepted context (an "unchanged"
+  // could hide a different persisted type): refused before anything else.
+  if (row.contextUnconfirmed === true) return { kind: 'refused', message: B7_WASTE_TYPE_UNCONFIRMED_MESSAGE };
+  if (b7RowAnswerStateBlocksWrites(row)) return { kind: 'refused', message: B7_ANSWER_STATE_BLOCKED_MESSAGE };
+  const requested: B7WasteTypeContext = { code: String(selection.code ?? '').trim(), label: String(selection.label ?? '').trim() };
+  if (!requested.code || !requested.label) return { kind: 'unchanged' };
+  if (row.instanceId && sameB7WasteTypeCode(row.accepted.code, requested.code)) return { kind: 'unchanged' };
+
+  let instanceId = row.instanceId;
+  if (!instanceId) {
+    try {
+      instanceId = await io.ensureInstance();
+    } catch {
+      instanceId = null;
+    }
+  }
+  if (!instanceId || !io.isUuid(instanceId)) return { kind: 'not_created' };
+
+  /** true when the recompute / refresh after a confirmed context failed. */
+  const recomputeFailed = async () => {
+    try {
+      return !(await io.recompute());
+    } catch {
+      return true;
+    }
+  };
+
+  let outcome: B7WasteContextUpdateOutcome = 'ambiguous';
+  try {
+    outcome = b7WasteContextUpdateOutcome(await io.update(instanceId, requested), instanceId);
+  } catch {
+    outcome = 'ambiguous';
+  }
+  if (outcome === 'confirmed') return { kind: 'saved', instanceId, accepted: requested, syncFailed: await recomputeFailed() };
+  if (outcome === 'duplicate') return { kind: 'rejected', instanceId, message: B7_WASTE_TYPE_DUPLICATE_MESSAGE };
+  if (outcome === 'rejected') return { kind: 'rejected', instanceId, message: B7_WASTE_TYPE_SAVE_FAILED_MESSAGE };
+
+  let confirmed: B7WasteTypeContext | null = null;
+  try {
+    confirmed = await io.readBack(instanceId);
+  } catch {
+    confirmed = null;
+  }
+  if (!confirmed) return { kind: 'unconfirmed', instanceId };
+  if (sameB7WasteTypeContext(confirmed, requested)) return { kind: 'saved', instanceId, accepted: requested, syncFailed: await recomputeFailed() };
+  if (sameB7WasteTypeContext(confirmed, row.accepted)) return { kind: 'rejected', instanceId, message: B7_WASTE_TYPE_SAVE_FAILED_MESSAGE };
+  return { kind: 'changed', instanceId, confirmed, syncFailed: await recomputeFailed() };
+};
+
 let b7WastePlaceholderSequence = 0;
 
 /**
