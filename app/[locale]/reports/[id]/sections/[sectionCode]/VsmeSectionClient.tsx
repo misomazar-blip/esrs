@@ -25,6 +25,18 @@ import {
 } from '@/lib/numericAnswerCommit';
 import { createNumericKeyDownHandler, numericEnterDecision } from '@/lib/numericEnterKey';
 import {
+  B8_GENDER_BREAKDOWN_DATAPOINTS,
+  B8_PERMANENT_CONTRACT_EMPLOYEES_DATAPOINT,
+  B8_WORKFORCE_NUMERIC_POLICY,
+  b8NumericChainKeyFor,
+  classifyB8GenderRecalcResponse,
+  isB8DerivedSyncComplete,
+  resolveB8AcceptedNumeric,
+  validateB8GenderCommit,
+  validateB8PermanentCommit,
+} from '@/lib/vsme/b8WorkforceNumeric';
+import type { B8RecalcOutcome } from '@/lib/vsme/b8WorkforceNumeric';
+import {
   B7_UNIT_CHANGE_FAILED_MESSAGE,
   B7_UNIT_CONFLICT_MESSAGE,
   B7_UNIT_PENDING_MESSAGE,
@@ -112,7 +124,7 @@ import type {
   B7MaterialWriteResult,
 } from '@/lib/vsme/b7MaterialsNumeric';
 import type { NumericEnterDecision } from '@/lib/numericEnterKey';
-import type { NumericSaveOutcome } from '@/lib/numericAnswerCommit';
+import type { NumericCommitPolicy, NumericSaveOutcome } from '@/lib/numericAnswerCommit';
 import {
   ENERGY_BREAKDOWN_PRESENT_MESSAGE,
   ENERGY_INCONSISTENT_MESSAGE,
@@ -1923,8 +1935,9 @@ export default function VsmeSectionClient() {
     return true;
   }, [reportId]);
 
-  const refreshB8ContractAnswers = useCallback(async (isViewActive?: () => boolean) => {
-    if (!reportId) return;
+  // Phase 2A: resolves false only when the authoritative read-back failed.
+  const refreshB8ContractAnswers = useCallback(async (isViewActive?: () => boolean): Promise<boolean> => {
+    if (!reportId) return false;
 
     const all = allQuestionsRef.current as any[];
 
@@ -1956,7 +1969,7 @@ export default function VsmeSectionClient() {
       String(temporaryQuestion?.question_id ?? '').trim(),
     ].filter(Boolean);
 
-    if (questionIds.length === 0) return;
+    if (questionIds.length === 0) return true;
 
     const supabase = createSupabaseBrowserClient();
     const { data, error: answersError } = await supabase
@@ -1968,7 +1981,7 @@ export default function VsmeSectionClient() {
 
     if (answersError) {
       console.error('B8 refresh contract answers failed', answersError);
-      return;
+      return false;
     }
 
     const rowByQuestionId = new Map<string, any>();
@@ -1980,7 +1993,7 @@ export default function VsmeSectionClient() {
 
     // Migrated numeric follow-up whose report is no longer shown: the
     // server recalculation stands; only this view's state is untouched.
-    if (isViewActive && !isViewActive()) return;
+    if (isViewActive && !isViewActive()) return true;
 
     setAllQuestions((prev) => prev.map((q: any) => {
       const questionId = String(q?.question_id ?? '').trim();
@@ -2018,14 +2031,19 @@ export default function VsmeSectionClient() {
       }
       return next;
     });
+    return true;
   }, [reportId]);
 
-  const recalculateB8NonReportedGenderEmployees = useCallback(async (isViewActive?: () => boolean) => {
-    if (!reportId) return false;
+  // Phase 2A: reports the RPC outcome ('ok' | 'invalid' | 'failed'). The RPC
+  // returns state 'invalid' WITHOUT writing when the gender sum exceeds the
+  // B1 total (the derived value is then not recalculated); the existing UI
+  // behaviour for that case (no message, authoritative refresh) is unchanged.
+  const recalculateB8NonReportedGenderEmployees = useCallback(async (isViewActive?: () => boolean): Promise<B8RecalcOutcome> => {
+    if (!reportId) return 'failed';
 
     const supabase = createSupabaseBrowserClient();
     const payload = { p_report_id: reportId };
-    const { error: rpcError } = await supabase.rpc('recalculate_b8_non_reported_gender_employees', payload);
+    const { data: rpcData, error: rpcError } = await supabase.rpc('recalculate_b8_non_reported_gender_employees', payload);
 
     if (rpcError) {
       console.error('B8 recalculate_b8_non_reported_gender_employees failed', {
@@ -2039,16 +2057,17 @@ export default function VsmeSectionClient() {
         ...prev,
         b8_gender_recalc: 'Failed to recalculate the "Not reported" gender value. Please try again.',
       }));
-      return false;
+      return 'failed';
     }
 
     if (!isViewActive || isViewActive()) setErrorById((prev) => ({ ...prev, b8_gender_recalc: null }));
 
-    return true;
+    return classifyB8GenderRecalcResponse(rpcData, rpcError);
   }, [reportId]);
 
-  const refreshB8GenderAnswers = useCallback(async (isViewActive?: () => boolean) => {
-    if (!reportId) return;
+  // Phase 2A: resolves false only when the authoritative read-back failed.
+  const refreshB8GenderAnswers = useCallback(async (isViewActive?: () => boolean): Promise<boolean> => {
+    if (!reportId) return false;
 
     const all = allQuestionsRef.current as any[];
 
@@ -2090,7 +2109,7 @@ export default function VsmeSectionClient() {
       String(nonReportedQuestion?.question_id ?? '').trim(),
     ].filter(Boolean);
 
-    if (questionIds.length === 0) return;
+    if (questionIds.length === 0) return true;
 
     const supabase = createSupabaseBrowserClient();
     const { data, error: answersError } = await supabase
@@ -2102,7 +2121,7 @@ export default function VsmeSectionClient() {
 
     if (answersError) {
       console.error('B8 refresh gender answers failed', answersError);
-      return;
+      return false;
     }
 
     const rowByQuestionId = new Map<string, any>();
@@ -2114,7 +2133,7 @@ export default function VsmeSectionClient() {
 
     // Migrated numeric follow-up whose report is no longer shown: the
     // server recalculation stands; only this view's state is untouched.
-    if (isViewActive && !isViewActive()) return;
+    if (isViewActive && !isViewActive()) return true;
 
     setAllQuestions((prev) => prev.map((q: any) => {
       const questionId = String(q?.question_id ?? '').trim();
@@ -2152,27 +2171,41 @@ export default function VsmeSectionClient() {
       }
       return next;
     });
+    return true;
   }, [reportId]);
 
-  const maybeRecalculateB8TemporaryContracts = useCallback(async (question: any, isViewActive?: () => boolean) => {
+  // Phase 2A: resolves whether every required B8 derived value was
+  // recalculated and refreshed (true when none is required). The calls, their
+  // order and their UI effects are unchanged; existing callers ignore the
+  // result. A Gender 'invalid' result still runs the authoritative refresh
+  // (as before) but is not a completed synchronization.
+  const maybeRecalculateB8TemporaryContracts = useCallback(async (question: any, isViewActive?: () => boolean): Promise<boolean> => {
     const shouldRecalculateContract = isB8ContractRecalcTriggerQuestion(question);
     const shouldRecalculateGender = isB8GenderRecalcTriggerQuestion(question);
 
-    if (!shouldRecalculateContract && !shouldRecalculateGender) return;
+    if (!shouldRecalculateContract && !shouldRecalculateGender) return true;
+
+    let synced = true;
 
     if (shouldRecalculateContract) {
       const recalculatedContract = await recalculateB8TemporaryContractEmployees(isViewActive);
+      let contractRefreshed: boolean | null = null;
       if (recalculatedContract) {
-        await refreshB8ContractAnswers(isViewActive);
+        contractRefreshed = await refreshB8ContractAnswers(isViewActive);
       }
+      if (!isB8DerivedSyncComplete(recalculatedContract ? 'ok' : 'failed', contractRefreshed)) synced = false;
     }
 
     if (shouldRecalculateGender) {
       const recalculatedGender = await recalculateB8NonReportedGenderEmployees(isViewActive);
-      if (recalculatedGender) {
-        await refreshB8GenderAnswers(isViewActive);
+      let genderRefreshed: boolean | null = null;
+      if (recalculatedGender !== 'failed') {
+        genderRefreshed = await refreshB8GenderAnswers(isViewActive);
       }
+      if (!isB8DerivedSyncComplete(recalculatedGender, genderRefreshed)) synced = false;
     }
+
+    return synced;
   }, [
     isB8ContractRecalcTriggerQuestion,
     isB8GenderRecalcTriggerQuestion,
@@ -8827,28 +8860,21 @@ export default function VsmeSectionClient() {
       const totalEmployeesQuestionId = String(totalEmployeesQuestion?.question_id ?? '').trim();
       const totalLocal = totalEmployeesQuestionId ? (answersById[totalEmployeesQuestionId] ?? {}) : {};
       const totalState = resolveAnswerState(totalEmployeesQuestion, totalLocal);
-      const totalLocalRaw = String((totalLocal as any)?.value_numeric ?? '').trim();
-      const totalLocalNum = totalLocalRaw && Number.isFinite(Number(totalLocalRaw))
-        ? Number(totalLocalRaw)
-        : null;
-      const totalFromQuestion = totalEmployeesQuestion?.value_numeric;
-      const totalNumeric = totalLocalNum !== null
-        ? totalLocalNum
-        : (totalFromQuestion !== null && totalFromQuestion !== undefined && totalFromQuestion !== '' && Number.isFinite(Number(totalFromQuestion))
-          ? Number(totalFromQuestion)
-          : null);
+      // Phase 2A: an accepted local value (also an explicit clear) is
+      // authoritative; the question snapshot is used only without one.
+      const totalNumeric = resolveB8AcceptedNumeric(totalLocal as Record<string, unknown>, totalEmployeesQuestion?.value_numeric);
+      const permanentValidationMessage = validateB8PermanentCommit({
+        permanent: Number.isFinite(permanentNumeric) ? permanentNumeric : null,
+        totalState,
+        total: totalNumeric,
+      });
 
-      if (
-        Number.isFinite(permanentNumeric)
-        && totalState === 'answered'
-        && totalNumeric !== null
-        && permanentNumeric > totalNumeric
-      ) {
+      if (permanentValidationMessage) {
         ui(() => {
           setSavingById((prev) => ({ ...prev, [questionId]: false }));
           setErrorById((prev) => ({
             ...prev,
-            [questionId]: 'The number of permanent employees cannot be higher than your total workforce.',
+            [questionId]: permanentValidationMessage,
           }));
         });
         return { status: 'not_saved' };
@@ -8887,15 +8913,11 @@ export default function VsmeSectionClient() {
       const femaleQuestion = findQuestionByDatapoint(B8_FEMALE_EMPLOYEES_DATAPOINT_ID, 'B8');
       const otherQuestion = findQuestionByDatapoint(B8_OTHER_GENDER_EMPLOYEES_DATAPOINT_ID, 'B8');
 
-      const resolveNumeric = (question: any, localAnswer: Record<string, any> = {}) => {
-        const localRaw = String(localAnswer?.value_numeric ?? '').trim();
-        if (localRaw && Number.isFinite(Number(localRaw))) return Number(localRaw);
-        const questionValue = question?.value_numeric;
-        if (questionValue !== null && questionValue !== undefined && questionValue !== '' && Number.isFinite(Number(questionValue))) {
-          return Number(questionValue);
-        }
-        return null;
-      };
+      // Phase 2A: an accepted local value (also an explicit clear) is
+      // authoritative; the question snapshot is used only without one.
+      const resolveNumeric = (question: any, localAnswer: Record<string, any> = {}) => (
+        resolveB8AcceptedNumeric(localAnswer, question?.value_numeric)
+      );
 
       const buildLocalAnswer = (question: any) => {
         const localQuestionId = String(question?.question_id ?? '').trim();
@@ -8934,12 +8956,23 @@ export default function VsmeSectionClient() {
         && femaleNumeric !== null
         && otherNumeric !== null;
 
-      if (canValidate && (maleNumeric + femaleNumeric + otherNumeric) > totalNumeric) {
+      const genderValidationMessage = canValidate
+        ? validateB8GenderCommit({
+          totalState,
+          total: totalNumeric,
+          fields: [
+            { state: maleState, value: maleNumeric },
+            { state: femaleState, value: femaleNumeric },
+            { state: otherState, value: otherNumeric },
+          ],
+        })
+        : null;
+      if (genderValidationMessage) {
         ui(() => {
           setSavingById((prev) => ({ ...prev, [questionId]: false }));
           setErrorById((prev) => ({
             ...prev,
-            [questionId]: 'The gender breakdown cannot be higher than your total workforce.',
+            [questionId]: genderValidationMessage,
           }));
         });
         return { status: 'not_saved' };
@@ -9132,7 +9165,11 @@ export default function VsmeSectionClient() {
       } else {
         await persistFlatDisclosureAnswer(payload);
         writeSucceeded = true;
-        await maybeRecalculateB8TemporaryContracts(currentQuestion, followUpGuard);
+        // Phase 2A: a migrated commit whose write succeeded but whose B8
+        // derived recalculation / authoritative refresh did not complete is
+        // "saved, not synchronized" (no rollback, no repeated write).
+        const b8DerivedSynced = await maybeRecalculateB8TemporaryContracts(currentQuestion, followUpGuard);
+        if (numericCommit && !b8DerivedSynced) syncFailed = true;
         await maybeRecalculateB9AccidentRate(currentQuestion, followUpGuard);
         ui(() => applyOptimisticSourceUpdate());
         acceptedApplied = true;
@@ -9233,10 +9270,14 @@ export default function VsmeSectionClient() {
     questionId: string,
     answerType: string,
     rawText: string,
-    // P4A.1 (B3 Energy manual total only): evaluated when the queued commit
-    // RUNS; a returned message refuses the write and is shown as the field's
-    // error. Every other caller passes nothing (unchanged behaviour).
-    guard?: () => string | null,
+    // P4A.1 (B3 Energy manual total; Phase 2A B8 workforce): evaluated when
+    // the queued commit RUNS, with the canonical value being written; a
+    // returned message refuses the write and is shown as the field's error.
+    // Every other caller passes nothing (unchanged behaviour).
+    guard?: (canonical: string) => string | null,
+    // Phase 2A (B8 workforce only): an explicit commit policy and a shared
+    // ordering key. Omitted: the existing default policy and per-question chain.
+    options?: { policy?: NumericCommitPolicy; chainQuestionId?: string },
   ) => {
     if (!reportId) return;
     const targetReportId = reportId;
@@ -9254,9 +9295,11 @@ export default function VsmeSectionClient() {
       rawText,
       acceptedText,
       directAdmission: isB3Source,
+      chainQuestionId: options?.chainQuestionId,
+      policy: options?.policy,
       isReportActive: (candidateReportId) => reportIdRef.current === candidateReportId,
       write: (canonical) => {
-        const blockedMessage = guard?.() ?? null;
+        const blockedMessage = guard?.(canonical) ?? null;
         if (blockedMessage) {
           guardMessage = blockedMessage;
           return Promise.resolve<NumericSaveOutcome>({ status: 'not_saved' });
@@ -9311,6 +9354,88 @@ export default function VsmeSectionClient() {
       'aria-invalid': feedback?.kind === 'invalid' ? true : undefined,
       'aria-describedby': feedback ? numericFeedbackElementId(questionId) : undefined,
     };
+  };
+
+  // --- Phase 2A B8 workforce (Permanent contract, Male, Female, Other) -----
+  // The shared migrated path above (drafts, commitNumericDraft, saveAnswer)
+  // with the approved non-negative B8 policy. Permanent uses its own
+  // per-question chain; Male / Female / Other share B8_GENDER_NUMERIC_CHAIN_ID
+  // (their N/A / Omit actions too, see numericChainKeyFor), so each operation
+  // runs after the previous one and validates against its accepted result.
+  const b8WorkforceNormalizedIds = (question: VsmeQuestion | null | undefined): string[] => [
+    normalizeDatapointId(question?.vsme_datapoint_id),
+    normalizeDatapointId(question?.code),
+  ];
+  // Business validation at RUN time, from accepted state only (the render
+  // barrier refreshes these refs before a queued operation starts); drafts of
+  // other fields are never read.
+  const b8WorkforceCommitGuard = (questionId: string, canonical: string): string | null => {
+    if (canonical === '') return null;
+    const committed = Number(canonical);
+    if (!Number.isFinite(committed)) return null;
+    const questions = allQuestionsRef.current;
+    const answers = answersByIdRef.current;
+    const questionIdOf = (q: VsmeQuestion | null) => String(q?.question_id ?? '').trim();
+    const findByDatapoint = (datapointId: string, sectionCodeFilter: string): VsmeQuestion | null => (
+      questions.find((q) => (
+        b8WorkforceNormalizedIds(q).includes(datapointId)
+        && String(q?.section_code ?? '').toUpperCase() === sectionCodeFilter
+      ))
+      ?? questions.find((q) => b8WorkforceNormalizedIds(q).includes(datapointId))
+      ?? null
+    );
+    const question = questions.find((q) => questionIdOf(q) === questionId) ?? null;
+    const totalQuestion = findByDatapoint(B1_TOTAL_EMPLOYEES_DATAPOINT_ID, 'B1');
+    const totalId = questionIdOf(totalQuestion);
+    const totalLocal = totalId ? answers[totalId] : undefined;
+    const totalState = resolveAnswerState(totalQuestion, totalLocal);
+    const total = resolveB8AcceptedNumeric(totalLocal as Record<string, unknown> | undefined, totalQuestion?.value_numeric);
+    const ids = b8WorkforceNormalizedIds(question);
+    if (ids.includes(B8_PERMANENT_CONTRACT_EMPLOYEES_DATAPOINT)) {
+      return validateB8PermanentCommit({ permanent: committed, totalState, total });
+    }
+    if (ids.some((id) => B8_GENDER_BREAKDOWN_DATAPOINTS.has(id))) {
+      const fields = [B8_MALE_EMPLOYEES_DATAPOINT_ID, B8_FEMALE_EMPLOYEES_DATAPOINT_ID, B8_OTHER_GENDER_EMPLOYEES_DATAPOINT_ID].map((datapointId) => {
+        const genderQuestion = findByDatapoint(datapointId, 'B8');
+        const genderId = questionIdOf(genderQuestion);
+        if (genderId && genderId === questionId) return { state: 'answered' as const, value: committed };
+        const local = genderId ? answers[genderId] : undefined;
+        return {
+          state: resolveAnswerState(genderQuestion, local),
+          value: resolveB8AcceptedNumeric(local as Record<string, unknown> | undefined, genderQuestion?.value_numeric),
+        };
+      });
+      return validateB8GenderCommit({ totalState, total, fields });
+    }
+    return null;
+  };
+  const b8WorkforceChainKeyFor = (questionId: string): string => {
+    const question = allQuestions.find((candidate) => String(candidate?.question_id ?? '') === questionId);
+    return b8NumericChainKeyFor(questionId, b8WorkforceNormalizedIds(question));
+  };
+  // Only an edited field commits (no draft: nothing to confirm), so leaving
+  // an untouched field never rewrites a persisted -- possibly historical --
+  // value or triggers a recalculation.
+  const commitB8WorkforceNumericDraft = (questionId: string, answerType: string, rawText: string) => {
+    if (!reportId || !(NumericCommitCoordinator.key(reportId, questionId) in numericDraftByKey)) return;
+    const chainKey = b8WorkforceChainKeyFor(questionId);
+    commitNumericDraft(
+      questionId,
+      answerType,
+      rawText,
+      (canonical) => b8WorkforceCommitGuard(questionId, canonical),
+      { policy: B8_WORKFORCE_NUMERIC_POLICY, chainQuestionId: chainKey === questionId ? undefined : chainKey },
+    );
+  };
+  // Enter: the same resolver and policy as blur; invalid input shows the
+  // field's feedback through commitB8WorkforceNumericDraft (which writes
+  // nothing for invalid input) and keeps focus.
+  const confirmB8WorkforceNumericOnEnter = (questionId: string, answerType: string, rawText: string): NumericEnterDecision => {
+    if (!reportId || !(NumericCommitCoordinator.key(reportId, questionId) in numericDraftByKey)) return 'commit';
+    return numericEnterDecision(
+      resolveNumericAnswerCommit(rawText, numericAcceptedTextFor(questionId), B8_WORKFORCE_NUMERIC_POLICY),
+      () => commitB8WorkforceNumericDraft(questionId, answerType, rawText),
+    );
   };
 
   // --- P4A.1 B3 Energy breakdown --------------------------------------------
@@ -9577,6 +9702,10 @@ export default function VsmeSectionClient() {
       && !B3_DERIVED_TOTAL_DATAPOINT_IDS.has(dp)
       && !B3_DERIVED_INTENSITY_DATAPOINT_IDS.has(dp);
   };
+  // Ordering key of a migrated question's N/A / Omit actions: its own
+  // question chain, except B8 Male / Female / Other, which share the Gender
+  // chain with their numeric commits (Phase 2A).
+  const numericChainKeyFor = (questionId: string): string => b8WorkforceChainKeyFor(questionId);
 
   const toggleNA = async (questionId: string, nextNa: boolean, admittedToNumericChain = false) => {
     if (!reportId) return;
@@ -9585,7 +9714,7 @@ export default function VsmeSectionClient() {
       // this report/question, as the latest toggle (current accepted state,
       // existing eligibility rules); the admitted run never re-admits.
       const admittedReportId = reportId;
-      await numericCommitCoordinator.enqueue(admittedReportId, questionId, async () => {
+      await numericCommitCoordinator.enqueue(admittedReportId, numericChainKeyFor(questionId), async () => {
         if (reportIdRef.current !== admittedReportId) return;
         await toggleNARef.current?.(questionId, nextNa, true);
       }).catch((error: unknown) => {
@@ -9950,7 +10079,7 @@ export default function VsmeSectionClient() {
     // P3A.1: same shared ordered chain as toggleNA (see sharesNumericCommitChain).
     if (!options?.admittedToNumericChain && sharesNumericCommitChain(questionId)) {
       const admittedReportId = reportId;
-      await numericCommitCoordinator.enqueue(admittedReportId, questionId, async () => {
+      await numericCommitCoordinator.enqueue(admittedReportId, numericChainKeyFor(questionId), async () => {
         if (reportIdRef.current !== admittedReportId) return;
         await toggleSensitiveRef.current?.(questionId, nextSensitive, { ...options, admittedToNumericChain: true });
       }).catch((error: unknown) => {
@@ -11033,6 +11162,25 @@ export default function VsmeSectionClient() {
     const b8ContractCardQuestionIds = [permanentQuestionId, temporaryQuestionId].filter((questionId) => questionId !== '');
     const b8GenderCardQuestionIds = [maleQuestionId, femaleQuestionId, otherGenderQuestionId, nonReportedGenderQuestionId].filter((questionId) => questionId !== '');
 
+    // Phase 2A: a failed write of one of the four fields (saveAnswer's
+    // existing errorById message) is shown under its input, so the kept draft
+    // is explained; not while saving or while a numeric validation message
+    // is already shown for the field.
+    const renderB8WorkforceSaveError = (questionId: string) => {
+      const saveError = errorById[questionId];
+      if (!saveError || savingById[questionId] === true || getNumericFeedback(questionId)?.kind === 'invalid') return null;
+      return <div role="alert" className="mt-1 text-xs text-red-600">{saveError}</div>;
+    };
+
+    // Phase 2A: the four editable workforce fields use the shared migrated
+    // numeric path; registering them puts their N/A / Omit actions on the
+    // same ordered chain as their commits (Gender: one shared chain).
+    if (reportId) {
+      for (const migratedQuestionId of [permanentQuestionId, maleQuestionId, femaleQuestionId, otherGenderQuestionId]) {
+        if (migratedQuestionId) numericCommitCoordinator.registerMigratedField(reportId, migratedQuestionId);
+      }
+    }
+
     const renderGenderEditableCells = (
       question: any,
       questionId: string,
@@ -11068,27 +11216,28 @@ export default function VsmeSectionClient() {
                 {legacyNaDisplayText}
               </div>
             ) : (
-              <FormattedNumberInput
-                inputMode="decimal"
-                min={0}
-                step="1"
-                value={String(localAnswer?.value_numeric ?? '')}
-                onChange={(e) => {
-                  const next = e.target.value;
-                  setAnswersById((prev) => ({
-                    ...prev,
-                    [questionId]: {
-                      ...(prev[questionId] ?? {}),
-                      value_numeric: next,
-                    },
-                  }));
-                }}
-                onBlur={(e) => {
-                  void saveAnswer(questionId, String((question as any)?.answer_type ?? 'number'), e.target.value);
-                }}
-                className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] xl:h-9 xl:rounded-md xl:text-sm xl:tabular-nums"
-                placeholder="0"
-              />
+              <>
+                <FormattedNumberInput
+                  inputMode="decimal"
+                  min={0}
+                  step="1"
+                  value={getNumericDraft(questionId) ?? numericAcceptedTextFor(questionId)}
+                  onChange={(e) => {
+                    editNumericDraft(questionId, e.target.value);
+                  }}
+                  onBlur={(e) => {
+                    commitB8WorkforceNumericDraft(questionId, String((question as any)?.answer_type ?? 'number'), e.target.value);
+                  }}
+                  enterConfirm={(raw) => confirmB8WorkforceNumericOnEnter(questionId, String((question as any)?.answer_type ?? 'number'), raw)}
+                  losslessDisplay
+                  formatWhenBlurred={getNumericFeedback(questionId)?.kind !== 'invalid'}
+                  {...numericInputA11yProps(questionId)}
+                  className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] xl:h-9 xl:rounded-md xl:text-sm xl:tabular-nums"
+                  placeholder="0"
+                />
+                {renderNumericFeedback(questionId)}
+                {renderB8WorkforceSaveError(questionId)}
+              </>
             )}
           </td>
 
@@ -11451,27 +11600,28 @@ export default function VsmeSectionClient() {
                           {legacyNaDisplayText}
                         </div>
                       ) : (
-                        <FormattedNumberInput
-                          inputMode="decimal"
-                          min={0}
-                          step="1"
-                          value={String((permanentLocal as any)?.value_numeric ?? '')}
-                          onChange={(e) => {
-                            const next = e.target.value;
-                            setAnswersById((prev) => ({
-                              ...prev,
-                              [permanentQuestionId]: {
-                                ...(prev[permanentQuestionId] ?? {}),
-                                value_numeric: next,
-                              },
-                            }));
-                          }}
-                          onBlur={(e) => {
-                            void saveAnswer(permanentQuestionId, String((permanentQuestion as any)?.answer_type ?? 'number'), e.target.value);
-                          }}
-                          className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] xl:h-9 xl:rounded-md xl:text-sm xl:tabular-nums"
-                          placeholder="0"
-                        />
+                        <>
+                          <FormattedNumberInput
+                            inputMode="decimal"
+                            min={0}
+                            step="1"
+                            value={getNumericDraft(permanentQuestionId) ?? numericAcceptedTextFor(permanentQuestionId)}
+                            onChange={(e) => {
+                              editNumericDraft(permanentQuestionId, e.target.value);
+                            }}
+                            onBlur={(e) => {
+                              commitB8WorkforceNumericDraft(permanentQuestionId, String((permanentQuestion as any)?.answer_type ?? 'number'), e.target.value);
+                            }}
+                            enterConfirm={(raw) => confirmB8WorkforceNumericOnEnter(permanentQuestionId, String((permanentQuestion as any)?.answer_type ?? 'number'), raw)}
+                            losslessDisplay
+                            formatWhenBlurred={getNumericFeedback(permanentQuestionId)?.kind !== 'invalid'}
+                            {...numericInputA11yProps(permanentQuestionId)}
+                            className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] xl:h-9 xl:rounded-md xl:text-sm xl:tabular-nums"
+                            placeholder="0"
+                          />
+                          {renderNumericFeedback(permanentQuestionId)}
+                          {renderB8WorkforceSaveError(permanentQuestionId)}
+                        </>
                       )
                     ) : (
                       <div className="text-xs text-gray-500">Question not configured</div>

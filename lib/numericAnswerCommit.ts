@@ -23,6 +23,8 @@ import { toExactJsonNumber } from './exactNumericTransport';
 
 export const NUMERIC_INPUT_INVALID_MESSAGE = 'Enter a valid number, for example 1 234,56.';
 export const NUMERIC_INPUT_PRECISION_MESSAGE = 'This number has more digits than can be saved exactly.';
+/** Opt-in non-negative policy (allowNegative: false): a negative value. */
+export const NUMERIC_INPUT_NEGATIVE_MESSAGE = 'Enter 0 or a positive number.';
 /** Legacy (non-migrated) callers: the guard's field error. */
 export const NUMERIC_NON_FINITE_MESSAGE = 'Enter a valid number.';
 /** Persisted, but a dependent refresh failed afterwards. */
@@ -35,17 +37,30 @@ export type NumericAnswerCommit =
   | { kind: 'invalid'; message: string };
 
 /**
+ * Opt-in commit policy. Omitted (every existing caller): the existing
+ * flat-answer policy -- negatives allowed, no integer restriction.
+ */
+export type NumericCommitPolicy = {
+  /** Defaults to true. false: a negative value is invalid (NUMERIC_INPUT_NEGATIVE_MESSAGE). */
+  allowNegative?: boolean;
+};
+
+/**
  * Resolves user text for commit. `acceptedText` is the field's ACCEPTED
  * (persisted) value as text, never a draft: when the untouched text equals
  * it and it is a genuine JavaScript number serialization (for example
- * "1e-7"), it is trusted without re-parsing as user input.
+ * "1e-7"), it is trusted without re-parsing as user input -- also under a
+ * stricter opt-in policy, so a historical value is never rewritten or
+ * cleared merely because it predates that policy.
  */
 export const resolveNumericAnswerCommit = (
   rawText: unknown,
   acceptedText?: string | null,
+  policy?: NumericCommitPolicy,
 ): NumericAnswerCommit => {
   const raw = String(rawText ?? '');
-  const parsed = parseNumericInput(raw, { allowNegative: true });
+  const allowNegative = policy?.allowNegative !== false;
+  const parsed = parseNumericInput(raw, { allowNegative });
   if (parsed.kind === 'empty') return { kind: 'empty' };
   if (parsed.kind === 'valid') {
     const value = toExactJsonNumber(parsed.canonical);
@@ -59,6 +74,9 @@ export const resolveNumericAnswerCommit = (
     if (Number.isFinite(value) && String(value) === accepted) {
       return { kind: 'value', canonical: accepted, value };
     }
+  }
+  if (!allowNegative && parsed.reason === 'negative_not_allowed') {
+    return { kind: 'invalid', message: NUMERIC_INPUT_NEGATIVE_MESSAGE };
   }
   return { kind: 'invalid', message: NUMERIC_INPUT_INVALID_MESSAGE };
 };
@@ -120,6 +138,8 @@ export type NumericCommitRequest = {
    * Ignored with directAdmission.
    */
   chainQuestionId?: string;
+  /** Optional commit policy (Phase 2A B8); omitted: the existing default. */
+  policy?: NumericCommitPolicy;
   isReportActive: (reportId: string) => boolean;
   /** Runs the existing save with the canonical value ('' clears). */
   write: (canonical: string) => Promise<NumericSaveOutcome>;
@@ -342,7 +362,7 @@ export class NumericCommitCoordinator {
   }
 
   commit(request: NumericCommitRequest): NumericCommitStart {
-    const resolution = resolveNumericAnswerCommit(request.rawText, request.acceptedText);
+    const resolution = resolveNumericAnswerCommit(request.rawText, request.acceptedText, request.policy);
     if (resolution.kind === 'invalid') return { resolution, done: null };
 
     const k = commitKey(request.reportId, request.questionId);
