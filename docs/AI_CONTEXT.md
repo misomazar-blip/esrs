@@ -954,6 +954,18 @@ Questionnaire Interaction Metadata tables include:
 - question_group_item
 - question_interaction_rule
 
+**Security contract (S1.1):**
+
+- these are shared, platform-managed questionnaire metadata catalogs, not tenant-owned data
+- RLS is enabled on all three tables
+- anonymous access is prohibited
+- authenticated application users have SELECT-only access
+- customer roles, including company owners and admins, cannot directly modify these catalogs
+- existing trusted database administration privileges are preserved
+- catalog readability does not grant access to report answers or override company/topic authorization
+
+See `05_rls_policies.md`, section 9.3, for the detailed security contract and deployment verification.
+
 These tables control:
 
 - grouped question layout

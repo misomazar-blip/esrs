@@ -344,6 +344,100 @@ Current architectural stance:
 Even when these tables influence rendering or visibility,
 they do not authorize data access.
 
+### 9.3.1 Implemented access contract (S1.1)
+
+S1.1 hardens `public.question_group`, `public.question_group_item` and `public.question_interaction_rule` as shared, platform-managed questionnaire metadata catalogs.
+
+All three tables have RLS enabled without FORCE RLS.
+
+Effective access:
+
+| Database role | Access |
+| --- | --- |
+| PUBLIC | No table privileges |
+| anon | No table privileges |
+| authenticated | SELECT only |
+| postgres | Existing administrative privileges preserved |
+| service_role | Existing privileged access preserved |
+
+Authenticated application users, including customer company owners and admins, have no direct INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER or MAINTAIN privileges on these tables.
+
+Each table has one explicit permissive SELECT policy for the authenticated role with `USING (true)`:
+
+- `question_group_select_authenticated`
+- `question_group_item_select_authenticated`
+- `question_interaction_rule_select_authenticated`
+
+No application-role write policies are introduced.
+
+Shared catalog readability is intentional and is independent of tenant membership. It does not grant access to report answers, reports or other tenant-owned data.
+
+Catalog maintenance remains a trusted platform administration operation. No new application-level platform administrator role is introduced.
+
+### 9.3.2 Architecture and dependency preservation
+
+S1.1 preserves existing catalog content, table structures, constraints, foreign keys, triggers and database function definitions.
+
+Authenticated catalog reads remain available to:
+
+- questionnaire rendering and grouped question presentation
+- conditional-child interaction metadata consumers
+- `get_vsme_ctas_for_report_v2`
+- `prefill_company_profile_into_open_reports`
+
+No scope, activation, completion, answer-state, persistence or tenant authorization contract is changed.
+
+Existing foreign-key cascade relationships are preserved.
+
+### 9.3.3 Migration and deployment verification
+
+Implementation commit:
+
+`604591bdbefd9bbc5a5e15f73f2c00397f78e26f`
+
+Versioned SQL files:
+
+- `database/harden_questionnaire_metadata_access_discovery.sql`
+- `database/harden_questionnaire_metadata_access.sql`
+- `database/harden_questionnaire_metadata_access_dryrun.sql`
+
+The standalone migration is transactional. The dry-run contains the same migration body and uses ROLLBACK instead of COMMIT.
+
+The migration was successfully applied to the live Supabase project on 2027-01-01.
+
+Recorded verification evidence:
+
+- Pre-deployment discovery: BASELINE.
+- Live database dry-run: PASSED; security and regression assertions held and the transaction was rolled back.
+- Live migration: successfully executed.
+- Post-deployment discovery: HARDENED.
+- Anonymous catalog reads denied.
+- Authenticated reads of the complete catalogs preserved.
+- Catalog row counts preserved: 13 question groups, 74 group items and 7 interaction rules.
+- Relevant database function definition hashes unchanged.
+- Supabase Security Advisor: Errors reduced from 3 to 0; Warnings remained 40; Info remained 1.
+- Manual application QA: 8 of 9 planned checks passed, with no observed regressions.
+- New report creation UI test was deferred. Database prefill regression assertions passed during the live dry-run.
+
+The recorded row counts are deployment evidence, not permanent catalog size constraints.
+
+### 9.3.4 Residual risks and follow-up scope
+
+The existing `disclosure_question` table has RLS enabled and an authenticated SELECT-only policy. Direct application-role DELETE operations are therefore blocked by RLS, despite broader table-level privileges observed during the audit.
+
+Its foreign-key cascade relationships to the interaction metadata catalogs remain unchanged.
+
+The following items remain outside the completed S1.1 migration scope:
+
+- least-privilege review of other shared metadata catalogs, including `disclosure_question`
+- review of broad default database privileges for future objects
+- broader review of indirect access paths through privileged database functions
+- deferred new report creation UI regression test
+
+S1.1 does not establish that all indirect access paths or all platform security risks have been eliminated.
+
+Zero Security Advisor errors after this migration does not imply that the platform is fully secured or production-ready.
+
 ## 9.4 Lookup catalogs
 
 Lookup catalogs contain reusable reference datasets and are not tenant-owned data.
