@@ -26,6 +26,8 @@
  *   whose follow-up failed is reported as "saved, not synchronized".
  */
 
+import { addExactDecimals, compareExactDecimals, toExactDecimalText } from '../exactDecimalArithmetic';
+
 export const B8_WORKFORCE_NUMERIC_POLICY = { allowNegative: false } as const;
 
 /** Ordering key of the Gender chain (per report; see NumericCommitCoordinator). */
@@ -104,20 +106,32 @@ export const validateB8PermanentCommit = (input: {
  * with numbers and Male + Female + Other exceeds the total (existing
  * condition). `fields` hold the committed value for the committing field and
  * the latest ACCEPTED values for the other two.
+ *
+ * Phase 2A.1: the sum and the comparison are exact decimal arithmetic
+ * (lib/exactDecimalArithmetic), as PostgreSQL NUMERIC computes them -- so
+ * 0.1 + 0.2 + 0 against a total of 0.3 is accepted, while any genuinely
+ * larger sum, however small the difference, is rejected. A value that is not
+ * an exact decimal (non-finite) is never grounds for rejection, as before.
+ * This single rule is shared by the commit guard, saveAnswer and the
+ * card-level message.
  */
 export const validateB8GenderCommit = (input: {
   totalState: B8AnswerState;
-  total: number | null;
-  fields: ReadonlyArray<{ state: B8AnswerState; value: number | null }>;
+  total: number | string | null;
+  fields: ReadonlyArray<{ state: B8AnswerState; value: number | string | null }>;
 }): string | null => {
   if (input.totalState !== 'answered' || input.total === null) return null;
   if (input.fields.length === 0) return null;
-  let sum = 0;
+  const total = toExactDecimalText(input.total);
+  if (total === null) return null;
+  const values: string[] = [];
   for (const field of input.fields) {
     if (field.state !== 'answered' || field.value === null) return null;
-    sum += field.value;
+    const value = toExactDecimalText(field.value);
+    if (value === null) return null;
+    values.push(value);
   }
-  return sum > input.total ? B8_GENDER_EXCEEDS_TOTAL_MESSAGE : null;
+  return compareExactDecimals(addExactDecimals(values), total) > 0 ? B8_GENDER_EXCEEDS_TOTAL_MESSAGE : null;
 };
 
 /** Outcome of one existing B8 recalculation RPC call. */

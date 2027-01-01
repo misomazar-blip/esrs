@@ -198,6 +198,87 @@ test('Gender: rejected only when all inputs are Answered and the sum exceeds the
   }
 });
 
+test('Gender (2A.1): exact decimal sum -- 0.1 + 0.2 + 0 against 0.3 is accepted', () => {
+  const answered = (value: number | string) => ({ state: 'answered' as const, value });
+  assert.notEqual(0.1 + 0.2 + 0, 0.3, 'floating-point precondition of this regression');
+  assert.equal(validateB8GenderCommit({ totalState: 'answered', total: 0.3, fields: [answered(0.1), answered(0.2), answered(0)] }), null);
+  assert.equal(validateB8GenderCommit({ totalState: 'answered', total: '0.3', fields: [answered('0.1'), answered('0.2'), answered('0')] }), null);
+});
+
+test('Gender (2A.1): fractional sums exactly at, below and above the B1 total', () => {
+  const answered = (value: number | string) => ({ state: 'answered' as const, value });
+  // Exactly equal, mixed scales.
+  assert.equal(validateB8GenderCommit({ totalState: 'answered', total: 10.75, fields: [answered(5.5), answered(5.25), answered(0)] }), null);
+  assert.equal(validateB8GenderCommit({ totalState: 'answered', total: 1, fields: [answered(0.7), answered(0.2), answered(0.1)] }), null);
+  // Genuinely below.
+  assert.equal(validateB8GenderCommit({ totalState: 'answered', total: 0.3, fields: [answered(0.1), answered(0.1), answered(0.05)] }), null);
+  // Genuinely above.
+  assert.equal(
+    validateB8GenderCommit({ totalState: 'answered', total: 0.3, fields: [answered(0.1), answered(0.2), answered(0.01)] }),
+    B8_GENDER_EXCEEDS_TOTAL_MESSAGE,
+  );
+});
+
+test('Gender (2A.1): small representable differences are not ignored (no epsilon)', () => {
+  const answered = (value: number | string) => ({ state: 'answered' as const, value });
+  assert.equal(
+    validateB8GenderCommit({ totalState: 'answered', total: 0.3, fields: [answered(0.1), answered(0.2), answered(1e-15)] }),
+    B8_GENDER_EXCEEDS_TOTAL_MESSAGE,
+  );
+  assert.equal(
+    validateB8GenderCommit({ totalState: 'answered', total: '10', fields: [answered('9.999999999999999999999'), answered('0'), answered('0.000000000000000000001')] }),
+    null,
+    'exactly equal beyond JavaScript precision',
+  );
+  assert.equal(
+    validateB8GenderCommit({ totalState: 'answered', total: '10', fields: [answered('9.999999999999999999999'), answered('0'), answered('0.000000000000000000002')] }),
+    B8_GENDER_EXCEEDS_TOTAL_MESSAGE,
+  );
+});
+
+test('Gender (2A.1): zero and trusted persisted exponent representations', () => {
+  const answered = (value: number | string) => ({ state: 'answered' as const, value });
+  assert.equal(validateB8GenderCommit({ totalState: 'answered', total: 0, fields: [answered(0), answered(0), answered(0)] }), null);
+  assert.equal(
+    validateB8GenderCommit({ totalState: 'answered', total: 0, fields: [answered(0), answered(1e-7), answered(0)] }),
+    B8_GENDER_EXCEEDS_TOTAL_MESSAGE,
+  );
+  assert.equal(validateB8GenderCommit({ totalState: 'answered', total: '2e-7', fields: [answered('1e-7'), answered(1e-7), answered(0)] }), null);
+  assert.equal(
+    validateB8GenderCommit({ totalState: 'answered', total: 1.5e21, fields: [answered(1.5e21), answered(0), answered(1)] }),
+    B8_GENDER_EXCEEDS_TOTAL_MESSAGE,
+  );
+});
+
+test('Gender (2A.1): historical negatives are summed as values under the existing contract', () => {
+  const answered = (value: number | string) => ({ state: 'answered' as const, value });
+  assert.equal(validateB8GenderCommit({ totalState: 'answered', total: 5, fields: [answered(-2), answered(6), answered(1)] }), null);
+  assert.equal(
+    validateB8GenderCommit({ totalState: 'answered', total: 4.9, fields: [answered(-0.1), answered(5), answered(0.1)] }),
+    B8_GENDER_EXCEEDS_TOTAL_MESSAGE,
+  );
+});
+
+test('Gender (2A.1): Missing, N/A and Omitted prerequisites unchanged; non-exact values never reject', () => {
+  const answered = (value: number | string) => ({ state: 'answered' as const, value });
+  for (const state of ['missing', 'na', 'omitted'] as const) {
+    assert.equal(validateB8GenderCommit({ totalState: 'answered', total: 0.1, fields: [answered(5), { state, value: 5 }, answered(5)] }), null, state);
+    assert.equal(validateB8GenderCommit({ totalState: state, total: 0.1, fields: [answered(5), answered(5), answered(5)] }), null, state);
+  }
+  assert.equal(validateB8GenderCommit({ totalState: 'answered', total: null, fields: [answered(5), answered(5), answered(5)] }), null);
+  assert.equal(validateB8GenderCommit({ totalState: 'answered', total: 1, fields: [answered(Number.NaN), answered(5), answered(5)] }), null);
+});
+
+test('client (2A.1): the card-level Gender message uses the shared validator', () => {
+  const renderer = fs.readFileSync(
+    new URL('../../app/[locale]/reports/[id]/sections/[sectionCode]/VsmeSectionClient.tsx', import.meta.url),
+    'utf8',
+  ).replace(/\r\n/g, '\n');
+  assert.match(renderer, /const showGenderValidation = validateB8GenderCommit\(\{/);
+  assert.doesNotMatch(renderer, /\(maleNumeric \+ femaleNumeric \+ otherGenderNumeric\)/);
+  assert.doesNotMatch(renderer, /\(maleNumeric \+ femaleNumeric \+ otherNumeric\)/);
+});
+
 test('chain mapping: Male / Female / Other share the Gender chain, Permanent keeps its own', () => {
   assert.equal(b8NumericChainKeyFor('q-male', ['NUMBEROFMALEEMPLOYEES', '']), B8_GENDER_NUMERIC_CHAIN_ID);
   assert.equal(b8NumericChainKeyFor('q-female', ['', 'NUMBEROFFEMALEEMPLOYEES']), B8_GENDER_NUMERIC_CHAIN_ID);

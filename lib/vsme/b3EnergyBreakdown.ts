@@ -32,6 +32,7 @@
 import { NUMERIC_SYNC_FAILED_MESSAGE, resolveNumericAnswerCommit } from '../numericAnswerCommit';
 import type { NumericSaveOutcome } from '../numericAnswerCommit';
 import { normalizeDecimalString, toExactJsonNumber } from '../exactNumericTransport';
+import { addExactDecimals } from '../exactDecimalArithmetic';
 import { formatLosslessNumericInputDisplay } from '../formatNumericDisplay';
 
 export type EnergyRowKey = 'electricity_purchased' | 'self_generated_electricity' | 'fuels';
@@ -116,31 +117,9 @@ export const resolveStoredEnergyValue = (raw: unknown): EnergyCell => {
   return { kind: 'unresolved', raw: text };
 };
 
-const splitDecimal = (canonical: string) => {
-  const normalized = normalizeDecimalString(canonical);
-  const negative = normalized.startsWith('-');
-  const [integerDigits, fractionDigits = ''] = (negative ? normalized.slice(1) : normalized).split('.');
-  return { negative, integerDigits, fractionDigits };
-};
-
-/**
- * Exact sum of canonical decimals (plain or exponent form). No conversion
- * through a JavaScript number, no rounding. Returns a normalized decimal.
- */
-export const addExactDecimals = (values: readonly string[]): string => {
-  const parts = values.map(splitDecimal);
-  const scale = parts.reduce((max, part) => Math.max(max, part.fractionDigits.length), 0);
-  let sum = BigInt(0);
-  for (const part of parts) {
-    const digits = BigInt(`${part.integerDigits}${part.fractionDigits.padEnd(scale, '0')}`);
-    sum += part.negative ? -digits : digits;
-  }
-  const negative = sum < BigInt(0);
-  const digits = (negative ? -sum : sum).toString().padStart(scale + 1, '0');
-  const integerDigits = digits.slice(0, digits.length - scale);
-  const fractionDigits = scale > 0 ? digits.slice(digits.length - scale) : '';
-  return normalizeDecimalString(`${negative ? '-' : ''}${integerDigits}${fractionDigits ? `.${fractionDigits}` : ''}`);
-};
+// Exact decimal addition now lives in the neutral shared module (extracted
+// unchanged); re-exported here so existing importers keep working.
+export { addExactDecimals };
 
 const sameValue = (a: EnergyCell, b: EnergyCell): boolean => {
   if (a.kind === 'empty' && b.kind === 'empty') return true;

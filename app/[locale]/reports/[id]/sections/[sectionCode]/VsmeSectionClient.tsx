@@ -10910,16 +10910,17 @@ export default function VsmeSectionClient() {
       && totalEmployeesNumeric !== null
       && permanentNumeric > totalEmployeesNumeric;
 
-    const showGenderValidation =
-      totalState === 'answered'
-      && maleState === 'answered'
-      && femaleState === 'answered'
-      && otherGenderState === 'answered'
-      && totalEmployeesNumeric !== null
-      && maleNumeric !== null
-      && femaleNumeric !== null
-      && otherGenderNumeric !== null
-      && (maleNumeric + femaleNumeric + otherGenderNumeric) > totalEmployeesNumeric;
+    // Phase 2A.1: the same exact-decimal rule as the commit guard and
+    // saveAnswer (validateB8GenderCommit), from the accepted values shown.
+    const showGenderValidation = validateB8GenderCommit({
+      totalState,
+      total: totalEmployeesNumeric,
+      fields: [
+        { state: maleState, value: maleNumeric },
+        { state: femaleState, value: femaleNumeric },
+        { state: otherGenderState, value: otherGenderNumeric },
+      ],
+    }) !== null;
 
     const countryTableIsNa = countryTableCarrierLocal?.na === true;
     const countryTableIsSensitive = countryTableCarrierLocal?.omitted_sensitive === true;
