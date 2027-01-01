@@ -168,7 +168,7 @@ import {
 import type { VsmeQuestion } from '@/types/vsme';
 import { VSME_SECTION_META } from '@/config/vsmeSections';
 import { getAnswerStatePolicy } from '@/lib/vsme/answerStatePolicy';
-import { NaToggle, OmitMenuAction, AnswerStateActions } from '@/components/vsme/AnswerStateControls';
+import { NaToggle, OmitMenuAction, AnswerStateActions, OmitToggle } from '@/components/vsme/AnswerStateControls';
 import { RightContextPanel } from '@/components/vsme/RightContextPanel';
 import { QuestionStatusIcon, getQuestionStatus } from '@/components/vsme/QuestionStatusIcon';
 import type { QuestionStatus } from '@/components/vsme/QuestionStatusIcon';
@@ -6652,7 +6652,7 @@ export default function VsmeSectionClient() {
   // the RightContextPanel to. null for any question outside these four B1
   // containers (including every other section), which keeps their existing
   // individual-card active behavior untouched.
-  const activeContextRoot = useMemo((): 'company-info' | 'nace' | 'sites' | 'subsidiaries' | 'b2-policies' | null => {
+  const activeContextRoot = useMemo((): 'company-info' | 'nace' | 'sites' | 'subsidiaries' | 'b2-policies' | 'b8-contract' | 'b8-gender' | null => {
     if (!activeQuestionId) return null;
 
     const activeQuestion = (allQuestions as VsmeQuestion[]).find(
@@ -6671,6 +6671,25 @@ export default function VsmeSectionClient() {
       // the four B1 containers above) no matter which row is active, rather
       // than only a single row.
       if (activeQuestion?.config_jsonb?.b2_policy_role) return 'b2-policies';
+      // B8 grouped cards (Phase 1.4): every datapoint of the Employment by
+      // contract type card (Permanent, derived Temporary) or of the Workforce
+      // by gender card (Male, Female, Other, derived Not reported) resolves to
+      // its card, so the whole card is highlighted and the Guidance panel
+      // aligns with the card's top (same whole-container mechanism as the B1
+      // containers). Matching mirrors the B8 renderer's matchesB8Datapoint.
+      const normalizedDp = normalizeDatapointId(activeQuestion.vsme_datapoint_id);
+      const normalizedCode = normalizeDatapointId(activeQuestion.code);
+      const isB8Datapoint = (target: string) => normalizedDp === target || normalizedCode === target;
+      if (
+        isB8Datapoint(B8_PERMANENT_CONTRACT_EMPLOYEES_DATAPOINT_ID)
+        || isB8Datapoint(B8_TEMPORARY_CONTRACT_EMPLOYEES_DATAPOINT_ID)
+      ) return 'b8-contract';
+      if (
+        isB8Datapoint(B8_MALE_EMPLOYEES_DATAPOINT_ID)
+        || isB8Datapoint(B8_FEMALE_EMPLOYEES_DATAPOINT_ID)
+        || isB8Datapoint(B8_OTHER_GENDER_EMPLOYEES_DATAPOINT_ID)
+        || isB8Datapoint(B8_NON_REPORTED_GENDER_EMPLOYEES_DATAPOINT_ID)
+      ) return 'b8-gender';
     }
     if (siteQuestionIds.includes(activeQuestionId)) return 'sites';
     if (
@@ -10823,6 +10842,18 @@ export default function VsmeSectionClient() {
     const employeeBasisMethodType = getEmployeeBasisMethodType();
     const contractTypeHelperText = 'Temporary contract employees are calculated automatically based on the employee count reported in Section B1. If the employee count in Section B1 is omitted, the derived values cannot be calculated and are shown as Sensitive information omitted.';
     const genderHelperText = 'Employees with gender not reported are calculated automatically based on the employee count reported in Section B1. If the employee count in Section B1 is omitted, the derived values cannot be calculated and are shown as Sensitive information omitted.';
+    // B8 desktop (xl): shortened helper texts (same meaning: automatic
+    // calculation from B1 and the existing confidentiality behavior).
+    const contractTypeHelperTextShort = 'Temporary contract employees are calculated automatically from the employee count in Section B1. If that count is omitted, they cannot be calculated and are shown as Sensitive information omitted.';
+    const genderHelperTextShort = 'Employees with gender not reported are calculated automatically from the employee count in Section B1. If that count is omitted, they cannot be calculated and are shown as Sensitive information omitted.';
+    // B8 desktop (xl): counting method with its code, from the existing
+    // resolution (an unresolved method keeps the existing display).
+    const employeeBasisMethodDisplayWithCode = employeeBasisMethodType === 'average'
+      ? 'Average during reporting period (AOP)'
+      : employeeBasisMethodType === 'end'
+        ? 'End of reporting period (EOP)'
+        : employeeBasisMethodDisplay;
+    const turnoverThresholdText = 'Employee turnover rate is required if your undertaking employs 50 or more employees, based on the employee basis and counting method selected in Section B1. If you employ fewer than 50 employees on that basis, you may mark this disclosure as Not applicable.';
     const turnoverDraftFromPersisted = (() => {
       const inputs = (turnoverQuestion as any)?.value_jsonb?.inputs as Record<string, unknown> | undefined;
       const toDraftValue = (value: unknown) => {
@@ -10890,6 +10921,118 @@ export default function VsmeSectionClient() {
       return formatNumericDisplay(numericValue);
     };
 
+    // B8 desktop (xl): a policy-disallowed N/A (allow_na = false, Omit shown)
+    // is displayed in the existing inert policy-disabled variant above Omit;
+    // below xl the existing presentation is kept. Both renderings receive the
+    // same props and handlers and only one is displayed (CSS), so there is no
+    // extra tab stop and no new mutation path.
+    const renderB8AnswerStateActions = (props: Parameters<typeof AnswerStateActions>[0]) => {
+      if (props.allowNa || !props.allowOmit) return <AnswerStateActions {...props} />;
+      return (
+        <>
+          <div className="xl:hidden"><AnswerStateActions {...props} /></div>
+          <div className="hidden xl:block"><AnswerStateActions {...props} showPolicyDisabledNa /></div>
+        </>
+      );
+    };
+
+    // B8 desktop (xl): read-only Temporary contract / Not reported / Total
+    // employees cells. Below xl the existing two cells are rendered unchanged
+    // (xl:hidden). At xl a numeric value stays in the value column (aligned
+    // with the editable inputs); an answer-state message (Omitted / N/A / not
+    // configured) spans the value and the unused controls column so it never
+    // wraps into a fixed-height box. Display text is the existing
+    // formatReadOnlyValue output; no value or state logic changes.
+    // Phase 1.4a: an optional focusTarget makes the xl value the row's single
+    // keyboard focus target (derived Temporary contract / Not reported only):
+    // tabIndex 0 in natural tab order, the existing #1D6F86 focus-visible
+    // outline, an accessible name "<label>: <value>", and Enter / Space
+    // re-activating the row's Guidance context. Focus itself activates it
+    // through the row's existing onFocusCapture. The xl cells are not
+    // displayed below xl, so no focus target exists there.
+    const renderB8ReadOnlyValueCells = (
+      displayText: string,
+      emphasized: boolean,
+      focusTarget?: { label: string; onActivate: () => void },
+    ) => {
+      const weightClass = emphasized ? 'font-semibold text-gray-900' : 'font-medium text-gray-700';
+      const focusProps = focusTarget
+        ? {
+          tabIndex: 0,
+          role: 'group',
+          'aria-label': `${focusTarget.label}: ${displayText}`,
+          onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              focusTarget.onActivate();
+            }
+          },
+        }
+        : {};
+      const focusClass = focusTarget
+        ? ' focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1D6F86]'
+        : '';
+      const isStateMessage = displayText === legacyOmittedDisplayText
+        || displayText === legacyNaDisplayText
+        || displayText === 'Question not configured';
+      const stateMessageClass = displayText === legacyOmittedDisplayText
+        ? 'border-amber-200 bg-amber-50 text-amber-700'
+        : displayText === legacyNaDisplayText
+          ? 'border-slate-200 bg-slate-50 text-slate-700'
+          : 'border-gray-200 bg-gray-50 text-gray-500';
+      return (
+        <>
+          <td className="px-3 py-2 border-b border-gray-200 xl:hidden">
+            <div className={`h-8 w-full flex items-center rounded border border-gray-200 bg-gray-50 px-2.5 text-xs ${weightClass}`}>
+              {displayText}
+            </div>
+          </td>
+          <td className="px-3 py-2 border-b border-gray-200 xl:hidden" />
+          {isStateMessage ? (
+            <td colSpan={2} className="hidden px-3 py-2 border-b border-gray-200 xl:table-cell">
+              <div {...focusProps} className={`flex min-h-9 w-full items-center rounded-md border px-2.5 py-1.5 text-xs font-medium leading-4 ${stateMessageClass}${focusClass}`}>
+                {displayText}
+              </div>
+            </td>
+          ) : (
+            <>
+              <td className="hidden px-3 py-2 border-b border-gray-200 xl:table-cell">
+                <div {...focusProps} className={`flex h-9 w-full items-center rounded-md bg-[#F3F5F7] px-2.5 text-sm tabular-nums ${weightClass}${focusClass}`}>
+                  {displayText}
+                </div>
+              </td>
+              <td className="hidden px-3 py-2 border-b border-gray-200 xl:table-cell" />
+            </>
+          )}
+        </>
+      );
+    };
+
+    // B8 Phase 1.4: card-level Guidance activation for the Employment by
+    // contract type and Workforce by gender cards. Rows carry their own real
+    // data-question-id and select themselves (their handlers run first while
+    // the event bubbles), so the card never overrides a row selection; action
+    // controls (switches, buttons, popovers) perform only their own action.
+    // Otherwise (heading, helper text, Total employees row, background) the
+    // card's first configured datapoint is selected, unless one of the card's
+    // datapoints is already active. Only real resolved question IDs are used.
+    const activateB8GroupedCard = (
+      e: React.SyntheticEvent<HTMLElement>,
+      cardQuestionIds: string[],
+    ) => {
+      const container = e.currentTarget;
+      const target = e.target as HTMLElement;
+      const row = target.closest<HTMLElement>('[data-question-id]');
+      if (row && container.contains(row)) return;
+      const actionEl = target.closest<HTMLElement>('button, a, label, input, select, textarea, [data-question-options-root]');
+      if (actionEl && container.contains(actionEl)) return;
+      if (activeQuestionId && cardQuestionIds.includes(activeQuestionId)) return;
+      const firstConfiguredId = cardQuestionIds.find((questionId) => questionId !== '');
+      if (firstConfiguredId) setActiveQuestionId(firstConfiguredId);
+    };
+    const b8ContractCardQuestionIds = [permanentQuestionId, temporaryQuestionId].filter((questionId) => questionId !== '');
+    const b8GenderCardQuestionIds = [maleQuestionId, femaleQuestionId, otherGenderQuestionId, nonReportedGenderQuestionId].filter((questionId) => questionId !== '');
+
     const renderGenderEditableCells = (
       question: any,
       questionId: string,
@@ -10917,11 +11060,11 @@ export default function VsmeSectionClient() {
         <>
           <td className="px-3 py-2 border-b border-gray-200">
             {state === 'omitted' ? (
-              <div className="h-8 flex w-full items-center rounded border border-amber-200 bg-amber-50 px-2.5 text-xs font-medium text-amber-700">
+              <div className="h-8 flex w-full items-center rounded border border-amber-200 bg-amber-50 px-2.5 text-xs font-medium text-amber-700 xl:h-auto xl:min-h-9 xl:py-1.5 xl:leading-4">
                 {legacyOmittedDisplayText}
               </div>
             ) : state === 'na' ? (
-              <div className="h-8 flex w-full items-center rounded border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700">
+              <div className="h-8 flex w-full items-center rounded border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700 xl:h-auto xl:min-h-9 xl:py-1.5 xl:leading-4">
                 {legacyNaDisplayText}
               </div>
             ) : (
@@ -10943,7 +11086,7 @@ export default function VsmeSectionClient() {
                 onBlur={(e) => {
                   void saveAnswer(questionId, String((question as any)?.answer_type ?? 'number'), e.target.value);
                 }}
-                className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
+                className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] xl:h-9 xl:rounded-md xl:text-sm xl:tabular-nums"
                 placeholder="0"
               />
             )}
@@ -10977,24 +11120,24 @@ export default function VsmeSectionClient() {
                 </div>
               ) : null}
 
-              <AnswerStateActions
-                allowNa={answerStatePolicy.allowNa}
-                allowOmit={answerStatePolicy.allowOmit}
-                isNa={isNa}
-                isOmitted={isSensitive}
-                naDisabled={isSensitive}
-                onToggleNa={(nextChecked) => {
+              {renderB8AnswerStateActions({
+                allowNa: answerStatePolicy.allowNa,
+                allowOmit: answerStatePolicy.allowOmit,
+                isNa,
+                isOmitted: isSensitive,
+                naDisabled: isSensitive,
+                onToggleNa: (nextChecked) => {
                   void toggleNA(questionId, nextChecked);
-                }}
-                onToggleOmit={() => {
+                },
+                onToggleOmit: () => {
                   if (!isSensitive && isNa) {
                     setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: true }));
                     return;
                   }
                   void toggleSensitive(questionId, !isSensitive);
-                }}
-                isMenuOpen={optionsMenuOpen && !showSensitiveConfirm}
-                onToggleMenuOpen={() => {
+                },
+                isMenuOpen: optionsMenuOpen && !showSensitiveConfirm,
+                onToggleMenuOpen: () => {
                   setOpenQuestionOptionsId((current) => {
                     const nextOpen = current === questionId ? null : questionId;
                     if (nextOpen !== questionId) {
@@ -11002,9 +11145,9 @@ export default function VsmeSectionClient() {
                     }
                     return nextOpen;
                   });
-                }}
-                menuLabel="Question options"
-              />
+                },
+                menuLabel: 'Question options',
+              })}
             </div>
           </td>
         </>
@@ -11036,11 +11179,209 @@ export default function VsmeSectionClient() {
       );
     });
 
+    // B8: the Employee turnover rate controls (confirm step and N/A / Omit for
+    // the whole disclosure) rendered by one function -- in the heading below
+    // xl (unchanged) and beside the value in the calculated disclosure at xl.
+    // Only one placement is displayed (CSS); handlers are the existing ones.
+    const renderTurnoverAnswerStateControls = (turnoverQuestionId: string) => (
+      <>
+        {showTurnoverSensitiveConfirm ? (
+          <div className="absolute right-0 top-9 z-30 w-[260px] rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
+            <div className="text-xs text-gray-700">Marking this question as sensitive/confidential will remove 'Not applicable'. Continue?</div>
+            <div className="mt-2 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  void toggleSensitive(turnoverQuestionId, true, { clearNaOnMark: true });
+                }}
+                className="rounded bg-gray-900 px-2 py-1 text-xs text-white hover:bg-gray-800"
+              >
+                Confirm
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingSensitiveConfirmById((prev) => ({ ...prev, [turnoverQuestionId]: false }));
+                }}
+                className="rounded border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        <AnswerStateActions
+          allowNa={getAnswerStatePolicy(turnoverQuestion).allowNa}
+          allowOmit={getAnswerStatePolicy(turnoverQuestion).allowOmit}
+          isNa={turnoverIsNa}
+          isOmitted={turnoverIsSensitive}
+          naDisabled={turnoverIsSensitive}
+          onToggleNa={(nextChecked) => {
+            void toggleNA(turnoverQuestionId, nextChecked);
+          }}
+          onToggleOmit={() => {
+            if (!turnoverIsSensitive && turnoverIsNa) {
+              setPendingSensitiveConfirmById((prev) => ({ ...prev, [turnoverQuestionId]: true }));
+              return;
+            }
+            void toggleSensitive(turnoverQuestionId, !turnoverIsSensitive);
+          }}
+          isMenuOpen={turnoverOptionsMenuOpen && !showTurnoverSensitiveConfirm}
+          onToggleMenuOpen={() => {
+            setOpenQuestionOptionsId((current) => {
+              const nextOpen = current === turnoverQuestionId ? null : turnoverQuestionId;
+              if (nextOpen !== turnoverQuestionId) {
+                setPendingSensitiveConfirmById((prev) => ({ ...prev, [turnoverQuestionId]: false }));
+              }
+              return nextOpen;
+            });
+          }}
+          menuLabel="Question options"
+        />
+      </>
+    );
+
+    // B8 desktop (xl): the official calculated disclosure (EmployeeTurnoverRate)
+    // in the B3 Emissions intensity visual language -- "Calculated value"
+    // indicator above a neutral card holding the title, the existing rate
+    // (existing formatting; the % sign is presentation only) or the existing
+    // N/A / Omitted message, and the existing turnover controls (N/A above
+    // Omit, confirm step). Called in exactly one answer-state branch, so one
+    // instance is mounted; below xl it is not displayed.
+    const renderTurnoverCalculatedDisclosure = (turnoverQuestionId: string) => (
+      <div className="hidden xl:block xl:px-1 xl:pt-1">
+        <div className="mb-1.5 flex items-center justify-end gap-1.5 text-xs text-slate-500">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0 text-[#566059]">
+            <rect width="16" height="20" x="4" y="2" rx="2" />
+            <line x1="8" x2="16" y1="6" y2="6" />
+            <line x1="16" x2="16" y1="14" y2="18" />
+            <path d="M16 10h.01" />
+            <path d="M12 10h.01" />
+            <path d="M8 10h.01" />
+            <path d="M12 14h.01" />
+            <path d="M8 14h.01" />
+            <path d="M12 18h.01" />
+            <path d="M8 18h.01" />
+          </svg>
+          <span>Calculated value</span>
+        </div>
+        <div role="group" aria-label="Employee turnover rate" className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md border border-gray-200 bg-[#F3F5F7] px-3 py-2.5">
+          <div className="min-w-0 flex-[1_1_0%]">
+            <div className="text-sm font-medium leading-5 text-[#19201C]">Employee turnover rate</div>
+            {turnoverState === 'omitted' ? (
+              <div className="mt-1 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-medium leading-4 text-amber-700">
+                {legacyOmittedDisplayText}
+              </div>
+            ) : turnoverState === 'na' ? (
+              <div className="mt-1 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium leading-4 text-slate-700">
+                {countryTableNaDisplayText}
+              </div>
+            ) : (
+              <div className={['mt-0.5 whitespace-nowrap text-[20px] font-semibold leading-7 tabular-nums', turnoverRate === null ? 'text-slate-400' : 'text-[#19201C]'].join(' ')}>
+                {turnoverRate === null ? '—' : `${formatNumericDisplay(turnoverRate)}%`}
+              </div>
+            )}
+          </div>
+          <div className="relative ml-auto shrink-0" data-question-options-root>
+            {renderTurnoverAnswerStateControls(turnoverQuestionId)}
+          </div>
+        </div>
+      </div>
+    );
+
+    // B8 Country table-level answer state: the existing N/A and Omit handlers
+    // (same carrier ID resolution, same setB8CountryEmploymentTableState entry
+    // point, same N/A -> Omit confirmation), shared by the below-xl NaToggle /
+    // options menu and the xl AnswerStateActions. Only one placement is
+    // displayed (CSS), so there is one visible control and one visible dialog.
+    const handleCountryTableNaChange = (nextChecked: boolean) => {
+      void (async () => {
+        const resolvedQuestionId = effectiveCountryTableCarrierQuestionId || (await resolveB8CountryTableCarrierQuestionId());
+        console.log('[B8 DEBUG] N/A toggle onChange', {
+          checked: nextChecked,
+          countryTableCarrierQuestionId,
+          effectiveCountryTableCarrierQuestionId,
+          resolvedQuestionId,
+          countryTableIsSensitive,
+          countryTableCarrierState,
+          countryTableLocked,
+        });
+        if (!resolvedQuestionId) {
+          console.warn('[B8 DEBUG] N/A toggle ignored: missing countryTableCarrierQuestionId');
+          return;
+        }
+        await setB8CountryEmploymentTableState(resolvedQuestionId, nextChecked, false);
+      })();
+    };
+    const handleCountryTableOmitToggle = () => {
+      void (async () => {
+        const resolvedQuestionId = effectiveCountryTableCarrierQuestionId || (await resolveB8CountryTableCarrierQuestionId());
+        console.log('[B8 DEBUG] options menu action click', {
+          countryTableCarrierQuestionId,
+          effectiveCountryTableCarrierQuestionId,
+          resolvedQuestionId,
+          countryTableIsSensitive,
+          countryTableIsNa,
+        });
+        if (!resolvedQuestionId) {
+          console.warn('[B8 DEBUG] options action ignored: missing countryTableCarrierQuestionId');
+          return;
+        }
+        if (!countryTableIsSensitive && countryTableIsNa) {
+          setPendingSensitiveConfirmById((prev) => ({ ...prev, [resolvedQuestionId]: true }));
+          return;
+        }
+        if (countryTableIsSensitive) {
+          await setB8CountryEmploymentTableState(resolvedQuestionId, false, false);
+          return;
+        }
+        await setB8CountryEmploymentTableState(resolvedQuestionId, false, true);
+      })();
+    };
+    const countryTableSaving = effectiveCountryTableCarrierQuestionId
+      ? savingById[effectiveCountryTableCarrierQuestionId] === true
+      : false;
+    const renderCountryTableSensitiveConfirm = () => (
+      <>
+        {showCountryTableSensitiveConfirm ? (
+          <div className="absolute right-0 top-9 z-30 w-[260px] rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
+            <div className="text-xs text-gray-700">Marking this question as sensitive/confidential will remove 'Not applicable'. Continue?</div>
+            <div className="mt-2 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  void (async () => {
+                    const resolvedQuestionId = effectiveCountryTableCarrierQuestionId || (await resolveB8CountryTableCarrierQuestionId());
+                    if (!resolvedQuestionId) return;
+                    await setB8CountryEmploymentTableState(resolvedQuestionId, false, true);
+                  })();
+                }}
+                className="rounded bg-gray-900 px-2 py-1 text-xs text-white hover:bg-gray-800"
+              >
+                Confirm
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!effectiveCountryTableCarrierQuestionId) return;
+                  setPendingSensitiveConfirmById((prev) => ({ ...prev, [effectiveCountryTableCarrierQuestionId]: false }));
+                }}
+                className="rounded border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </>
+    );
+
     const b1SectionHref = `/${locale}/reports/${reportId}/sections/B1`;
 
     return (
       <div className="mx-auto max-w-[640px] space-y-4">
-        <div className="rounded border border-slate-200 bg-slate-50 px-3 py-2">
+        <div className="rounded border border-slate-200 bg-slate-50 px-3 py-2 xl:hidden">
           <div className="text-sm font-semibold text-slate-800">Employee basis used in this section</div>
           <div className="mt-1 text-xs text-slate-600">Answers in Section B8 should use the same employee basis as selected in Section B1.</div>
           <div className="mt-2 text-xs text-slate-700">
@@ -11051,19 +11392,43 @@ export default function VsmeSectionClient() {
           <div className="text-xs text-slate-700"><span className="font-semibold">Counting method:</span> {employeeBasisMethodDisplay}</div>
         </div>
 
-        <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2">
-          <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Employment by contract type</div>
+        {/* B8 desktop (xl): compact, read-only employee reporting basis (the
+            banner above is kept below xl); same B1 resolution and navigation. */}
+        <div className="hidden xl:block rounded-[10px] border border-[#DFE5E1] bg-white px-4 py-2.5">
+          <div className="flex items-baseline justify-between gap-4">
+            <div className="text-[13px] leading-5 font-medium text-[#19201C]">Employee reporting basis</div>
+            <Link href={b1SectionHref} className="shrink-0 text-xs font-medium text-[#1D6340] hover:underline">Change in B1</Link>
+          </div>
+          <div className="mt-0.5 text-xs leading-5 text-gray-600">Complete this section using the employee metric and counting method selected in Section B1.</div>
+          <div className="mt-1 text-xs leading-5 text-gray-700">
+            <span className="text-gray-500">Metric:</span> <span className="font-medium">{employeeBasisMetricDisplay}</span>
+            <span className="mx-1.5 text-gray-400" aria-hidden="true">·</span>
+            <span className="text-gray-500">Counting method:</span> <span className="font-medium">{employeeBasisMethodDisplayWithCode}</span>
+          </div>
+        </div>
 
-          <div className="px-1 text-xs text-gray-500">
+        {/* B8 Phase 1.4: whole-card Guidance target (xl highlight) for the
+            Permanent and derived Temporary contract datapoints. */}
+        <div
+          data-active-context-root={b8ContractCardQuestionIds.length > 0 ? 'b8-contract' : undefined}
+          className={[
+            'space-y-1.5 rounded-[10px] border bg-white px-3 py-2 transition-colors duration-150 xl:pt-3',
+            activeContextRoot === 'b8-contract' ? 'border-[#DFE5E1] xl:border-[#1D6340] xl:shadow-[0_0_0_3px_#E3F0E8]' : 'border-[#DFE5E1]',
+          ].join(' ')}
+          onClick={(e) => activateB8GroupedCard(e, b8ContractCardQuestionIds)}
+        >
+          <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C] xl:pb-[10px] xl:pl-2">Employment by contract type</div>
+
+          <div className="px-1 text-xs text-gray-500 xl:pl-2 xl:leading-5 xl:text-gray-600">
             Break down your total workforce by permanent and temporary employment contracts.
           </div>
 
           <div className="overflow-x-auto">
             <table className="w-full table-fixed border-separate border-spacing-0 text-left text-xs text-gray-900">
               <colgroup>
-                <col className="w-[44%]" />
-                <col className="w-[220px]" />
-                <col className="w-[170px]" />
+                <col className="w-[44%] xl:w-auto" />
+                <col className="w-[220px] xl:w-[148px]" />
+                <col className="w-[170px] xl:w-[168px]" />
               </colgroup>
               <thead>
                 <tr>
@@ -11073,16 +11438,16 @@ export default function VsmeSectionClient() {
                 </tr>
               </thead>
               <tbody>
-                <tr onClick={() => permanentQuestionId && setActiveQuestionId(permanentQuestionId)} onFocusCapture={() => permanentQuestionId && setActiveQuestionId(permanentQuestionId)}>
+                <tr data-question-id={permanentQuestionId || undefined} onClick={() => permanentQuestionId && setActiveQuestionId(permanentQuestionId)} onFocusCapture={() => permanentQuestionId && setActiveQuestionId(permanentQuestionId)}>
                   <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Permanent contract</td>
                   <td className="px-3 py-2 border-b border-gray-200">
                     {permanentQuestion ? (
                       permanentState === 'omitted' ? (
-                        <div className="h-8 flex w-full items-center rounded border border-amber-200 bg-amber-50 px-2.5 text-xs font-medium text-amber-700">
+                        <div className="h-8 flex w-full items-center rounded border border-amber-200 bg-amber-50 px-2.5 text-xs font-medium text-amber-700 xl:h-auto xl:min-h-9 xl:py-1.5 xl:leading-4">
                           {legacyOmittedDisplayText}
                         </div>
                       ) : permanentState === 'na' ? (
-                        <div className="h-8 flex w-full items-center rounded border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700">
+                        <div className="h-8 flex w-full items-center rounded border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700 xl:h-auto xl:min-h-9 xl:py-1.5 xl:leading-4">
                           {legacyNaDisplayText}
                         </div>
                       ) : (
@@ -11104,7 +11469,7 @@ export default function VsmeSectionClient() {
                           onBlur={(e) => {
                             void saveAnswer(permanentQuestionId, String((permanentQuestion as any)?.answer_type ?? 'number'), e.target.value);
                           }}
-                          className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
+                          className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] xl:h-9 xl:rounded-md xl:text-sm xl:tabular-nums"
                           placeholder="0"
                         />
                       )
@@ -11144,26 +11509,26 @@ export default function VsmeSectionClient() {
                           </div>
                         ) : null}
 
-                        <AnswerStateActions
-                          allowNa={getAnswerStatePolicy(permanentQuestion).allowNa}
-                          allowOmit={getAnswerStatePolicy(permanentQuestion).allowOmit}
-                          isNa={permanentIsNa}
-                          isOmitted={permanentIsSensitive}
-                          naDisabled={permanentIsSensitive}
-                          onToggleNa={(nextChecked) => {
+                        {renderB8AnswerStateActions({
+                          allowNa: getAnswerStatePolicy(permanentQuestion).allowNa,
+                          allowOmit: getAnswerStatePolicy(permanentQuestion).allowOmit,
+                          isNa: permanentIsNa,
+                          isOmitted: permanentIsSensitive,
+                          naDisabled: permanentIsSensitive,
+                          onToggleNa: (nextChecked) => {
                             if (!permanentQuestionId) return;
                             void toggleNA(permanentQuestionId, nextChecked);
-                          }}
-                          onToggleOmit={() => {
+                          },
+                          onToggleOmit: () => {
                             if (!permanentQuestionId) return;
                             if (!permanentIsSensitive && permanentIsNa) {
                               setPendingSensitiveConfirmById((prev) => ({ ...prev, [permanentQuestionId]: true }));
                               return;
                             }
                             void toggleSensitive(permanentQuestionId, !permanentIsSensitive);
-                          }}
-                          isMenuOpen={permanentOptionsMenuOpen && !showPermanentSensitiveConfirm}
-                          onToggleMenuOpen={() => {
+                          },
+                          isMenuOpen: permanentOptionsMenuOpen && !showPermanentSensitiveConfirm,
+                          onToggleMenuOpen: () => {
                             if (!permanentQuestionId) return;
                             setOpenQuestionOptionsId((current) => {
                               const nextOpen = current === permanentQuestionId ? null : permanentQuestionId;
@@ -11172,36 +11537,35 @@ export default function VsmeSectionClient() {
                               }
                               return nextOpen;
                             });
-                          }}
-                          menuLabel="Question options"
-                        />
+                          },
+                          menuLabel: 'Question options',
+                        })}
                       </div>
                     ) : null}
                   </td>
                 </tr>
 
-                <tr>
+                <tr data-question-id={temporaryQuestionId || undefined} onClick={() => temporaryQuestionId && setActiveQuestionId(temporaryQuestionId)} onFocusCapture={() => temporaryQuestionId && setActiveQuestionId(temporaryQuestionId)}>
                   <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Temporary contract</td>
-                  <td className="px-3 py-2 border-b border-gray-200">
-                      <div className="h-8 w-full flex items-center rounded border border-gray-200 bg-gray-50 px-2.5 text-xs font-medium text-gray-700">
-                        {temporaryQuestion
-                          ? formatReadOnlyValue(temporaryQuestion, temporaryLocal as LocalAnswer)
-                          : 'Question not configured'}
-                      </div>
-                  </td>
-                  <td className="px-3 py-2 border-b border-gray-200" />
+                  {renderB8ReadOnlyValueCells(
+                    temporaryQuestion
+                      ? formatReadOnlyValue(temporaryQuestion, temporaryLocal as LocalAnswer)
+                      : 'Question not configured',
+                    false,
+                    temporaryQuestionId
+                      ? { label: 'Temporary contract', onActivate: () => setActiveQuestionId(temporaryQuestionId) }
+                      : undefined,
+                  )}
                 </tr>
 
                 <tr>
                   <td className="px-3 py-2 border-b border-gray-200 text-sm font-semibold text-gray-900">Total employees</td>
-                  <td className="px-3 py-2 border-b border-gray-200">
-                    <div className="h-8 w-full flex items-center rounded border border-gray-200 bg-gray-50 px-2.5 text-xs font-semibold text-gray-900">
-                      {b1TotalEmployeesQuestion
-                        ? formatReadOnlyValue(b1TotalEmployeesQuestion)
-                        : 'Question not configured'}
-                    </div>
-                  </td>
-                  <td className="px-3 py-2 border-b border-gray-200" />
+                  {renderB8ReadOnlyValueCells(
+                    b1TotalEmployeesQuestion
+                      ? formatReadOnlyValue(b1TotalEmployeesQuestion)
+                      : 'Question not configured',
+                    true,
+                  )}
                 </tr>
               </tbody>
             </table>
@@ -11214,26 +11578,36 @@ export default function VsmeSectionClient() {
           ) : null}
 
           <div className="px-1 pt-1 text-xs text-gray-500">
-            <div>{contractTypeHelperText}</div>
+            <div className="xl:hidden">{contractTypeHelperText}</div>
+            <div className="hidden xl:block xl:pl-1 xl:leading-5">{contractTypeHelperTextShort}</div>
           </div>
           {errorById.b8_contract_recalc ? (
             <div className="px-1 pt-1 text-xs font-medium text-red-600">{errorById.b8_contract_recalc}</div>
           ) : null}
         </div>
 
-        <div className="space-y-1.5 rounded-[10px] border border-[#DFE5E1] bg-white px-3 py-2">
-          <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Workforce by gender</div>
+        {/* B8 Phase 1.4: whole-card Guidance target (xl highlight) for the
+            Male, Female, Other and derived Not reported datapoints. */}
+        <div
+          data-active-context-root={b8GenderCardQuestionIds.length > 0 ? 'b8-gender' : undefined}
+          className={[
+            'space-y-1.5 rounded-[10px] border bg-white px-3 py-2 transition-colors duration-150 xl:pt-3',
+            activeContextRoot === 'b8-gender' ? 'border-[#DFE5E1] xl:border-[#1D6340] xl:shadow-[0_0_0_3px_#E3F0E8]' : 'border-[#DFE5E1]',
+          ].join(' ')}
+          onClick={(e) => activateB8GroupedCard(e, b8GenderCardQuestionIds)}
+        >
+          <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C] xl:pb-[10px] xl:pl-2">Workforce by gender</div>
 
-          <div className="px-1 text-xs text-gray-500">
+          <div className="px-1 text-xs text-gray-500 xl:pl-2 xl:leading-5 xl:text-gray-600">
             Break down your total workforce by gender.
           </div>
 
           <div className="overflow-x-auto">
             <table className="w-full table-fixed border-separate border-spacing-0 text-left text-xs text-gray-900">
               <colgroup>
-                <col className="w-[44%]" />
-                <col className="w-[220px]" />
-                <col className="w-[170px]" />
+                <col className="w-[44%] xl:w-auto" />
+                <col className="w-[220px] xl:w-[148px]" />
+                <col className="w-[170px] xl:w-[168px]" />
               </colgroup>
               <thead>
                 <tr>
@@ -11243,43 +11617,42 @@ export default function VsmeSectionClient() {
                 </tr>
               </thead>
               <tbody>
-                <tr onClick={() => maleQuestionId && setActiveQuestionId(maleQuestionId)} onFocusCapture={() => maleQuestionId && setActiveQuestionId(maleQuestionId)}>
+                <tr data-question-id={maleQuestionId || undefined} onClick={() => maleQuestionId && setActiveQuestionId(maleQuestionId)} onFocusCapture={() => maleQuestionId && setActiveQuestionId(maleQuestionId)}>
                   <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Male</td>
                   {renderGenderEditableCells(maleQuestion, maleQuestionId, maleLocal, maleState)}
                 </tr>
 
-                <tr onClick={() => femaleQuestionId && setActiveQuestionId(femaleQuestionId)} onFocusCapture={() => femaleQuestionId && setActiveQuestionId(femaleQuestionId)}>
+                <tr data-question-id={femaleQuestionId || undefined} onClick={() => femaleQuestionId && setActiveQuestionId(femaleQuestionId)} onFocusCapture={() => femaleQuestionId && setActiveQuestionId(femaleQuestionId)}>
                   <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Female</td>
                   {renderGenderEditableCells(femaleQuestion, femaleQuestionId, femaleLocal, femaleState)}
                 </tr>
 
-                <tr onClick={() => otherGenderQuestionId && setActiveQuestionId(otherGenderQuestionId)} onFocusCapture={() => otherGenderQuestionId && setActiveQuestionId(otherGenderQuestionId)}>
+                <tr data-question-id={otherGenderQuestionId || undefined} onClick={() => otherGenderQuestionId && setActiveQuestionId(otherGenderQuestionId)} onFocusCapture={() => otherGenderQuestionId && setActiveQuestionId(otherGenderQuestionId)}>
                   <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Other</td>
                   {renderGenderEditableCells(otherGenderQuestion, otherGenderQuestionId, otherGenderLocal, otherGenderState)}
                 </tr>
 
-                <tr>
+                <tr data-question-id={nonReportedGenderQuestionId || undefined} onClick={() => nonReportedGenderQuestionId && setActiveQuestionId(nonReportedGenderQuestionId)} onFocusCapture={() => nonReportedGenderQuestionId && setActiveQuestionId(nonReportedGenderQuestionId)}>
                   <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Not reported</td>
-                  <td className="px-3 py-2 border-b border-gray-200">
-                    <div className="h-8 w-full flex items-center rounded border border-gray-200 bg-gray-50 px-2.5 text-xs font-medium text-gray-700">
-                      {nonReportedGenderQuestion
-                        ? formatReadOnlyValue(nonReportedGenderQuestion, nonReportedGenderLocal as LocalAnswer)
-                        : 'Question not configured'}
-                    </div>
-                  </td>
-                  <td className="px-3 py-2 border-b border-gray-200" />
+                  {renderB8ReadOnlyValueCells(
+                    nonReportedGenderQuestion
+                      ? formatReadOnlyValue(nonReportedGenderQuestion, nonReportedGenderLocal as LocalAnswer)
+                      : 'Question not configured',
+                    false,
+                    nonReportedGenderQuestionId
+                      ? { label: 'Gender not reported', onActivate: () => setActiveQuestionId(nonReportedGenderQuestionId) }
+                      : undefined,
+                  )}
                 </tr>
 
                 <tr>
                   <td className="px-3 py-2 border-b border-gray-200 text-sm font-semibold text-gray-900">Total employees</td>
-                  <td className="px-3 py-2 border-b border-gray-200">
-                    <div className="h-8 w-full flex items-center rounded border border-gray-200 bg-gray-50 px-2.5 text-xs font-semibold text-gray-900">
-                      {b1TotalEmployeesQuestion
-                        ? formatReadOnlyValue(b1TotalEmployeesQuestion)
-                        : 'Question not configured'}
-                    </div>
-                  </td>
-                  <td className="px-3 py-2 border-b border-gray-200" />
+                  {renderB8ReadOnlyValueCells(
+                    b1TotalEmployeesQuestion
+                      ? formatReadOnlyValue(b1TotalEmployeesQuestion)
+                      : 'Question not configured',
+                    true,
+                  )}
                 </tr>
               </tbody>
             </table>
@@ -11292,7 +11665,8 @@ export default function VsmeSectionClient() {
           ) : null}
 
           <div className="px-1 pt-1 text-xs text-gray-500">
-            <div>{genderHelperText}</div>
+            <div className="xl:hidden">{genderHelperText}</div>
+            <div className="hidden xl:block xl:pl-1 xl:leading-5">{genderHelperTextShort}</div>
           </div>
           {errorById.b8_gender_recalc ? (
             <div className="px-1 pt-1 text-xs font-medium text-red-600">{errorById.b8_gender_recalc}</div>
@@ -11302,7 +11676,7 @@ export default function VsmeSectionClient() {
         <div
           data-question-id={effectiveCountryTableCarrierQuestionId || undefined}
           className={[
-            'space-y-1.5 rounded-[10px] border bg-white px-3 py-2 transition-colors duration-150',
+            'space-y-1.5 rounded-[10px] border bg-white px-3 py-2 transition-colors duration-150 xl:pt-3',
             effectiveCountryTableCarrierQuestionId && activeQuestionId === effectiveCountryTableCarrierQuestionId
               ? 'border-[#1D6340] shadow-[0_0_0_3px_#E3F0E8]'
               : 'border-[#DFE5E1]',
@@ -11314,15 +11688,50 @@ export default function VsmeSectionClient() {
             if (effectiveCountryTableCarrierQuestionId) setActiveQuestionId(effectiveCountryTableCarrierQuestionId);
           }}
         >
-          <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Workforce by country of employment</div>
+          {/* B8 desktop (xl): compact single-row heading -- card title on the
+              left, the two table-level switches (whole Country disclosure) on
+              the right side by side, Not applicable first, Omit second; divider
+              below the whole heading, helper full width below it. Side-by-side
+              switches are an intentional B8-specific exception (not a new
+              global pattern). The existing NaToggle / OmitToggle are used
+              directly with the same gating AnswerStateActions applies with
+              showPolicyDisabledNa (N/A shown when allowed or when Omit is
+              shown; Omit only when allowed) and the same Phase 1.1 handlers.
+              Below xl the existing heading, N/A toggle and table options menu
+              are kept. */}
+          <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C] xl:flex xl:items-center xl:justify-between xl:gap-4 xl:pb-[10px] xl:pl-2 xl:pr-1">
+            <span className="xl:min-w-0">Workforce by country of employment</span>
+            <div className="relative hidden shrink-0 xl:flex xl:items-center xl:gap-5" data-question-options-root>
+              {renderCountryTableSensitiveConfirm()}
+              {(getAnswerStatePolicy(countryTableCarrierQuestion).allowNa || getAnswerStatePolicy(countryTableCarrierQuestion).allowOmit) ? (
+                <NaToggle
+                  allowed={getAnswerStatePolicy(countryTableCarrierQuestion).allowNa}
+                  checked={countryTableIsNa}
+                  disabled={countryTableIsSensitive || countryTableSaving}
+                  onChange={(nextChecked) => {
+                    handleCountryTableNaChange(nextChecked);
+                  }}
+                />
+              ) : null}
+              {getAnswerStatePolicy(countryTableCarrierQuestion).allowOmit ? (
+                <OmitToggle
+                  checked={countryTableIsSensitive}
+                  disabled={countryTableSaving}
+                  onChange={() => {
+                    handleCountryTableOmitToggle();
+                  }}
+                />
+              ) : null}
+            </div>
+          </div>
 
-          <div className="px-1 flex items-start justify-between gap-4">
-            <p className="max-w-xl text-xs text-gray-500">
+          <div className="px-1 flex items-start justify-between gap-4 xl:block xl:pl-2">
+            <p className="max-w-xl text-xs text-gray-500 xl:max-w-none xl:leading-5 xl:text-gray-600">
               Provide the breakdown if your undertaking operates in more than one country. If all employees are employed in a single country, you may mark this disclosure as Not applicable.
             </p>
 
             <div
-              className="relative flex shrink-0 items-center gap-2"
+              className="relative flex shrink-0 items-center gap-2 xl:hidden"
               data-question-options-root
               onPointerDownCapture={(event) => {
                 const target = event.target as HTMLElement | null;
@@ -11340,59 +11749,14 @@ export default function VsmeSectionClient() {
                 });
               }}
             >
-              {showCountryTableSensitiveConfirm ? (
-                <div className="absolute right-0 top-9 z-30 w-[260px] rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
-                  <div className="text-xs text-gray-700">Marking this question as sensitive/confidential will remove 'Not applicable'. Continue?</div>
-                  <div className="mt-2 flex items-center justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void (async () => {
-                          const resolvedQuestionId = effectiveCountryTableCarrierQuestionId || (await resolveB8CountryTableCarrierQuestionId());
-                          if (!resolvedQuestionId) return;
-                          await setB8CountryEmploymentTableState(resolvedQuestionId, false, true);
-                        })();
-                      }}
-                      className="rounded bg-gray-900 px-2 py-1 text-xs text-white hover:bg-gray-800"
-                    >
-                      Confirm
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!effectiveCountryTableCarrierQuestionId) return;
-                        setPendingSensitiveConfirmById((prev) => ({ ...prev, [effectiveCountryTableCarrierQuestionId]: false }));
-                      }}
-                      className="rounded border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </div>
-              ) : null}
+              {renderCountryTableSensitiveConfirm()}
 
               <NaToggle
                 allowed={getAnswerStatePolicy(countryTableCarrierQuestion).allowNa}
                 checked={countryTableIsNa}
                 disabled={countryTableIsSensitive || (effectiveCountryTableCarrierQuestionId ? savingById[effectiveCountryTableCarrierQuestionId] === true : false)}
                 onChange={(nextChecked) => {
-                  void (async () => {
-                    const resolvedQuestionId = effectiveCountryTableCarrierQuestionId || (await resolveB8CountryTableCarrierQuestionId());
-                    console.log('[B8 DEBUG] N/A toggle onChange', {
-                      checked: nextChecked,
-                      countryTableCarrierQuestionId,
-                      effectiveCountryTableCarrierQuestionId,
-                      resolvedQuestionId,
-                      countryTableIsSensitive,
-                      countryTableCarrierState,
-                      countryTableLocked,
-                    });
-                    if (!resolvedQuestionId) {
-                      console.warn('[B8 DEBUG] N/A toggle ignored: missing countryTableCarrierQuestionId');
-                      return;
-                    }
-                    await setB8CountryEmploymentTableState(resolvedQuestionId, nextChecked, false);
-                  })();
+                  handleCountryTableNaChange(nextChecked);
                 }}
               />
 
@@ -11440,29 +11804,7 @@ export default function VsmeSectionClient() {
                       allowed={getAnswerStatePolicy(countryTableCarrierQuestion).allowOmit}
                       isOmitted={countryTableIsSensitive}
                       onToggle={() => {
-                        void (async () => {
-                          const resolvedQuestionId = effectiveCountryTableCarrierQuestionId || (await resolveB8CountryTableCarrierQuestionId());
-                          console.log('[B8 DEBUG] options menu action click', {
-                            countryTableCarrierQuestionId,
-                            effectiveCountryTableCarrierQuestionId,
-                            resolvedQuestionId,
-                            countryTableIsSensitive,
-                            countryTableIsNa,
-                          });
-                          if (!resolvedQuestionId) {
-                            console.warn('[B8 DEBUG] options action ignored: missing countryTableCarrierQuestionId');
-                            return;
-                          }
-                          if (!countryTableIsSensitive && countryTableIsNa) {
-                            setPendingSensitiveConfirmById((prev) => ({ ...prev, [resolvedQuestionId]: true }));
-                            return;
-                          }
-                          if (countryTableIsSensitive) {
-                            await setB8CountryEmploymentTableState(resolvedQuestionId, false, false);
-                            return;
-                          }
-                          await setB8CountryEmploymentTableState(resolvedQuestionId, false, true);
-                        })();
+                        handleCountryTableOmitToggle();
                       }}
                     />
                   </div>
@@ -11490,9 +11832,9 @@ export default function VsmeSectionClient() {
               <div className="overflow-x-auto">
                 <table className="w-full table-fixed border-separate border-spacing-0 text-left text-xs text-gray-900">
                   <colgroup>
-                    <col className="w-[46%]" />
-                    <col className="w-[34%]" />
-                    <col className="w-[20%]" />
+                    <col className="w-[46%] xl:w-auto" />
+                    <col className="w-[34%] xl:w-[148px]" />
+                    <col className="w-[20%] xl:w-[64px]" />
                   </colgroup>
                   <thead>
                     <tr>
@@ -11523,7 +11865,7 @@ export default function VsmeSectionClient() {
                                 currentCode: row.countryCode,
                                 availableOptions: availableCountries,
                                 disabled: countryTableLocked,
-                                inputClassName: 'h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]',
+                                inputClassName: 'h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] xl:h-9 xl:rounded-md xl:text-sm',
                                 errorKey: rowErrorKey,
                                 validateResolvedCode: (resolvedCode) => (usedCountriesInOtherRows.has(resolvedCode) ? 'This country is already added.' : null),
                                 onCommitCode: (nextCode) => {
@@ -11556,7 +11898,7 @@ export default function VsmeSectionClient() {
                                   )));
                                   void persistB8CountryRow(updatedRow);
                                 }}
-                                className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
+                                className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] xl:h-9 xl:rounded-md xl:text-sm xl:tabular-nums"
                                 placeholder="0"
                                 disabled={countryTableLocked || !row.countryCode}
                               />
@@ -11579,10 +11921,22 @@ export default function VsmeSectionClient() {
                                   onClick={() => {
                                     void deleteB8CountryRow(row.id);
                                   }}
-                                  className="cursor-pointer whitespace-nowrap rounded border border-red-200 px-1.5 py-1 text-xs font-medium leading-none text-red-600 transition-colors duration-150 hover:bg-red-50"
+                                  aria-label="Delete row"
+                                  title="Delete row"
+                                  className="cursor-pointer whitespace-nowrap rounded border border-red-200 px-1.5 py-1 text-xs font-medium leading-none text-red-600 transition-colors duration-150 hover:bg-red-50 xl:inline-flex xl:h-7 xl:w-7 xl:items-center xl:justify-center xl:rounded-md xl:border-transparent xl:p-0 xl:text-gray-500 xl:hover:text-red-600"
                                   disabled={countryTableLocked}
                                 >
-                                  Delete row
+                                  {/* Same single button, handler and visibility rule at
+                                      every breakpoint: text below xl, trash icon at xl
+                                      (B4 / B5 / B7 pattern). */}
+                                  <span className="xl:hidden">Delete row</span>
+                                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="hidden xl:block">
+                                    <path d="M3 6h18" />
+                                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
+                                    <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                                    <line x1="10" x2="10" y1="11" y2="17" />
+                                    <line x1="14" x2="14" y1="11" y2="17" />
+                                  </svg>
                                 </button>
                               ) : null}
                             </div>
@@ -11600,13 +11954,19 @@ export default function VsmeSectionClient() {
                   onClick={() => {
                     addB8CountryRow();
                   }}
-                  className="rounded border border-gray-300 px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                  className="rounded border border-gray-300 px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50 xl:inline-flex xl:h-8 xl:items-center xl:gap-1.5 xl:rounded-md xl:bg-white xl:px-3 xl:text-gray-600 xl:hover:border-gray-400"
                   disabled={countryTableLocked}
                 >
-                  + Add country
+                  {/* xl: B7 Add row style with a leading plus icon; same handler. */}
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="hidden xl:block">
+                    <path d="M12 5v14" />
+                    <path d="M5 12h14" />
+                  </svg>
+                  <span className="xl:hidden">+ </span>Add country
                 </button>
               </div>
 
+              <div className="xl:hidden">
               <div className="px-3 pt-1 text-xs text-gray-600">
                 Allocated employees: {formatNumericDisplay(allocatedEmployees)}
               </div>
@@ -11620,7 +11980,9 @@ export default function VsmeSectionClient() {
                 </div>
               ) : allocationState === 'under' ? (
                 <div className="px-3 pt-1 text-xs font-medium text-amber-700">
-                  {formatNumericDisplay(allocationDelta)} employees still need to be allocated.
+                  {allocationDelta === 1
+                    ? '1 employee still needs to be allocated.'
+                    : `${formatNumericDisplay(allocationDelta)} employees still need to be allocated.`}
                 </div>
               ) : allocationState === 'over' ? (
                 <div className="px-3 pt-1 text-xs font-medium text-amber-700">
@@ -11631,6 +11993,36 @@ export default function VsmeSectionClient() {
                   Employee count in Section B1 is missing. Complete B1 to validate the country allocation.
                 </div>
               )}
+              </div>
+
+              {/* B8 desktop (xl): compact allocation summary -- the same values,
+                  conditions and messages as above (no additional value shown). */}
+              <div className="hidden xl:block xl:px-3 xl:pt-1">
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="rounded-md bg-[#F3F5F7] px-3 py-2">
+                    <div className="text-[12px] leading-4 text-gray-500">Allocated employees</div>
+                    <div className="mt-0.5 text-sm font-semibold tabular-nums text-gray-900">{formatNumericDisplay(allocatedEmployees)}</div>
+                  </div>
+                  <div className="rounded-md bg-[#F3F5F7] px-3 py-2">
+                    <div className="text-[12px] leading-4 text-gray-500">Employee count reported in B1</div>
+                    <div className="mt-0.5 text-sm font-semibold tabular-nums text-gray-900">{totalEmployeesNumeric === null ? '—' : formatNumericDisplay(totalEmployeesNumeric)}</div>
+                  </div>
+                </div>
+                <div className={[
+                  'mt-1.5 text-xs font-medium leading-5',
+                  allocationState === 'match' ? 'text-emerald-700' : allocationState === 'missing' ? 'text-gray-600' : 'text-amber-700',
+                ].join(' ')}>
+                  {allocationState === 'match'
+                    ? 'Country allocation matches the total number of employees reported in Section B1.'
+                    : allocationState === 'under'
+                      ? (allocationDelta === 1
+                        ? '1 employee still needs to be allocated.'
+                        : `${formatNumericDisplay(allocationDelta)} employees still need to be allocated.`)
+                      : allocationState === 'over'
+                        ? `Country allocation exceeds the total number of employees in Section B1 by ${formatNumericDisplay(Math.abs(allocationDelta ?? 0))} employees.`
+                        : 'Employee count in Section B1 is missing. Complete B1 to validate the country allocation.'}
+                </div>
+              </div>
 
               {totalState === 'na' ? (
                 <div className="px-3 pt-1 text-xs font-medium text-amber-700">
@@ -11653,96 +12045,49 @@ export default function VsmeSectionClient() {
           <div
             data-question-id={turnoverQuestionId}
             className={[
-              'space-y-1.5 rounded-[10px] border bg-white px-3 py-2 transition-colors duration-150',
+              'space-y-1.5 rounded-[10px] border bg-white px-3 py-2 transition-colors duration-150 xl:pt-3',
               activeQuestionId === turnoverQuestionId ? 'border-[#1D6340] shadow-[0_0_0_3px_#E3F0E8]' : 'border-[#DFE5E1]',
             ].join(' ')}
             onClick={() => setActiveQuestionId(turnoverQuestionId)}
             onFocusCapture={() => setActiveQuestionId(turnoverQuestionId)}
           >
-            <div className="border-b border-[#DFE5E1] px-1 pb-2 flex items-center justify-between gap-4">
+            <div className="border-b border-[#DFE5E1] px-1 pb-2 flex items-center justify-between gap-4 xl:pb-[10px] xl:pl-2">
               <div className="text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C]">Employee turnover rate</div>
 
-              <div className="relative flex shrink-0 items-center gap-2" data-question-options-root>
-                {showTurnoverSensitiveConfirm ? (
-                  <div className="absolute right-0 top-9 z-30 w-[260px] rounded-md border border-gray-200 bg-white p-3 shadow-lg" data-question-options-root>
-                    <div className="text-xs text-gray-700">Marking this question as sensitive/confidential will remove 'Not applicable'. Continue?</div>
-                    <div className="mt-2 flex items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void toggleSensitive(turnoverQuestionId, true, { clearNaOnMark: true });
-                        }}
-                        className="rounded bg-gray-900 px-2 py-1 text-xs text-white hover:bg-gray-800"
-                      >
-                        Confirm
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPendingSensitiveConfirmById((prev) => ({ ...prev, [turnoverQuestionId]: false }));
-                        }}
-                        className="rounded border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                ) : null}
-
-                <AnswerStateActions
-                  allowNa={getAnswerStatePolicy(turnoverQuestion).allowNa}
-                  allowOmit={getAnswerStatePolicy(turnoverQuestion).allowOmit}
-                  isNa={turnoverIsNa}
-                  isOmitted={turnoverIsSensitive}
-                  naDisabled={turnoverIsSensitive}
-                  onToggleNa={(nextChecked) => {
-                    void toggleNA(turnoverQuestionId, nextChecked);
-                  }}
-                  onToggleOmit={() => {
-                    if (!turnoverIsSensitive && turnoverIsNa) {
-                      setPendingSensitiveConfirmById((prev) => ({ ...prev, [turnoverQuestionId]: true }));
-                      return;
-                    }
-                    void toggleSensitive(turnoverQuestionId, !turnoverIsSensitive);
-                  }}
-                  isMenuOpen={turnoverOptionsMenuOpen && !showTurnoverSensitiveConfirm}
-                  onToggleMenuOpen={() => {
-                    setOpenQuestionOptionsId((current) => {
-                      const nextOpen = current === turnoverQuestionId ? null : turnoverQuestionId;
-                      if (nextOpen !== turnoverQuestionId) {
-                        setPendingSensitiveConfirmById((prev) => ({ ...prev, [turnoverQuestionId]: false }));
-                      }
-                      return nextOpen;
-                    });
-                  }}
-                  menuLabel="Question options"
-                />
+              <div className="relative flex shrink-0 items-center gap-2 xl:hidden" data-question-options-root>
+                {renderTurnoverAnswerStateControls(turnoverQuestionId)}
               </div>
             </div>
 
-            <div className="px-1 text-xs text-gray-500">
-              Employee turnover rate is required if your undertaking employs 50 or more employees, based on the employee basis and counting method selected in Section B1. If you employ fewer than 50 employees on that basis, you may mark this disclosure as Not applicable.
+            <div className="px-1 text-xs text-gray-500 xl:pl-2 xl:leading-5 xl:text-gray-600">
+              {turnoverThresholdText}
             </div>
 
             {turnoverState === 'omitted' ? (
-              <div className="px-1 py-2">
-                <div className="h-8 flex w-full items-center rounded border border-amber-200 bg-amber-50 px-2.5 text-xs font-medium text-amber-700">
-                  {legacyOmittedDisplayText}
+              <>
+                <div className="px-1 py-2 xl:hidden">
+                  <div className="h-8 flex w-full items-center rounded border border-amber-200 bg-amber-50 px-2.5 text-xs font-medium text-amber-700 xl:h-auto xl:min-h-9 xl:py-1.5 xl:leading-4">
+                    {legacyOmittedDisplayText}
+                  </div>
                 </div>
-              </div>
+                {renderTurnoverCalculatedDisclosure(turnoverQuestionId)}
+              </>
             ) : turnoverState === 'na' ? (
-              <div className="px-1 py-2">
-                <div className="h-8 flex w-full items-center rounded border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700">
-                  {countryTableNaDisplayText}
+              <>
+                <div className="px-1 py-2 xl:hidden">
+                  <div className="h-8 flex w-full items-center rounded border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700 xl:h-auto xl:min-h-9 xl:py-1.5 xl:leading-4">
+                    {countryTableNaDisplayText}
+                  </div>
                 </div>
-              </div>
+                {renderTurnoverCalculatedDisclosure(turnoverQuestionId)}
+              </>
             ) : (
               <>
                 <div className="overflow-x-auto">
                   <table className="w-full table-fixed border-separate border-spacing-0 text-left text-xs text-gray-900">
                     <colgroup>
-                      <col className="w-[68%]" />
-                      <col className="w-[32%]" />
+                      <col className="w-[68%] xl:w-auto" />
+                      <col className="w-[32%] xl:w-[148px]" />
                     </colgroup>
                     <tbody>
                       <tr>
@@ -11767,7 +12112,7 @@ export default function VsmeSectionClient() {
                             onBlur={() => {
                               void persistB8TurnoverDerivedAnswer(turnoverQuestion, turnoverQuestionId);
                             }}
-                            className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
+                            className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] xl:h-9 xl:rounded-md xl:text-sm xl:tabular-nums"
                             placeholder="0"
                           />
                         </td>
@@ -11795,7 +12140,7 @@ export default function VsmeSectionClient() {
                             onBlur={() => {
                               void persistB8TurnoverDerivedAnswer(turnoverQuestion, turnoverQuestionId);
                             }}
-                            className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
+                            className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] xl:h-9 xl:rounded-md xl:text-sm xl:tabular-nums"
                             placeholder="0"
                           />
                         </td>
@@ -11823,16 +12168,26 @@ export default function VsmeSectionClient() {
                             onBlur={() => {
                               void persistB8TurnoverDerivedAnswer(turnoverQuestion, turnoverQuestionId);
                             }}
-                            className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8]"
+                            className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] xl:h-9 xl:rounded-md xl:text-sm xl:tabular-nums"
                             placeholder="0"
                           />
+                        </td>
+                      </tr>
+                      {/* B8 desktop (xl): read-only supporting value -- the existing
+                          calculated average (not persisted, no answer-state controls). */}
+                      <tr className="hidden xl:table-row">
+                        <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Average employees</td>
+                        <td className="px-3 py-2 border-b border-gray-200">
+                          <div className="flex h-9 w-full items-center rounded-md bg-[#F3F5F7] px-2.5 text-sm font-medium tabular-nums text-gray-700">
+                            {turnoverAverageEmployees === null ? '—' : formatNumericDisplay(turnoverAverageEmployees)}
+                          </div>
                         </td>
                       </tr>
                     </tbody>
                   </table>
                 </div>
 
-                <div className="mx-1 rounded border border-gray-200 bg-gray-50/80 px-3 py-2">
+                <div className="mx-1 rounded border border-gray-200 bg-gray-50/80 px-3 py-2 xl:hidden">
                   <div className="text-[11px] font-semibold uppercase tracking-wide text-gray-600">Derived values</div>
                   <div className="mt-1 grid grid-cols-[3fr_1fr] items-center gap-x-2 gap-y-1 text-xs text-gray-700">
                     <div>Average employees</div>
@@ -11869,13 +12224,48 @@ export default function VsmeSectionClient() {
                   </div>
                 </div>
 
+                {renderTurnoverCalculatedDisclosure(turnoverQuestionId)}
+
+                {/* B8 desktop (xl): the existing workforce consistency check as a
+                    separate informational area (same values and states as above). */}
+                <div className="hidden xl:block xl:space-y-2 xl:px-1">
+                  {showTurnoverConsistencyCheck ? (
+                    turnoverConsistencyComparableValue === null ? (
+                      <div className="rounded-md border border-gray-200 bg-white px-3 py-2 text-xs leading-5 text-gray-600">
+                        Consistency check: B1 counting method could not be determined.
+                      </div>
+                    ) : turnoverConsistencyMatches ? (
+                      <div className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs leading-5 text-emerald-800">
+                        <div className="font-medium">Consistent with Section B1</div>
+                        <div>Section B1 employee count matches the employee count used in Section B8.</div>
+                      </div>
+                    ) : (
+                      <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800" role="status">
+                        <div className="font-medium">Review workforce consistency</div>
+                        <div>The workforce figures used to calculate the turnover rate do not match the employee count reported in Section B1.</div>
+                        <div className="mt-1 grid grid-cols-[minmax(0,1fr)_auto] gap-x-4">
+                          <div>Employee count reported in B1</div>
+                          <div className="text-right font-medium tabular-nums">{totalEmployeesNumeric === null ? '—' : formatNumericDisplay(totalEmployeesNumeric)}</div>
+                          <div>{employeeBasisMethodType === 'end' ? 'Employees at the end of the reporting period' : 'Average employees calculated in B8'}</div>
+                          <div className="text-right font-medium tabular-nums">{formatNumericDisplay(turnoverConsistencyComparableValue)}</div>
+                        </div>
+                      </div>
+                    )
+                  ) : null}
+                  {totalState === 'omitted' ? (
+                    <div className="text-xs font-medium leading-5 text-amber-700">
+                      Section B1 total employees is omitted as sensitive/confidential information. Consider marking Employee turnover rate as Omitted as well, or update Section B1.
+                    </div>
+                  ) : null}
+                </div>
+
                 {!turnoverHasAllInputs ? (
                   <div className="px-1 pt-1 text-xs font-medium text-gray-600">Enter all three helper inputs to calculate the turnover rate.</div>
                 ) : turnoverAverageEmployees !== null && turnoverAverageEmployees <= 0 ? (
                   <div className="px-1 pt-1 text-xs font-medium text-amber-700">Turnover cannot be calculated when beginning and end employees sum to 0.</div>
                 ) : null}
 
-                <div className="px-1 pt-1 text-xs text-gray-500">
+                <div className="px-1 pt-1 text-xs text-gray-500 xl:hidden">
                   Turnover is calculated from the average number of employees during the reporting period. Use the same employee metric selected in B1 where applicable.
                 </div>
 
