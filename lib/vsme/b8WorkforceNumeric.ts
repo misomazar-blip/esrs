@@ -101,25 +101,20 @@ export const validateB8PermanentCommit = (input: {
     : null
 );
 
-/**
- * Gender: rejected only when the B1 total and all three fields are Answered
- * with numbers and Male + Female + Other exceeds the total (existing
- * condition). `fields` hold the committed value for the committing field and
- * the latest ACCEPTED values for the other two.
- *
- * Phase 2A.1: the sum and the comparison are exact decimal arithmetic
- * (lib/exactDecimalArithmetic), as PostgreSQL NUMERIC computes them -- so
- * 0.1 + 0.2 + 0 against a total of 0.3 is accepted, while any genuinely
- * larger sum, however small the difference, is rejected. A value that is not
- * an exact decimal (non-finite) is never grounds for rejection, as before.
- * This single rule is shared by the commit guard, saveAnswer and the
- * card-level message.
- */
-export const validateB8GenderCommit = (input: {
+type B8GenderBreakdownInput = {
   totalState: B8AnswerState;
   total: number | string | null;
   fields: ReadonlyArray<{ state: B8AnswerState; value: number | string | null }>;
-}): string | null => {
+};
+
+/**
+ * Exact decimal sum and B1 total of a Gender breakdown, or null when it is
+ * not comparable: the B1 total or any of the three fields is not Answered
+ * with an exact decimal (Missing, N/A, Omitted, cleared or non-finite).
+ * Phase 2A.1: exact decimal arithmetic (lib/exactDecimalArithmetic), as
+ * PostgreSQL NUMERIC computes it -- no floating-point sum, no epsilon.
+ */
+const comparableB8GenderBreakdown = (input: B8GenderBreakdownInput): { sum: string; total: string } | null => {
   if (input.totalState !== 'answered' || input.total === null) return null;
   if (input.fields.length === 0) return null;
   const total = toExactDecimalText(input.total);
@@ -131,16 +126,64 @@ export const validateB8GenderCommit = (input: {
     if (value === null) return null;
     values.push(value);
   }
-  return compareExactDecimals(addExactDecimals(values), total) > 0 ? B8_GENDER_EXCEEDS_TOTAL_MESSAGE : null;
+  return { sum: addExactDecimals(values), total };
+};
+
+/**
+ * True when a comparable breakdown's Male + Female + Other exceeds the B1
+ * total (however small the difference). The card-level warning uses it on
+ * the ACCEPTED values, so it stays visible while an accepted breakdown is
+ * still inconsistent -- also after an accepted incremental correction.
+ */
+export const isB8GenderBreakdownExcessive = (input: B8GenderBreakdownInput): boolean => {
+  const breakdown = comparableB8GenderBreakdown(input);
+  return breakdown !== null && compareExactDecimals(breakdown.sum, breakdown.total) > 0;
+};
+
+/**
+ * Gender commit admission (one rule for the commit guard and saveAnswer).
+ * `fields` hold the PROPOSED breakdown (the committed value for the committing
+ * field, the latest ACCEPTED values for the other two); `previousFields` the
+ * ACCEPTED breakdown before the commit. Both are evaluated against the same
+ * current accepted B1 total.
+ *
+ * - A proposed breakdown that is not comparable, or does not exceed the
+ *   total, is admitted (existing behaviour).
+ * - An excessive proposed breakdown is rejected (existing message) unless the
+ *   accepted breakdown is already excessive and the proposal STRICTLY reduces
+ *   its sum (Phase 2A.2 incremental recovery, e.g. after B1 was reduced).
+ *   Creating a new excess from a consistent or incomplete breakdown, keeping
+ *   the same excess, or increasing it is still rejected.
+ */
+export const validateB8GenderCommit = (input: B8GenderBreakdownInput & {
+  previousFields?: B8GenderBreakdownInput['fields'];
+}): string | null => {
+  const proposed = comparableB8GenderBreakdown(input);
+  if (proposed === null || compareExactDecimals(proposed.sum, proposed.total) <= 0) return null;
+  if (input.previousFields) {
+    const previous = comparableB8GenderBreakdown({ ...input, fields: input.previousFields });
+    if (
+      previous !== null
+      && compareExactDecimals(previous.sum, previous.total) > 0
+      && compareExactDecimals(proposed.sum, previous.sum) < 0
+    ) {
+      return null;
+    }
+  }
+  return B8_GENDER_EXCEEDS_TOTAL_MESSAGE;
 };
 
 /** Outcome of one existing B8 recalculation RPC call. */
 export type B8RecalcOutcome = 'ok' | 'invalid' | 'failed';
 
 /**
- * recalculate_b8_non_reported_gender_employees returns
+ * recalculate_b8_non_reported_gender_employees, as deployed before
+ * fix_b8_non_reported_gender_missing_on_excess.sql, returns
  * { state: 'invalid', validation_error } WITHOUT writing when the gender sum
- * exceeds the B1 total; the derived value is then not recalculated.
+ * exceeds the B1 total; the derived value is then not recalculated ('invalid',
+ * not synchronized). After that migration the same case persists Not reported
+ * as Missing and returns { state: 'missing', validation_error }: a completed
+ * synchronization ('ok').
  */
 export const classifyB8GenderRecalcResponse = (data: unknown, error: unknown): B8RecalcOutcome => {
   if (error) return 'failed';

@@ -31,6 +31,7 @@ import {
   b8NumericChainKeyFor,
   classifyB8GenderRecalcResponse,
   isB8DerivedSyncComplete,
+  isB8GenderBreakdownExcessive,
   resolveB8AcceptedNumeric,
   validateB8GenderCommit,
   validateB8PermanentCommit,
@@ -8956,6 +8957,13 @@ export default function VsmeSectionClient() {
         && femaleNumeric !== null
         && otherNumeric !== null;
 
+      // Phase 2A.2: the accepted breakdown before this commit (no override),
+      // so an already excessive breakdown can be reduced incrementally.
+      const acceptedGenderField = (question: { question_id?: unknown } | null | undefined) => {
+        const acceptedQuestionId = String(question?.question_id ?? '').trim();
+        const acceptedLocal = acceptedQuestionId ? (answersById[acceptedQuestionId] ?? {}) : {};
+        return { state: resolveAnswerState(question, acceptedLocal), value: resolveNumeric(question, acceptedLocal) };
+      };
       const genderValidationMessage = canValidate
         ? validateB8GenderCommit({
           totalState,
@@ -8964,6 +8972,11 @@ export default function VsmeSectionClient() {
             { state: maleState, value: maleNumeric },
             { state: femaleState, value: femaleNumeric },
             { state: otherState, value: otherNumeric },
+          ],
+          previousFields: [
+            acceptedGenderField(maleQuestion),
+            acceptedGenderField(femaleQuestion),
+            acceptedGenderField(otherQuestion),
           ],
         })
         : null;
@@ -9395,17 +9408,25 @@ export default function VsmeSectionClient() {
       return validateB8PermanentCommit({ permanent: committed, totalState, total });
     }
     if (ids.some((id) => B8_GENDER_BREAKDOWN_DATAPOINTS.has(id))) {
-      const fields = [B8_MALE_EMPLOYEES_DATAPOINT_ID, B8_FEMALE_EMPLOYEES_DATAPOINT_ID, B8_OTHER_GENDER_EMPLOYEES_DATAPOINT_ID].map((datapointId) => {
-        const genderQuestion = findByDatapoint(datapointId, 'B8');
+      const genderQuestions = [B8_MALE_EMPLOYEES_DATAPOINT_ID, B8_FEMALE_EMPLOYEES_DATAPOINT_ID, B8_OTHER_GENDER_EMPLOYEES_DATAPOINT_ID]
+        .map((datapointId) => findByDatapoint(datapointId, 'B8'));
+      const acceptedField = (genderQuestion: VsmeQuestion | null) => {
         const genderId = questionIdOf(genderQuestion);
-        if (genderId && genderId === questionId) return { state: 'answered' as const, value: committed };
         const local = genderId ? answers[genderId] : undefined;
         return {
           state: resolveAnswerState(genderQuestion, local),
           value: resolveB8AcceptedNumeric(local as Record<string, unknown> | undefined, genderQuestion?.value_numeric),
         };
+      };
+      // Proposed breakdown (this commit over the accepted values) and the
+      // accepted breakdown before it (Phase 2A.2 incremental recovery).
+      const fields = genderQuestions.map((genderQuestion) => {
+        const genderId = questionIdOf(genderQuestion);
+        if (genderId && genderId === questionId) return { state: 'answered' as const, value: committed };
+        return acceptedField(genderQuestion);
       });
-      return validateB8GenderCommit({ totalState, total, fields });
+      const previousFields = genderQuestions.map(acceptedField);
+      return validateB8GenderCommit({ totalState, total, fields, previousFields });
     }
     return null;
   };
@@ -10910,9 +10931,10 @@ export default function VsmeSectionClient() {
       && totalEmployeesNumeric !== null
       && permanentNumeric > totalEmployeesNumeric;
 
-    // Phase 2A.1: the same exact-decimal rule as the commit guard and
-    // saveAnswer (validateB8GenderCommit), from the accepted values shown.
-    const showGenderValidation = validateB8GenderCommit({
+    // Phase 2A.1 / 2A.2: exact-decimal check of the ACCEPTED breakdown shown;
+    // stays visible while it exceeds B1, also after an accepted incremental
+    // correction (commit admission: validateB8GenderCommit).
+    const showGenderValidation = isB8GenderBreakdownExcessive({
       totalState,
       total: totalEmployeesNumeric,
       fields: [
@@ -10920,7 +10942,7 @@ export default function VsmeSectionClient() {
         { state: femaleState, value: femaleNumeric },
         { state: otherGenderState, value: otherGenderNumeric },
       ],
-    }) !== null;
+    });
 
     const countryTableIsNa = countryTableCarrierLocal?.na === true;
     const countryTableIsSensitive = countryTableCarrierLocal?.omitted_sensitive === true;

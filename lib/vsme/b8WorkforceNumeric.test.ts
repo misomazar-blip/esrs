@@ -18,6 +18,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as nodeModule from 'node:module';
 import * as fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import type { NumericSaveOutcome } from '../numericAnswerCommit';
 
 type ResolveResult = { url: string; format?: string | null; shortCircuit?: boolean };
@@ -51,6 +52,7 @@ const {
   b8NumericChainKeyFor,
   classifyB8GenderRecalcResponse,
   isB8DerivedSyncComplete,
+  isB8GenderBreakdownExcessive,
   isB8WorkforceNumericDatapoint,
   resolveB8AcceptedNumeric,
   validateB8GenderCommit,
@@ -274,7 +276,8 @@ test('client (2A.1): the card-level Gender message uses the shared validator', (
     new URL('../../app/[locale]/reports/[id]/sections/[sectionCode]/VsmeSectionClient.tsx', import.meta.url),
     'utf8',
   ).replace(/\r\n/g, '\n');
-  assert.match(renderer, /const showGenderValidation = validateB8GenderCommit\(\{/);
+  // 2A.2: the card checks the accepted breakdown with the shared exact predicate.
+  assert.match(renderer, /const showGenderValidation = isB8GenderBreakdownExcessive\(\{/);
   assert.doesNotMatch(renderer, /\(maleNumeric \+ femaleNumeric \+ otherGenderNumeric\)/);
   assert.doesNotMatch(renderer, /\(maleNumeric \+ femaleNumeric \+ otherNumeric\)/);
 });
@@ -361,6 +364,8 @@ const createHarness = (initial: Record<string, Accepted>, options: { syncFails?:
       fields: [QUESTION.male, QUESTION.female, QUESTION.other].map((id) => (
         id === questionId ? { state: 'answered' as const, value: committed } : { state: stateOf(id), value: accepted[id]?.value ?? null }
       )),
+      // 2A.2: the accepted breakdown before the commit, as the client passes it.
+      previousFields: [QUESTION.male, QUESTION.female, QUESTION.other].map((id) => ({ state: stateOf(id), value: accepted[id]?.value ?? null })),
     });
   };
 
@@ -676,4 +681,240 @@ test('client: N/A / Omit of migrated fields are admitted on the field chain key'
 
 test('client: B8 derived synchronization failure of a migrated commit is saved_sync_failed', () => {
   assert.match(client, /const b8DerivedSynced = await maybeRecalculateB8TemporaryContracts\(currentQuestion, followUpGuard\);\n\s+if \(numericCommit && !b8DerivedSynced\) syncFailed = true;/);
+});
+
+// ================================================================ Phase 2A.2 -- Gender consistency recovery
+
+const answeredField = (value: number | string) => ({ state: 'answered' as const, value });
+
+test('2A.2 excessive predicate: exact, accepted breakdown only, prerequisites unchanged', () => {
+  assert.equal(isB8GenderBreakdownExcessive({ totalState: 'answered', total: 70, fields: [answeredField(60), answeredField(30), answeredField(10)] }), true);
+  assert.equal(isB8GenderBreakdownExcessive({ totalState: 'answered', total: 0.3, fields: [answeredField(0.1), answeredField(0.2), answeredField(0)] }), false);
+  assert.equal(isB8GenderBreakdownExcessive({ totalState: 'answered', total: 0.3, fields: [answeredField(0.1), answeredField(0.2), answeredField(1e-15)] }), true);
+  for (const state of ['missing', 'na', 'omitted'] as const) {
+    assert.equal(isB8GenderBreakdownExcessive({ totalState: 'answered', total: 1, fields: [answeredField(5), { state, value: 5 }, answeredField(5)] }), false, state);
+    assert.equal(isB8GenderBreakdownExcessive({ totalState: state, total: 1, fields: [answeredField(5), answeredField(5), answeredField(5)] }), false, state);
+  }
+});
+
+test('2A.2 admission: a strictly reducing commit on an already excessive breakdown is accepted', () => {
+  const previousFields = [answeredField(60), answeredField(30), answeredField(10)];   // 100 > 70
+  // Male 60 -> 50: 90 is still excessive, but reduces the excess.
+  assert.equal(validateB8GenderCommit({ totalState: 'answered', total: 70, fields: [answeredField(50), answeredField(30), answeredField(10)], previousFields }), null);
+  // A fractional, exact reduction.
+  assert.equal(validateB8GenderCommit({ totalState: 'answered', total: 70, fields: [answeredField(59.9), answeredField(30), answeredField(10)], previousFields }), null);
+  // Reduction to exactly the total, and below it (consistent -> always admitted).
+  assert.equal(validateB8GenderCommit({ totalState: 'answered', total: 70, fields: [answeredField(30), answeredField(30), answeredField(10)], previousFields }), null);
+  assert.equal(validateB8GenderCommit({ totalState: 'answered', total: 70, fields: [answeredField(20), answeredField(30), answeredField(10)], previousFields }), null);
+});
+
+test('2A.2 admission: worsening or unchanged excess is rejected', () => {
+  const previousFields = [answeredField(60), answeredField(30), answeredField(10)];   // 100 > 70
+  assert.equal(
+    validateB8GenderCommit({ totalState: 'answered', total: 70, fields: [answeredField(60), answeredField(35), answeredField(10)], previousFields }),
+    B8_GENDER_EXCEEDS_TOTAL_MESSAGE,
+  );
+  assert.equal(
+    validateB8GenderCommit({ totalState: 'answered', total: 70, fields: [answeredField(60), answeredField(30), answeredField(10)], previousFields }),
+    B8_GENDER_EXCEEDS_TOTAL_MESSAGE,
+    'no reduction',
+  );
+  // Exact decimals: 0.1 + 0.2 + 0 = 0.3 is not a reduction of a previous 0.3 sum.
+  assert.equal(
+    validateB8GenderCommit({
+      totalState: 'answered',
+      total: 0.2,
+      fields: [answeredField(0.1), answeredField(0.2), answeredField(0)],
+      previousFields: [answeredField(0.3), answeredField(0), answeredField(0)],
+    }),
+    B8_GENDER_EXCEEDS_TOTAL_MESSAGE,
+  );
+  // A tiny but real reduction is admitted.
+  assert.equal(
+    validateB8GenderCommit({
+      totalState: 'answered',
+      total: 0.2,
+      fields: [answeredField(0.1), answeredField(0.2), answeredField(0)],
+      previousFields: [answeredField(0.1), answeredField(0.2), answeredField(1e-15)],
+    }),
+    null,
+  );
+});
+
+test('2A.2 admission: creating a new excess from a consistent or incomplete breakdown is still rejected', () => {
+  assert.equal(
+    validateB8GenderCommit({
+      totalState: 'answered',
+      total: 70,
+      fields: [answeredField(40), answeredField(30), answeredField(10)],
+      previousFields: [answeredField(30), answeredField(30), answeredField(10)],   // 70: consistent
+    }),
+    B8_GENDER_EXCEEDS_TOTAL_MESSAGE,
+  );
+  for (const state of ['missing', 'omitted', 'na'] as const) {
+    assert.equal(
+      validateB8GenderCommit({
+        totalState: 'answered',
+        total: 70,
+        fields: [answeredField(60), answeredField(30), answeredField(10)],
+        previousFields: [{ state, value: null }, answeredField(30), answeredField(10)],
+      }),
+      B8_GENDER_EXCEEDS_TOTAL_MESSAGE,
+      `previous ${state} field`,
+    );
+  }
+  // Without previous values (legacy callers): the existing rule.
+  assert.equal(validateB8GenderCommit({ totalState: 'answered', total: 70, fields: [answeredField(50), answeredField(30), answeredField(10)] }), B8_GENDER_EXCEEDS_TOTAL_MESSAGE);
+});
+
+test('2A.2 admission: Missing / N/A / Omitted prerequisites still skip validation', () => {
+  const previousFields = [answeredField(60), answeredField(30), answeredField(10)];
+  for (const state of ['missing', 'na', 'omitted'] as const) {
+    assert.equal(validateB8GenderCommit({ totalState: state, total: 70, fields: [answeredField(99), answeredField(30), answeredField(10)], previousFields }), null, state);
+    assert.equal(validateB8GenderCommit({ totalState: 'answered', total: 70, fields: [answeredField(99), { state, value: null }, answeredField(10)], previousFields }), null, state);
+  }
+});
+
+test('2A.2 chain: incremental repair through the Gender chain; worsening is rejected', async () => {
+  const h = createHarness({
+    [QUESTION.total]: { value: 70, omitted: false },
+    [QUESTION.male]: { value: 60, omitted: false },
+    [QUESTION.female]: { value: 30, omitted: false },
+    [QUESTION.other]: { value: 10, omitted: false },
+  }, { deferWrites: true });
+  // Three commits admitted together: each validates against the accepted
+  // result of the previous one (100 -> 90 accepted; Female 35 -> 95 > 90
+  // rejected; Other 0 -> 80 accepted).
+  h.edit(QUESTION.male, '50');
+  const male = h.commit(QUESTION.male);
+  h.edit(QUESTION.female, '35');
+  const female = h.commit(QUESTION.female);
+  h.edit(QUESTION.other, '0');
+  const other = h.commit(QUESTION.other);
+  await flush();
+  h.releaseWrites();
+  await male;
+  await flush();
+  h.releaseWrites();
+  const [femaleResult, otherResult] = await Promise.all([female, other]);
+  assert.equal(femaleResult?.status, 'not_saved');
+  assert.equal(h.feedbackOf(QUESTION.female), B8_GENDER_EXCEEDS_TOTAL_MESSAGE);
+  assert.equal(h.draftOf(QUESTION.female), '35');
+  assert.equal(otherResult?.status, 'saved');
+  assert.deepEqual(h.log, [`write ${QUESTION.male}=50`, `write ${QUESTION.other}=0`]);
+  assert.deepEqual(
+    [h.accepted[QUESTION.male].value, h.accepted[QUESTION.female].value, h.accepted[QUESTION.other].value],
+    [50, 30, 0],
+  );
+  // Still excessive (80 > 70): the card-level warning stays visible.
+  assert.equal(isB8GenderBreakdownExcessive({
+    totalState: 'answered',
+    total: 70,
+    fields: [answeredField(50), answeredField(30), answeredField(0)],
+  }), true);
+  // Final repair: 40 + 30 + 0 = 70.
+  h.edit(QUESTION.male, '40');
+  const final = h.commit(QUESTION.male);
+  await flush();
+  h.releaseWrites();
+  assert.equal((await final)?.status, 'saved');
+  assert.equal(isB8GenderBreakdownExcessive({
+    totalState: 'answered',
+    total: 70,
+    fields: [answeredField(40), answeredField(30), answeredField(0)],
+  }), false);
+});
+
+test('2A.2 sync: a persisted Missing result is a completed synchronization; invalid (pre-migration) is not', () => {
+  assert.equal(classifyB8GenderRecalcResponse({ state: 'missing', value_numeric: null, validation_error: B8_GENDER_EXCEEDS_TOTAL_MESSAGE }, null), 'ok');
+  assert.equal(isB8DerivedSyncComplete(classifyB8GenderRecalcResponse({ state: 'missing', validation_error: 'x' }, null), true), true);
+  assert.equal(classifyB8GenderRecalcResponse({ state: 'answered', value_numeric: 0 }, null), 'ok');
+  assert.equal(classifyB8GenderRecalcResponse({ state: 'invalid', validation_error: 'x' }, null), 'invalid');
+  assert.equal(classifyB8GenderRecalcResponse(null, { message: 'db error' }), 'failed');
+});
+
+test('2A.2 client: guard and saveAnswer share the admission rule with the previous accepted breakdown', () => {
+  assert.match(client, /return validateB8GenderCommit\(\{ totalState, total, fields, previousFields \}\);/);
+  assert.match(client, /previousFields: \[\n\s+acceptedGenderField\(maleQuestion\),\n\s+acceptedGenderField\(femaleQuestion\),\n\s+acceptedGenderField\(otherQuestion\),\n\s+\],/);
+  assert.match(client, /const showGenderValidation = isB8GenderBreakdownExcessive\(\{/);
+});
+
+// ---------------------------------------------------------------- 2A.2 migration artifacts
+
+const migrationSql = readSql('fix_b8_non_reported_gender_missing_on_excess.sql');
+const dryrunSql = readSql('fix_b8_non_reported_gender_missing_on_excess_dryrun.sql');
+const sqlCode = (sql: string) => sql.split('\n').map((line) => line.replace(/--.*$/, '')).join('\n');
+const functionBodyOf = (sql: string) => {
+  const match = /CREATE OR REPLACE FUNCTION public\.recalculate_b8_non_reported_gender_employees\([\s\S]*?\nAS \$\$([\s\S]*?)\$\$;/.exec(sql);
+  assert.ok(match, 'function body not found');
+  return match[1];
+};
+const md5 = (text: string) => createHash('md5').update(text).digest('hex');
+
+test('2A.2 migration: guard hashes match the repository baseline and the embedded new body', () => {
+  const baseline = functionBodyOf(genderSql);
+  assert.equal(md5(baseline), 'bf72a500f69025dc97bca4804115016b');
+  assert.equal(md5(baseline.replace(/\n/g, '\r\n')), 'f0c0b4be7f52049b1a424fb7e9ead4e6');
+  assert.match(migrationSql, /IS DISTINCT FROM 'bf72a500f69025dc97bca4804115016b'/);
+  assert.match(migrationSql, /NOT IN \('f0c0b4be7f52049b1a424fb7e9ead4e6', 'bf72a500f69025dc97bca4804115016b'\)/);
+  const newBody = functionBodyOf(migrationSql);
+  assert.match(migrationSql, new RegExp(`IS DISTINCT FROM '${md5(newBody)}' THEN\\n\\s+RAISE EXCEPTION 'Postcondition failed: installed body`));
+});
+
+test('2A.2 migration: same signature, INVOKER, search_path; no privilege, RLS or other-function changes', () => {
+  const code = sqlCode(migrationSql);
+  assert.match(code, /CREATE OR REPLACE FUNCTION public\.recalculate_b8_non_reported_gender_employees\(\n  p_report_id UUID\n\)\nRETURNS JSONB\nLANGUAGE plpgsql\nSECURITY INVOKER\nSET search_path = public\nAS \$\$/);
+  assert.doesNotMatch(code, /\b(GRANT|REVOKE|ALTER\s+FUNCTION|ALTER\s+TABLE|CREATE\s+POLICY|DROP\s+|COMMENT\s+ON|SECURITY\s+DEFINER)\b/i);
+  assert.equal((code.match(/CREATE OR REPLACE FUNCTION/g) ?? []).length, 1);
+  assert.match(code, /^BEGIN;$/m);
+  assert.match(code, /^COMMIT;$/m);
+  assert.match(code, /current_setting\('b8g_fix\.acl'\)/);
+});
+
+test('2A.2 migration: excessive sum persists Missing through the upsert; legacy typed values cleared', () => {
+  const body = functionBodyOf(migrationSql);
+  assert.doesNotMatch(body, /'invalid'/);
+  assert.match(body, /IF v_input_sum > v_total_numeric THEN[\s\S]*?v_next_state := 'missing';\n\s+v_next_omitted := false;\n\s+v_next_na := false;\n\s+v_next_numeric := NULL;\n\s+v_validation_error := 'The gender breakdown cannot be higher than your total workforce\.';\n\s+ELSE\n\s+v_next_state := 'answered';[\s\S]*?v_next_numeric := v_total_numeric - v_input_sum;/);
+  // Omitted > N/A > calculated / Missing priority unchanged.
+  assert.match(body, /IF v_total_omitted OR v_male_omitted OR v_female_omitted OR v_other_omitted THEN\s+v_next_state := 'omitted';/);
+  assert.match(body, /ELSIF v_total_na OR v_male_na OR v_female_na OR v_other_na THEN\s+v_next_state := 'na';/);
+  // One upsert, no early return before it.
+  assert.equal((body.match(/\bRETURN\b/g) ?? []).length, 1);
+  assert.ok(body.indexOf('INSERT INTO public.disclosure_answer') < body.indexOf('RETURN jsonb_build_object'));
+  assert.match(body, /value_boolean,\n\s+value_integer,\n\s+value_number,\n\s+value_jsonb\n\s+\)/);
+  assert.match(body, /value_boolean = NULL,\n\s+value_integer = NULL,\n\s+value_number = NULL,\n\s+value_jsonb = \(/);
+  // Provenance and unrelated metadata handling unchanged.
+  assert.match(body, /- 'na' - 'omitted_sensitive' - 'source' - 'derived' - 'derived_from'\)\n\s+\|\| v_base_meta/);
+  assert.match(body, /\|\| CASE\n\s+WHEN v_validation_error IS NOT NULL THEN jsonb_build_object\('validation_error', v_validation_error\)\n\s+ELSE '\{\}'::jsonb\n\s+END;/);
+});
+
+test('2A.2 migration: the body differs from the baseline only in the intended lines', () => {
+  const normalize = (body: string) => body
+    .replace(/\n  v_validation_error TEXT := NULL;/, '')
+    .replace(/\n    value_integer,\n    value_number,/, '')
+    .replace(/\n    NULL,\n    NULL,(\n    NULL,\n    NULL,\n    v_base_meta)/, '$1')
+    .replace(/\n        value_integer = NULL,\n        value_number = NULL,/, '')
+    .replace(/ \|\| CASE\n    WHEN v_validation_error IS NOT NULL THEN jsonb_build_object\('validation_error', v_validation_error\)\n    ELSE '\{\}'::jsonb\n  END;/, ';');
+  const baseline = functionBodyOf(genderSql);
+  const changedBranchStart = baseline.indexOf('    IF v_input_sum > v_total_numeric THEN');
+  const changedBranchEnd = baseline.indexOf('  INSERT INTO public.disclosure_answer');
+  const newBody = normalize(functionBodyOf(migrationSql));
+  const newBranchStart = newBody.indexOf('    IF v_input_sum > v_total_numeric THEN');
+  const newBranchEnd = newBody.indexOf('  INSERT INTO public.disclosure_answer');
+  assert.equal(newBody.slice(0, newBranchStart), baseline.slice(0, changedBranchStart));
+  assert.equal(newBody.slice(newBranchEnd), baseline.slice(changedBranchEnd));
+});
+
+test('2A.2 dry-run: embeds the migration core verbatim, is rollback-only and covers the scenarios', () => {
+  const core = migrationSql.slice(migrationSql.indexOf('DO $preflight$'), migrationSql.lastIndexOf('COMMIT;')).trimEnd();
+  assert.ok(dryrunSql.includes(core), 'migration core embedded verbatim');
+  const code = sqlCode(dryrunSql);
+  assert.doesNotMatch(code, /^COMMIT;$/m);
+  assert.match(code, /ROLLBACK;\s*$/);
+  for (const label of ['baseline defect: obsolete value stays persisted', 'B returns missing', 'B no typed value persisted', 'B provenance kept',
+    'B unrelated metadata kept', 'B Gender inputs preserved', 'C still missing', 'D equal -> 0', 'D below -> 9.5', 'E Male Omitted -> Omitted',
+    'E N/A wins over excess', 'E restored -> calculated', 'exact 0.1 + 0.2 + 0 = 0.3']) {
+    assert.ok(dryrunSql.includes(`'${label}'`), label);
+  }
+  assert.match(dryrunSql, /PERFORM set_config\('role', 'authenticated', true\);/);
 });
