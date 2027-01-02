@@ -212,6 +212,10 @@ Membership determines report access.
 
 Membership is scoped to a specific company.
 
+Membership is unique per `(company_id, user_id)`, not per user globally. A user may hold independent memberships and different roles across multiple companies. Removing one membership does not revoke memberships in other companies.
+
+The effective membership-management security contract is defined in `05_rls_policies.md`, section 2.1 (S2.0A.3). This hardening does not change the table schema.
+
 ---
 
 ## company_member_topic_access

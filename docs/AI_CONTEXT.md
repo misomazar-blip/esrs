@@ -163,6 +163,18 @@ This includes:
 - future repeatable save helpers
 - future derived recompute helpers
 
+**Company membership security contract (S2.0A.3):**
+
+- A user may belong to multiple companies and hold different roles in each. Authorization is evaluated independently for each company.
+- Authenticated users cannot enroll themselves in an existing company without the required owner or admin authority.
+- Company creation through `create_company` remains independent of existing memberships and preserves initial owner bootstrap.
+- Only owners may assign the owner role. Existing owner membership rows cannot be updated or removed through ordinary authenticated membership operations.
+- Membership identity and creation metadata cannot be rewritten by authenticated users.
+- `get_company_members_with_emails(uuid)` requires the caller to be a member of the requested company, with no identity-less privileged bypass.
+- Existing topic-access policies and report, answer, render and completion authorization contracts are unchanged by this migration.
+
+See `05_rls_policies.md`, section 2.1, for the detailed security contract and deployment verification. Remaining membership-management limitations are recorded in `09_known_limits.md`, item 47.
+
 ---
 
 # RPC Authority

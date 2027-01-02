@@ -50,7 +50,7 @@ RLS is based on company/report/topic authorization, not answer-state or provenan
 - Full read/write on answers
 - Can manage company members (invite/update/remove), including:
   - can create another owner
-  - can remove own membership (self-remove)
+  - self-removal is an intended product capability, but is currently blocked by the S2.0A.3 owner-protection contract; see section 2.1
 - Can delete company
 
 ## admin
@@ -89,6 +89,111 @@ Viewer cannot:
 Verified effective answer SELECT and CTA access (narrow clarification):
 
 The role descriptions above describe the application model. For disclosure_answer SELECT and get_vsme_ctas_for_report_v2, the effective rule recorded in database/harden_vsme_ctas_v2_access.sql is: membership of the report's company AND (owner / admin OR an explicit company_member_topic_access row with can_view = true for the question's topic). access_type = 'all' alone does not grant answer or CTA topic access. This clarification does not describe every other policy.
+
+## 2.1 Company membership management – effective S2.0A.3 security contract
+
+Implemented and deployed on 2027-01-01.
+
+Implementation commit: `6d8d408bde018d61c47b3aae519a31c90b5923b8`.
+
+SQL files:
+
+- `database/harden_company_membership_access.sql`
+- `database/harden_company_membership_access_discovery.sql`
+- `database/harden_company_membership_access_dryrun.sql`
+
+### Multi-company membership
+
+Membership is scoped to `(company_id, user_id)`. A user may belong to multiple companies with independent roles and topic permissions.
+
+Authorization in one company does not confer authority in another company.
+
+Removing a membership removes that membership's dependent topic-access rows through the existing foreign-key cascade. It must not remove memberships or topic-access rows belonging to other companies, or delete company or report data.
+
+The existing `create_company` SECURITY DEFINER RPC remains unchanged. An authenticated user may create a new company and receive its initial owner membership, independently of any existing memberships or roles in other companies. Direct self-enrollment into an existing company is not permitted without the required management authority.
+
+### Membership management authorization
+
+The following matrix describes ordinary authenticated operations on membership rows in the target company:
+
+| Operation | Owner | Admin | Editor / viewer |
+|---|---|---|---|
+| Add an owner | Allowed | Denied | Denied |
+| Add an admin, editor or viewer | Allowed | Allowed | Denied |
+| Update an existing owner membership | Denied | Denied | Denied |
+| Promote a non-owner to owner | Allowed | Denied | Denied |
+| Change a non-owner's role or access_type | Allowed | Allowed | Denied |
+| Remove a non-owner membership | Allowed | Allowed | Denied |
+| Remove an owner membership | Denied | Denied | Denied |
+
+An admin may manage other admin memberships and may demote their own role. An admin cannot assign the owner role or modify an existing owner membership.
+
+Existing owner rows are protected from authenticated UPDATE and DELETE, including an owner's own membership. This is a temporary ownership-protection rule, not implementation of a completed ownership-transfer or self-removal workflow.
+
+Section 3.1 describes a data lifecycle invariant and must not be interpreted as authorization to remove an owner membership.
+
+### RLS policies and column-level privileges
+
+RLS remains enabled, without FORCE RLS, on `company_member` and `company_member_topic_access`.
+
+The vulnerable `company_member_insert_self` policy was replaced by `company_member_insert_owner_admin`. The new policy requires `invited_by = auth.uid()` and the appropriate owner or admin role in the target company. Only an owner may insert an owner membership.
+
+`company_member_update_owner_admin` now protects existing owner rows and restricts assignment of the owner role to owners.
+
+The existing SELECT and DELETE policies on `company_member` remain unchanged.
+
+For `authenticated`, the effective table-level privileges are SELECT and DELETE, subject to RLS. INSERT and UPDATE are restricted to explicit column grants:
+
+- INSERT: `company_id`, `user_id`, `role`, `access_type`, `invited_by`, `invited_at`.
+- UPDATE: `role`, `access_type`.
+
+The database generates `id` and `created_at` through existing defaults. Authenticated users cannot explicitly supply or modify these columns.
+
+Membership identity (`company_id`, `user_id`) and invitation provenance (`invited_by`, `invited_at`) cannot be rewritten through authenticated UPDATE. While `invited_at` is still caller-supplied on INSERT, `invited_by` must match the authenticated caller.
+
+PUBLIC and anon have no effective table or column privileges on either membership table. Existing privileged table access for postgres and service_role is preserved.
+
+All seven existing `company_member_topic_access` policies, their expressions and their grants remain unchanged. No table schema, existing membership data, report authorization policy or answer authorization policy is changed by this migration.
+
+### Member listing with e-mails
+
+`get_company_members_with_emails(uuid)` remains SECURITY DEFINER and retains its existing signature, JSON result shape and ordering.
+
+Security contract:
+
+- The function uses a fixed empty `search_path` and schema-qualified relations.
+- `auth.uid()` is required.
+- The caller must be a member of the requested company.
+- Callers with EXECUTE privilege who have no identity, request an unknown or NULL company, or lack the required membership receive a uniform SQLSTATE 42501 authorization error.
+- PUBLIC and anon EXECUTE are revoked.
+- Authenticated and service_role retain EXECUTE; postgres remains the function owner.
+- There is no identity-less privileged bypass, including for service_role and postgres.
+
+Authorized members, including viewers, retain the existing same-company member-listing behavior.
+
+### Deployment and regression verification
+
+- Local PostgreSQL 17 verification: 218 dry-run assertions passed. Seven separate sensitivity variants failed at their targeted assertions as expected. The local CTA v2 implementation was a stand-in; the actual CTA function was exercised by the live dry-run.
+- Live Supabase pre-migration discovery: BASELINE.
+- Live rollback-only dry-run: PASSED.
+- Post-dry-run discovery: all 54 result rows identical to the initial BASELINE discovery.
+- Live migration committed successfully.
+- Post-migration discovery: HARDENED, zero DRIFT rows; eight rows changed as expected and the remaining 46 were identical.
+- The six recorded helper function definition checksums and all seven topic-access policy definitions remained identical.
+- All eight existing memberships were preserved.
+
+Application regression QA: six of six selected checks passed on the local application connected to live Supabase:
+
+1. Login and dashboard.
+2. Switching between existing companies.
+3. Opening an existing report.
+4. Navigation and progress counters.
+5. Saving and reloading an answer outside the concurrently developed B8 section.
+6. Settings → Members, including member e-mail visibility.
+
+The full membership-management UI workflows, including creating companies, inviting members and changing roles, were not browser-tested in this phase. Their database-level scenarios were exercised by the rollback-only dry-run.
+
+This hardening closes the identified direct membership self-enrollment, role-escalation, identity-rewrite and unrestricted member-listing paths. It does not certify the entire application as production-ready. Remaining limitations are recorded in `09_known_limits.md`, item 47.
 
 ---
 
