@@ -68,6 +68,7 @@ const {
   checkB8CountryEmployeesStorage,
   computeB8CountryAllocation,
   formatB8CountryExactValue,
+  isB8CountryEmployeesInputAvailable,
   isB8CountryRowEmpty,
   isB8CountryTableSaving,
   resolveB8CountryEmployeesCommit,
@@ -1031,4 +1032,68 @@ test('2B.2 client: one report-scoped projection for every Country N/A / Omit con
   );
   assert.doesNotMatch(producer, /setSavingById/);
   assert.match(producer, /const releaseTableSaving = beginB8CountryTableSaving\(setB8CountryTableSavingCounts, targetReportId\);[\s\S]*?try \{\n\s*\/\/ Queued behind[\s\S]*?await enqueueB8CountryOperation\(targetReportId,[\s\S]*?\} finally \{\n\s*releaseTableSaving\(\);\n\s*\}/);
+});
+
+// --- Phase 3A: countryless rows with an accepted count stay clearable ----------------
+
+test('3A: employee input availability from accepted values only', () => {
+  // No country, no accepted count: disabled.
+  assert.equal(isB8CountryEmployeesInputAvailable(row('ui-1', null, '', '')), false);
+  assert.equal(isB8CountryEmployeesInputAvailable(row('ui-1', 'inst', '', '')), false);
+  // No country, accepted positive count or accepted zero: enabled for clearing.
+  assert.equal(isB8CountryEmployeesInputAvailable(row('ui-1', 'inst', '', '30.3')), true);
+  assert.equal(isB8CountryEmployeesInputAvailable(row('ui-1', 'inst', '', '0')), true);
+  // Accepted or requested country: unchanged behaviour.
+  assert.equal(isB8CountryEmployeesInputAvailable(row('ui-1', 'inst', 'SK', '')), true);
+  assert.equal(isB8CountryEmployeesInputAvailable(row('ui-1', null, '', ''), 'CZ'), true);
+  assert.equal(isB8CountryEmployeesInputAvailable(row('ui-1', null, '', ''), '  '), false);
+});
+
+test('3A: an invalid or unsaved draft alone never unlocks an empty row', () => {
+  const t = makeTable([row('ui-1', null, '', '')]);
+  t.editEmployees('ui-1', '12');
+  t.state.feedback[t.draftKey('report-a', 'ui-1')] = { kind: 'invalid', message: 'x' };
+  assert.equal(isB8CountryEmployeesInputAvailable(t.state.rows[0]), false);
+});
+
+test('3A: clearing a countryless count uses the existing path; NULL persisted, instance removed, no replacement', async () => {
+  const t = makeTable([row('ui-1', 'inst-a', '', '30.3'), row('ui-2', 'inst-b', 'CZ', '70.2')]);
+  t.db.seed('inst-a', null, 30.3);
+  t.db.seed('inst-b', 'CZ', 70.2);
+  assert.equal(isB8CountryEmployeesInputAvailable(t.state.rows[0]), true);
+  t.editEmployees('ui-1', '');
+  await t.commitEmployees('ui-1', '');
+  assert.deepEqual(t.db.rpcCalls(), ['upsert:inst-a:null:null']);
+  assert.equal(t.db.instances.has('inst-a'), false);
+  // The row survives as the empty local placeholder (same UI identity, no instance).
+  assert.deepEqual(t.state.rows[0], row('ui-1', null, '', ''));
+  assert.ok(isB8CountryRowEmpty(t.state.rows[0]));
+  assert.equal(isB8CountryEmployeesInputAvailable(t.state.rows[0]), false);
+  // Committing the empty placeholder again sends nothing and creates no instance.
+  t.editEmployees('ui-1', '');
+  await t.commitEmployees('ui-1', '');
+  assert.deepEqual(t.db.rpcCalls(), ['upsert:inst-a:null:null']);
+  assert.ok(!t.db.calls.includes('create'));
+});
+
+test('3A: a new non-empty count without a country stays refused; locked table refuses clearing too', async () => {
+  const t = makeTable([row('ui-1', 'inst-a', '', '30.3')]);
+  t.db.seed('inst-a', null, 30.3);
+  t.editEmployees('ui-1', '5');
+  await t.commitEmployees('ui-1', '5');
+  assert.equal(t.state.feedback[t.draftKey('report-a', 'ui-1')].message, B8_COUNTRY_SELECT_FIRST_MESSAGE);
+  assert.deepEqual(t.db.calls, []);
+  assert.equal(t.state.rows[0].employees, '30.3');
+  t.state.locked = true;
+  t.editEmployees('ui-1', '');
+  await t.commitEmployees('ui-1', '');
+  assert.equal(t.state.feedback[t.draftKey('report-a', 'ui-1')].message, B8_COUNTRY_TABLE_LOCKED_MESSAGE);
+  assert.deepEqual(t.db.calls, []);
+});
+
+test('3A client: the employee input keeps the table-state and deletion conditions, tooltip only when unavailable', () => {
+  assert.match(clientSource, /const employeesInputAvailable = isB8CountryEmployeesInputAvailable\(row, pendingCountryCode\);/);
+  assert.match(clientSource, /disabled=\{countryTableLocked \|\| !employeesInputAvailable \|\| rowDeleting\}/);
+  assert.match(clientSource, /\{\(!countryTableLocked && !employeesInputAvailable\) \? \(\n\s*<div[^>]*>\n\s*Select a country first\./);
+  assert.doesNotMatch(clientSource, /rowHasCountry/);
 });

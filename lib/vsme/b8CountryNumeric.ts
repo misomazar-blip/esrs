@@ -148,6 +148,23 @@ export const isB8CountryRowEmpty = (row: B8CountryAcceptedRow): boolean => (
   !row.instanceId && normalizeCountryCode(row.countryCode) === '' && String(row.employees ?? '').trim() === ''
 );
 
+/**
+ * Phase 3A: availability of a row's Number of employees input (accepted
+ * values only, never a draft). With an accepted or requested country: as
+ * before. Without one, only while an accepted employee count exists (zero
+ * included), so a countryless partial row can still be cleared; a new
+ * non-empty count without a country stays refused by the commit itself.
+ * Table state and deletion conditions are applied by the caller.
+ */
+export const isB8CountryEmployeesInputAvailable = (
+  row: B8CountryAcceptedRow,
+  pendingCountryCode?: string | null,
+): boolean => (
+  normalizeCountryCode(row.countryCode) !== ''
+  || normalizeCountryCode(pendingCountryCode) !== ''
+  || String(row.employees ?? '').trim() !== ''
+);
+
 /** Rows after a confirmed deletion; an emptied table keeps one fresh placeholder. */
 export const b8CountryRowsAfterDelete = (
   rows: readonly B8CountryAcceptedRow[],

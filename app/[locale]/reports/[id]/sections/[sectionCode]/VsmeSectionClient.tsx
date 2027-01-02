@@ -48,6 +48,7 @@ import {
   beginB8CountryTableSaving,
   computeB8CountryAllocation,
   formatB8CountryExactValue,
+  isB8CountryEmployeesInputAvailable,
   isB8CountryRowEmpty,
   isB8CountryTableSaving,
   resolveB8CountryEmployeesCommit,
@@ -70,6 +71,13 @@ import {
   runB8TurnoverCommit,
 } from '@/lib/vsme/b8TurnoverNumeric';
 import type { B8TurnoverCommitResult, B8TurnoverField } from '@/lib/vsme/b8TurnoverNumeric';
+import {
+  b8CanonicalQuestionId,
+  b8StatusIcon,
+  b8StatusIconChainId,
+  b8StatusIconGroupFor,
+} from '@/lib/vsme/b8CompletionPresentation';
+import type { B8AcceptedPresentation, B8StatusIconGroup } from '@/lib/vsme/b8CompletionPresentation';
 import {
   B7_UNIT_CHANGE_FAILED_MESSAGE,
   B7_UNIT_CONFLICT_MESSAGE,
@@ -1714,6 +1722,18 @@ export default function VsmeSectionClient() {
     const key = operationCountKey(targetReportId, chainId);
     setB7IconOperationCounts((prev) => operationCountsAfter(prev, key, 1));
     const release = () => setB7IconOperationCounts((prev) => operationCountsAfter(prev, key, -1));
+    settled.then(release, release);
+    return settled;
+  }, []);
+  // B8 Phase 3A: presentation-only count of admitted, unsettled operations per
+  // report and B8 status-icon dependency group (Contract type, Gender,
+  // Turnover). The group's icons stay suppressed while it is non-zero;
+  // persistence never reads it.
+  const [b8IconOperationCounts, setB8IconOperationCounts] = useState<OperationCounts>({});
+  const trackB8IconOperation = useCallback(<T,>(targetReportId: string, group: B8StatusIconGroup, settled: Promise<T>): Promise<T> => {
+    const key = operationCountKey(targetReportId, b8StatusIconChainId(group));
+    setB8IconOperationCounts((prev) => operationCountsAfter(prev, key, 1));
+    const release = () => setB8IconOperationCounts((prev) => operationCountsAfter(prev, key, -1));
     settled.then(release, release);
     return settled;
   }, []);
@@ -9182,6 +9202,9 @@ export default function VsmeSectionClient() {
       }
       if (guardMessage && result.latest) setNumericFeedback(key, { kind: 'invalid', message: guardMessage });
     });
+    // B8 Phase 3A: the existing settlement, for presentation-only tracking
+    // (every other caller ignores it).
+    return done;
   };
   const renderNumericFeedback = (questionId: string) => {
     const feedback = getNumericFeedback(questionId);
@@ -9275,13 +9298,16 @@ export default function VsmeSectionClient() {
   const commitB8WorkforceNumericDraft = (questionId: string, answerType: string, rawText: string) => {
     if (!reportId || !(NumericCommitCoordinator.key(reportId, questionId) in numericDraftByKey)) return;
     const chainKey = b8WorkforceChainKeyFor(questionId);
-    commitNumericDraft(
+    const done = commitNumericDraft(
       questionId,
       answerType,
       rawText,
       (canonical) => b8WorkforceCommitGuard(questionId, canonical),
       { policy: B8_WORKFORCE_NUMERIC_POLICY, chainQuestionId: chainKey === questionId ? undefined : chainKey },
     );
+    // B8 Phase 3A: the group's icons stay suppressed until this commit
+    // (write, derived recalculation and CTA refresh) settles.
+    if (done) void trackB8IconOperationFor(reportId, questionId, done);
   };
   // Enter: the same resolver and policy as blur; invalid input shows the
   // field's feedback through commitB8WorkforceNumericDraft (which writes
@@ -9562,6 +9588,23 @@ export default function VsmeSectionClient() {
   // question chain, except B8 Male / Female / Other, which share the Gender
   // chain with their numeric commits (Phase 2A).
   const numericChainKeyFor = (questionId: string): string => b8WorkforceChainKeyFor(questionId);
+  // B8 Phase 3A: the status-icon dependency group of a question (null for
+  // every other question), and presentation-only tracking of its admitted
+  // operations (the operation itself is unchanged). Resolved from the
+  // catalogue (allQuestions) or, while that independent load is pending or
+  // failed, from the rendered section questions -- the same source the B8
+  // renderers register the migrated field from -- so a chain-admitted
+  // N/A / Omit action is never left untracked.
+  const b8StatusIconGroupForQuestionId = (questionId: string): B8StatusIconGroup | null => {
+    const matches = (candidate: VsmeQuestion) => String(candidate?.question_id ?? '') === questionId;
+    const question = allQuestions.find(matches) ?? sectionQuestions.find(matches);
+    if (!question) return null;
+    return b8StatusIconGroupFor([normalizeDatapointId(question.vsme_datapoint_id), normalizeDatapointId(question.code)]);
+  };
+  const trackB8IconOperationFor = <T,>(targetReportId: string, questionId: string, settled: Promise<T>): Promise<T> => {
+    const group = b8StatusIconGroupForQuestionId(questionId);
+    return group ? trackB8IconOperation(targetReportId, group, settled) : settled;
+  };
   // Phase 2C.1: the B8 EmployeeTurnoverRate question (report-scoped saving state).
   const isB8EmployeeTurnoverQuestionId = (questionId: string): boolean => {
     const question = allQuestions.find((candidate) => String(candidate?.question_id ?? '') === questionId);
@@ -9576,13 +9619,13 @@ export default function VsmeSectionClient() {
       // this report/question, as the latest toggle (current accepted state,
       // existing eligibility rules); the admitted run never re-admits.
       const admittedReportId = reportId;
-      await numericCommitCoordinator.enqueue(admittedReportId, numericChainKeyFor(questionId), async () => {
+      await trackB8IconOperationFor(admittedReportId, questionId, numericCommitCoordinator.enqueue(admittedReportId, numericChainKeyFor(questionId), async () => {
         if (reportIdRef.current !== admittedReportId) return;
         await toggleNARef.current?.(questionId, nextNa, true);
       }).catch((error: unknown) => {
         // The view unmounted before this action started: it never runs.
         if (!(error instanceof NumericCommitChainClosedError)) throw error;
-      });
+      }));
       return;
     }
     // Admitted (migrated) runs update this view, and run view follow-ups,
@@ -9941,13 +9984,13 @@ export default function VsmeSectionClient() {
     // P3A.1: same shared ordered chain as toggleNA (see sharesNumericCommitChain).
     if (!options?.admittedToNumericChain && sharesNumericCommitChain(questionId)) {
       const admittedReportId = reportId;
-      await numericCommitCoordinator.enqueue(admittedReportId, numericChainKeyFor(questionId), async () => {
+      await trackB8IconOperationFor(admittedReportId, questionId, numericCommitCoordinator.enqueue(admittedReportId, numericChainKeyFor(questionId), async () => {
         if (reportIdRef.current !== admittedReportId) return;
         await toggleSensitiveRef.current?.(questionId, nextSensitive, { ...options, admittedToNumericChain: true });
       }).catch((error: unknown) => {
         // The view unmounted before this action started: it never runs.
         if (!(error instanceof NumericCommitChainClosedError)) throw error;
-      });
+      }));
       return;
     }
     // Admitted (migrated) runs: report-scoped view updates (see toggleNA).
@@ -11544,6 +11587,73 @@ export default function VsmeSectionClient() {
       </>
     );
 
+    // --- B8 Phase 3A: authoritative status icons (xl and above) -----------
+    // The state comes only from the CTA completion_answer_states projection
+    // for this report and the canonical catalogue question id; it is
+    // suppressed (never replaced) while the identity is unresolved or
+    // ambiguous, the projection is unsafe, an operation of the icon's
+    // dependency group is pending or unsynchronized, or the published state
+    // disagrees with the accepted presentation. No Country icon (Phase 3B).
+    const b8IconQuestionIdFor = (datapointId: string) => b8CanonicalQuestionId(
+      allB8Questions.filter((q) => matchesB8Datapoint(q, datapointId)).map((q) => resolveB8QuestionId(q)),
+    );
+    const b8IconGroupSuppressed = (group: B8StatusIconGroup, feedbackIds: string[]): boolean => {
+      if (!reportId) return true;
+      if ((b8IconOperationCounts[operationCountKey(reportId, b8StatusIconChainId(group))] ?? 0) > 0) return true;
+      return feedbackIds.some((feedbackId) => feedbackId !== '' && getNumericFeedback(feedbackId)?.kind === 'sync');
+    };
+    const b8StatusIconFor = (
+      datapointId: string,
+      group: B8StatusIconGroup,
+      accepted: B8AcceptedPresentation,
+      feedbackIds: string[],
+      extraSuppression = false,
+    ): CtaCompletionAnswerState | null => {
+      const questionId = b8IconQuestionIdFor(datapointId);
+      if (!questionId) return null;
+      return b8StatusIcon({
+        authoritative: resolveCtaCompletionAnswerState(ctaCompletionProjection, reportId, 'B8', questionId),
+        accepted,
+        suppressed: extraSuppression || b8IconGroupSuppressed(group, feedbackIds),
+      });
+    };
+    const b8ContractFeedbackIds = [permanentQuestionId];
+    const b8GenderFeedbackIds = [maleQuestionId, femaleQuestionId, otherGenderQuestionId];
+    const b8TurnoverFeedbackIds = turnoverQuestionId
+      ? (['beginning', 'end', 'left'] as const).map((field) => b8TurnoverDraftId(turnoverQuestionId, field))
+      : [];
+    const temporaryLocalState = resolveAnswerState(temporaryQuestion, temporaryLocal);
+    const nonReportedLocalState = resolveAnswerState(nonReportedGenderQuestion, nonReportedGenderLocal);
+    const permanentStatusIcon = b8StatusIconFor(B8_PERMANENT_CONTRACT_EMPLOYEES_DATAPOINT_ID, 'contract',
+      { state: permanentState, valueShown: permanentNumeric !== null }, b8ContractFeedbackIds);
+    const temporaryStatusIcon = b8StatusIconFor(B8_TEMPORARY_CONTRACT_EMPLOYEES_DATAPOINT_ID, 'contract',
+      { state: temporaryLocalState, valueShown: parseQuestionNumeric(temporaryQuestion, temporaryLocal as LocalAnswer) !== null }, b8ContractFeedbackIds);
+    const maleStatusIcon = b8StatusIconFor(B8_MALE_EMPLOYEES_DATAPOINT_ID, 'gender',
+      { state: maleState, valueShown: maleNumeric !== null }, b8GenderFeedbackIds);
+    const femaleStatusIcon = b8StatusIconFor(B8_FEMALE_EMPLOYEES_DATAPOINT_ID, 'gender',
+      { state: femaleState, valueShown: femaleNumeric !== null }, b8GenderFeedbackIds);
+    const otherGenderStatusIcon = b8StatusIconFor(B8_OTHER_GENDER_EMPLOYEES_DATAPOINT_ID, 'gender',
+      { state: otherGenderState, valueShown: otherGenderNumeric !== null }, b8GenderFeedbackIds);
+    const nonReportedGenderStatusIcon = b8StatusIconFor(B8_NON_REPORTED_GENDER_EMPLOYEES_DATAPOINT_ID, 'gender',
+      { state: nonReportedLocalState, valueShown: parseQuestionNumeric(nonReportedGenderQuestion, nonReportedGenderLocal as LocalAnswer) !== null }, b8GenderFeedbackIds);
+    const turnoverStatusIcon = b8StatusIconFor(B8_EMPLOYEE_TURNOVER_RATE_DATAPOINT_ID, 'turnover',
+      { state: turnoverState, valueShown: turnoverRate !== null }, b8TurnoverFeedbackIds,
+      Boolean(reportId && turnoverQuestionId && b8TurnoverUnconfirmedByKey[NumericCommitCoordinator.key(reportId, turnoverQuestionId)]));
+    // Fixed 16px slot (kept when the icon is suppressed: no layout shift);
+    // xl and above only; informational, never a tab stop.
+    const renderB8StatusIconSlot = (status: CtaCompletionAnswerState | null) => (
+      <span className="hidden xl:flex xl:h-4 xl:w-4 xl:shrink-0 xl:items-center xl:justify-center">
+        {status ? <QuestionStatusIcon status={status} size={16} /> : null}
+      </span>
+    );
+    // Row label with its slot and a 6px gap at xl; below xl the label text only.
+    const renderB8RowLabel = (label: string, status: CtaCompletionAnswerState | null) => (
+      <span className="xl:flex xl:items-center xl:gap-1.5">
+        {renderB8StatusIconSlot(status)}
+        <span className="xl:min-w-0">{label}</span>
+      </span>
+    );
+
     // B8 desktop (xl): the official calculated disclosure (EmployeeTurnoverRate)
     // in the B3 Emissions intensity visual language -- "Calculated value"
     // indicator above a neutral card holding the title, the existing rate
@@ -11569,7 +11679,9 @@ export default function VsmeSectionClient() {
           <span>Calculated value</span>
         </div>
         <div role="group" aria-label="Employee turnover rate" className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md border border-gray-200 bg-[#F3F5F7] px-3 py-2.5">
-          <div className="min-w-0 flex-[1_1_0%]">
+          <div className="flex min-w-0 flex-[1_1_0%] items-start gap-1.5">
+            <span className="flex h-5 shrink-0 items-center">{renderB8StatusIconSlot(turnoverStatusIcon)}</span>
+            <div className="min-w-0 flex-1">
             <div className="text-sm font-medium leading-5 text-[#19201C]">Employee turnover rate</div>
             {turnoverState === 'omitted' ? (
               <div className="mt-1 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-medium leading-4 text-amber-700">
@@ -11584,6 +11696,7 @@ export default function VsmeSectionClient() {
                 {turnoverRate === null ? '—' : `${formatNumericDisplay(turnoverRate)}%`}
               </div>
             )}
+            </div>
           </div>
           <div className="relative ml-auto shrink-0" data-question-options-root>
             {renderTurnoverAnswerStateControls(turnoverQuestionId)}
@@ -11741,7 +11854,7 @@ export default function VsmeSectionClient() {
               </thead>
               <tbody>
                 <tr data-question-id={permanentQuestionId || undefined} onClick={() => permanentQuestionId && setActiveQuestionId(permanentQuestionId)} onFocusCapture={() => permanentQuestionId && setActiveQuestionId(permanentQuestionId)}>
-                  <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Permanent contract</td>
+                  <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">{renderB8RowLabel('Permanent contract', permanentStatusIcon)}</td>
                   <td className="px-3 py-2 border-b border-gray-200">
                     {permanentQuestion ? (
                       permanentState === 'omitted' ? (
@@ -11849,7 +11962,7 @@ export default function VsmeSectionClient() {
                 </tr>
 
                 <tr data-question-id={temporaryQuestionId || undefined} onClick={() => temporaryQuestionId && setActiveQuestionId(temporaryQuestionId)} onFocusCapture={() => temporaryQuestionId && setActiveQuestionId(temporaryQuestionId)}>
-                  <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Temporary contract</td>
+                  <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">{renderB8RowLabel('Temporary contract', temporaryStatusIcon)}</td>
                   {renderB8ReadOnlyValueCells(
                     temporaryQuestion
                       ? formatReadOnlyValue(temporaryQuestion, temporaryLocal as LocalAnswer)
@@ -11862,7 +11975,7 @@ export default function VsmeSectionClient() {
                 </tr>
 
                 <tr>
-                  <td className="px-3 py-2 border-b border-gray-200 text-sm font-semibold text-gray-900">Total employees</td>
+                  <td className="px-3 py-2 border-b border-gray-200 text-sm font-semibold text-gray-900">{renderB8RowLabel('Total employees', null)}</td>
                   {renderB8ReadOnlyValueCells(
                     b1TotalEmployeesQuestion
                       ? formatReadOnlyValue(b1TotalEmployeesQuestion)
@@ -11921,22 +12034,22 @@ export default function VsmeSectionClient() {
               </thead>
               <tbody>
                 <tr data-question-id={maleQuestionId || undefined} onClick={() => maleQuestionId && setActiveQuestionId(maleQuestionId)} onFocusCapture={() => maleQuestionId && setActiveQuestionId(maleQuestionId)}>
-                  <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Male</td>
+                  <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">{renderB8RowLabel('Male', maleStatusIcon)}</td>
                   {renderGenderEditableCells(maleQuestion, maleQuestionId, maleLocal, maleState)}
                 </tr>
 
                 <tr data-question-id={femaleQuestionId || undefined} onClick={() => femaleQuestionId && setActiveQuestionId(femaleQuestionId)} onFocusCapture={() => femaleQuestionId && setActiveQuestionId(femaleQuestionId)}>
-                  <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Female</td>
+                  <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">{renderB8RowLabel('Female', femaleStatusIcon)}</td>
                   {renderGenderEditableCells(femaleQuestion, femaleQuestionId, femaleLocal, femaleState)}
                 </tr>
 
                 <tr data-question-id={otherGenderQuestionId || undefined} onClick={() => otherGenderQuestionId && setActiveQuestionId(otherGenderQuestionId)} onFocusCapture={() => otherGenderQuestionId && setActiveQuestionId(otherGenderQuestionId)}>
-                  <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Other</td>
+                  <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">{renderB8RowLabel('Other', otherGenderStatusIcon)}</td>
                   {renderGenderEditableCells(otherGenderQuestion, otherGenderQuestionId, otherGenderLocal, otherGenderState)}
                 </tr>
 
                 <tr data-question-id={nonReportedGenderQuestionId || undefined} onClick={() => nonReportedGenderQuestionId && setActiveQuestionId(nonReportedGenderQuestionId)} onFocusCapture={() => nonReportedGenderQuestionId && setActiveQuestionId(nonReportedGenderQuestionId)}>
-                  <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Not reported</td>
+                  <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">{renderB8RowLabel('Not reported', nonReportedGenderStatusIcon)}</td>
                   {renderB8ReadOnlyValueCells(
                     nonReportedGenderQuestion
                       ? formatReadOnlyValue(nonReportedGenderQuestion, nonReportedGenderLocal as LocalAnswer)
@@ -11949,7 +12062,7 @@ export default function VsmeSectionClient() {
                 </tr>
 
                 <tr>
-                  <td className="px-3 py-2 border-b border-gray-200 text-sm font-semibold text-gray-900">Total employees</td>
+                  <td className="px-3 py-2 border-b border-gray-200 text-sm font-semibold text-gray-900">{renderB8RowLabel('Total employees', null)}</td>
                   {renderB8ReadOnlyValueCells(
                     b1TotalEmployeesQuestion
                       ? formatReadOnlyValue(b1TotalEmployeesQuestion)
@@ -12158,7 +12271,9 @@ export default function VsmeSectionClient() {
                         option.code === row.countryCode || option.code === pendingCountryCode || !usedCountriesInOtherRows.has(option.code)
                       ));
                       const rowDeleting = b8CountryDeletingRowIds[row.id] === true;
-                      const rowHasCountry = Boolean(row.countryCode || pendingCountryCode);
+                      // Phase 3A: accepted values decide (never a draft): a country
+                      // (accepted / requested) or an accepted count to clear.
+                      const employeesInputAvailable = isB8CountryEmployeesInputAvailable(row, pendingCountryCode);
                       const employeesDraftId = b8CountryEmployeesDraftId(row.id);
                       const employeesDraft = getNumericDraft(employeesDraftId);
                       const employeesFeedback = getNumericFeedback(employeesDraftId);
@@ -12200,9 +12315,9 @@ export default function VsmeSectionClient() {
                                 {...numericInputA11yProps(employeesDraftId)}
                                 className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] xl:h-9 xl:rounded-md xl:text-sm xl:tabular-nums"
                                 placeholder="0"
-                                disabled={countryTableLocked || !rowHasCountry || rowDeleting}
+                                disabled={countryTableLocked || !employeesInputAvailable || rowDeleting}
                               />
-                              {(!countryTableLocked && !rowHasCountry) ? (
+                              {(!countryTableLocked && !employeesInputAvailable) ? (
                                 <div className="pointer-events-none absolute bottom-full left-0 z-10 mb-1 hidden whitespace-nowrap rounded bg-gray-900 px-2 py-1 text-xs text-white group-hover:block">
                                   Select a country first.
                                 </div>
@@ -15459,6 +15574,8 @@ export default function VsmeSectionClient() {
       },
     });
     if (!done) return;
+    // B8 Phase 3A: the EmployeeTurnoverRate icon stays suppressed until this commit settles.
+    void trackB8IconOperation(targetReportId, 'turnover', done);
     setNumericFeedback(key, null);
     void done.then((result) => {
       if (!isTargetReportActive(targetReportId)) return;
