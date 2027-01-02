@@ -38,6 +38,24 @@ import {
 } from '@/lib/vsme/b8WorkforceNumeric';
 import type { B8RecalcOutcome } from '@/lib/vsme/b8WorkforceNumeric';
 import {
+  B8_COUNTRY_CHAIN_ID,
+  B8_COUNTRY_EMPLOYEES_POLICY,
+  B8_COUNTRY_SYNC_FAILED_MESSAGE,
+  b8CountryAllocationMessage,
+  b8CountryCodesInOtherRows,
+  b8CountryNumericSaveOutcome,
+  b8CountryRowsAfterDelete,
+  computeB8CountryAllocation,
+  formatB8CountryExactValue,
+  isB8CountryRowEmpty,
+  resolveB8CountryEmployeesCommit,
+  runB8CountryCountryChange,
+  runB8CountryEmployeesCommit,
+  runB8CountryRowDelete,
+  runB8CountryTableState,
+} from '@/lib/vsme/b8CountryNumeric';
+import type { B8CountryAcceptedRow, B8CountryRowIo, B8CountryRowValues, B8CountryWriteResult } from '@/lib/vsme/b8CountryNumeric';
+import {
   B7_UNIT_CHANGE_FAILED_MESSAGE,
   B7_UNIT_CONFLICT_MESSAGE,
   B7_UNIT_PENDING_MESSAGE,
@@ -1319,12 +1337,9 @@ type B1NaceRow = {
   code: string;
 };
 
-type B8CountryRow = {
-  id: string;
-  instanceId: string | null;
-  countryCode: string;
-  employees: string;
-};
+// Phase 2B.1: an ACCEPTED Country row (stable UI id, persisted instance or
+// null, accepted country code and employee count text); drafts are separate.
+type B8CountryRow = B8CountryAcceptedRow;
 
 type B8CountryOption = {
   code: string;
@@ -2514,7 +2529,35 @@ export default function VsmeSectionClient() {
   const [b5SavedByRowId, setB5SavedByRowId] = useState<Record<string, boolean>>({});
   const [b5OpenRowMenuId, setB5OpenRowMenuId] = useState<string | null>(null);
   const [b1NaceRows, setB1NaceRows] = useState<B1NaceRow[]>([]);
-  const [b8CountryRows, setB8CountryRows] = useState<B8CountryRow[]>([]);
+  // Phase 2B.1: ACCEPTED Country rows only (hydrated, or confirmed by a
+  // write); employee drafts live in numericDraftByKey. The ref changes
+  // synchronously with every update, so queued Country operations read the
+  // latest accepted row when they run (never a stale render closure).
+  const [b8CountryRows, setB8CountryRowsState] = useState<B8CountryRow[]>([]);
+  const b8CountryRowsRef = useRef<B8CountryRow[]>([]);
+  const setB8CountryRows = useCallback((update: B8CountryRow[] | ((prev: B8CountryRow[]) => B8CountryRow[])) => {
+    const next = typeof update === 'function' ? update(b8CountryRowsRef.current) : update;
+    b8CountryRowsRef.current = next;
+    setB8CountryRowsState(next);
+  }, []);
+  // Phase 2B.1: requested (not yet confirmed) country per row with a request
+  // sequence (only a row's latest request settles its selector text and
+  // feedback), rows being deleted, a Country synchronization failure (saved,
+  // not refreshed) per report, and the confirmed table state (N/A / Omitted)
+  // published by the B8 render, read by queued operations when they run.
+  const [b8CountryPendingCodeByRowId, setB8CountryPendingCodeByRowIdState] = useState<Record<string, string>>({});
+  const b8CountryPendingCodeRef = useRef<Record<string, string>>({});
+  const setB8CountryPendingCode = useCallback((rowId: string, code: string | null) => {
+    const next = { ...b8CountryPendingCodeRef.current };
+    if (code === null) delete next[rowId];
+    else next[rowId] = code;
+    b8CountryPendingCodeRef.current = next;
+    setB8CountryPendingCodeByRowIdState(next);
+  }, []);
+  const b8CountryRequestSeqRef = useRef<Record<string, number>>({});
+  const [b8CountryDeletingRowIds, setB8CountryDeletingRowIds] = useState<Record<string, boolean>>({});
+  const [b8CountrySyncErrorFor, setB8CountrySyncErrorFor] = useState<string | null>(null);
+  const b8CountryTableStateRef = useRef<{ reportId: string | null; locked: boolean }>({ reportId: null, locked: false });
   const [b8CountryLoading, setB8CountryLoading] = useState(false);
   const [b8CountryInputByRowId, setB8CountryInputByRowId] = useState<Record<string, string>>({});
   const [b8OpenCountryRowId, setB8OpenCountryRowId] = useState<string | null>(null);
@@ -2562,7 +2605,6 @@ export default function VsmeSectionClient() {
   const b7MaterialRowsHydratedRef = useRef(false);
   const b7CreateMaterialRowPromiseByRowIdRef = useRef<Record<string, Promise<string | null> | null>>({});
   const b8CountryRowsHydratedRef = useRef(false);
-  const b8CountryCreatePromiseByRowIdRef = useRef<Record<string, Promise<string | null> | null>>({});
   const b1NaceRowsHydratedRef = useRef(false);
   const b1NacePrefillDoneRef = useRef(false);
   const sitePrefillDoneRef = useRef(false);
@@ -2851,16 +2893,20 @@ export default function VsmeSectionClient() {
 
   useEffect(() => {
     b8CountryRowsHydratedRef.current = false;
-    b8CountryCreatePromiseByRowIdRef.current = {};
     setB8CountryRows([]);
     setB8CountryInputByRowId({});
+    b8CountryPendingCodeRef.current = {};
+    setB8CountryPendingCodeByRowIdState({});
+    b8CountryRequestSeqRef.current = {};
+    setB8CountryDeletingRowIds({});
+    setB8CountrySyncErrorFor(null);
     setB8OpenCountryRowId(null);
     setB8TypedCountryRowId(null);
     setB8CountryDropdownPos(null);
     setB8TurnoverDraftByQuestionId({});
     setB10PayGapDraftByQuestionId({});
     setB10CollectiveCoverageDraftByQuestionId({});
-  }, [normalizedSectionCode, reportId]);
+  }, [normalizedSectionCode, reportId, setB8CountryRows]);
 
   useEffect(() => {
     setB9HoursPerFteDraft('');
@@ -3355,270 +3401,75 @@ export default function VsmeSectionClient() {
     return '';
   }, [b8CountryOptions]);
 
-  const ensureB8CountryRowInstanceId = useCallback(async (rowId: string) => {
-    const inFlight = b8CountryCreatePromiseByRowIdRef.current[rowId];
-    if (inFlight) return await inFlight;
-
-    const createPromise = (async () => {
-      if (!reportId) return null;
-      const supabase = createSupabaseBrowserClient();
-      const { data: createdId, error: createError } = await supabase.rpc('create_b8_country_employment_instance', {
-        p_report_id: reportId,
-        p_country_code: null,
-      });
-      if (createError) throw createError;
-      const resolved = String(createdId ?? '').trim();
-      return resolved || null;
-    })();
-
-    b8CountryCreatePromiseByRowIdRef.current[rowId] = createPromise;
-    try {
-      return await createPromise;
-    } finally {
-      b8CountryCreatePromiseByRowIdRef.current[rowId] = null;
-    }
-  }, [reportId]);
-
-  // Re-reads DB truth for one B8 Country instance and syncs local row state
-  // to it. Used only when a compensating-rollback RPC call itself fails, so
-  // local state is not left pointing at an id in an unknown state.
-  const reconcileB8CountryRow = useCallback(async (rowId: string, instanceId: string) => {
-    if (!reportId) return;
-    try {
-      const supabase = createSupabaseBrowserClient();
-
-      const { data: instanceRows, error: instanceError } = await supabase
-        .from('report_repeatable_instance')
-        .select('id')
-        .eq('id', instanceId)
-        .eq('report_id', reportId)
-        .eq('section_code', 'B8')
-        .eq('group_code', B8_COUNTRY_EMPLOYMENT_GROUP_CODE);
-      if (instanceError) throw instanceError;
-
-      if (!instanceRows || instanceRows.length === 0) {
-        setB8CountryRows((prev) => prev.map((candidate) => (
-          candidate.id === rowId ? { ...candidate, instanceId: null, countryCode: '', employees: '' } : candidate
-        )));
-        setB8CountryInputByRowId((prev) => ({ ...prev, [rowId]: '' }));
-        return;
-      }
-
-      const { data: questionRows, error: questionError } = await supabase
-        .from('disclosure_question')
-        .select('id,vsme_datapoint_id,code')
-        .eq('section_code', 'B8')
-        .or([
-          'vsme_datapoint_id.eq.CountryOfEmploymentContractAxis',
-          'code.eq.CountryOfEmploymentContractAxis',
-          'vsme_datapoint_id.eq.NumberOfEmployeesForCountryOfEmploymentContract',
-          'code.eq.NumberOfEmployeesForCountryOfEmploymentContract',
-        ].join(','));
-      if (questionError) throw questionError;
-
-      let countryQuestionId = '';
-      let employeesQuestionId = '';
-      for (const questionRow of ((questionRows ?? []) as any[])) {
-        const id = String(questionRow?.id ?? '').trim();
-        if (!id) continue;
-        const datapointId = normalizeDatapointId(questionRow?.vsme_datapoint_id);
-        const questionCode = normalizeDatapointId(questionRow?.code);
-        if (!countryQuestionId && (datapointId === B8_COUNTRY_AXIS_DATAPOINT_ID || questionCode === B8_COUNTRY_AXIS_DATAPOINT_ID)) {
-          countryQuestionId = id;
-        }
-        if (!employeesQuestionId && (datapointId === B8_COUNTRY_EMPLOYEES_DATAPOINT_ID || questionCode === B8_COUNTRY_EMPLOYEES_DATAPOINT_ID)) {
-          employeesQuestionId = id;
-        }
-      }
-
-      let countryCode = '';
-      let employees = '';
-      const answerQuestionIds = [countryQuestionId, employeesQuestionId].filter(Boolean);
-      if (answerQuestionIds.length > 0) {
-        const { data: answerRows, error: answerError } = await supabase
-          .from('disclosure_answer')
-          .select('question_id,value_text,value_numeric')
-          .eq('report_id', reportId)
-          .eq('repeatable_instance_id', instanceId)
-          .in('question_id', answerQuestionIds);
-        if (answerError) throw answerError;
-
-        for (const answer of ((answerRows ?? []) as any[])) {
-          const questionId = String(answer?.question_id ?? '').trim();
-          if (questionId === countryQuestionId) {
-            countryCode = String(answer?.value_text ?? '').trim().toUpperCase();
-          }
-          if (questionId === employeesQuestionId) {
-            employees = answer?.value_numeric == null ? '' : String(answer.value_numeric);
-          }
-        }
-      }
-
-      setB8CountryRows((prev) => prev.map((candidate) => (
-        candidate.id === rowId ? { ...candidate, instanceId, countryCode, employees } : candidate
-      )));
-      setB8CountryInputByRowId((prev) => ({
-        ...prev,
-        [rowId]: countryCode ? `${getB8CountryLabel(countryCode)} (${countryCode})` : '',
-      }));
-    } catch {
-      // Best-effort: leave existing local state untouched rather than guessing.
-    }
-  }, [reportId, getB8CountryLabel]);
-
-  const persistB8CountryRow = useCallback(async (row: B8CountryRow) => {
-    if (!reportId) return;
-
-    const normalizedCountry = String(row.countryCode ?? '').trim().toUpperCase();
-    const employeesText = String(row.employees ?? '').trim();
-    const employeesNumeric = employeesText.length > 0 ? Number(employeesText) : null;
-    const rowErrorKey = `b8country:${row.id}`;
-
-    if (
-      normalizedCountry
-      && b8CountryRows.some((candidate) => (
-        candidate.id !== row.id && String(candidate.countryCode ?? '').trim().toUpperCase() === normalizedCountry
-      ))
-    ) {
-      setErrorById((prev) => ({ ...prev, [rowErrorKey]: 'This country is already added.' }));
-      return;
-    }
-
-    if (employeesText.length > 0 && (!Number.isFinite(employeesNumeric) || employeesNumeric === null || employeesNumeric < 0 || !Number.isInteger(employeesNumeric))) {
-      setErrorById((prev) => ({ ...prev, [rowErrorKey]: 'Number of employees must be a non-negative integer.' }));
-      return;
-    }
-
-    if (!normalizedCountry && employeesText.length === 0 && !row.instanceId) {
-      setErrorById((prev) => ({ ...prev, [rowErrorKey]: null }));
-      return;
-    }
-
-    // Captured before any await: a per-call, race-free fact about whether
-    // this call is responsible for creating-or-joining a fresh instance.
-    // Multiple concurrent callers can share the same create promise, so this
-    // is deliberately NOT "did I personally run the create RPC" -- it's
-    // "did my row start unpersisted" -- which is what determines whether a
-    // rollback attempt is appropriate on failure at all.
-    const resolvedViaCreateThisCall = !row.instanceId;
-    let resolvedInstanceId = row.instanceId;
-
-    setSavingById((prev) => ({ ...prev, [rowErrorKey]: true }));
-    setErrorById((prev) => ({ ...prev, [rowErrorKey]: null }));
-
+  // Phase 2B.1: authoritative read-back of one B8 Country instance (the
+  // previous reconcileB8CountryRow reads, unchanged), used only when a
+  // compensating-rollback outcome is unknown. 'gone' when the instance no
+  // longer exists; throws when the state cannot be read (never guessed).
+  const readBackB8CountryRow = useCallback(async (targetReportId: string, instanceId: string): Promise<B8CountryRowValues | 'gone'> => {
     const supabase = createSupabaseBrowserClient();
 
-    try {
-      if (!resolvedInstanceId) {
-        const createdInstanceId = await ensureB8CountryRowInstanceId(row.id);
-        if (!createdInstanceId) throw new Error('Failed to create B8 country instance.');
-        resolvedInstanceId = createdInstanceId;
-        setB8CountryRows((prev) => prev.map((candidate) => (
-          candidate.id === row.id ? { ...candidate, instanceId: createdInstanceId } : candidate
-        )));
+    const { data: instanceRows, error: instanceError } = await supabase
+      .from('report_repeatable_instance')
+      .select('id')
+      .eq('id', instanceId)
+      .eq('report_id', targetReportId)
+      .eq('section_code', 'B8')
+      .eq('group_code', B8_COUNTRY_EMPLOYMENT_GROUP_CODE);
+    if (instanceError) throw instanceError;
+    if (!instanceRows || instanceRows.length === 0) return 'gone';
+
+    const { data: questionRows, error: questionError } = await supabase
+      .from('disclosure_question')
+      .select('id,vsme_datapoint_id,code')
+      .eq('section_code', 'B8')
+      .or([
+        'vsme_datapoint_id.eq.CountryOfEmploymentContractAxis',
+        'code.eq.CountryOfEmploymentContractAxis',
+        'vsme_datapoint_id.eq.NumberOfEmployeesForCountryOfEmploymentContract',
+        'code.eq.NumberOfEmployeesForCountryOfEmploymentContract',
+      ].join(','));
+    if (questionError) throw questionError;
+
+    let countryQuestionId = '';
+    let employeesQuestionId = '';
+    for (const questionRow of ((questionRows ?? []) as any[])) {
+      const id = String(questionRow?.id ?? '').trim();
+      if (!id) continue;
+      const datapointId = normalizeDatapointId(questionRow?.vsme_datapoint_id);
+      const questionCode = normalizeDatapointId(questionRow?.code);
+      if (!countryQuestionId && (datapointId === B8_COUNTRY_AXIS_DATAPOINT_ID || questionCode === B8_COUNTRY_AXIS_DATAPOINT_ID)) {
+        countryQuestionId = id;
       }
+      if (!employeesQuestionId && (datapointId === B8_COUNTRY_EMPLOYEES_DATAPOINT_ID || questionCode === B8_COUNTRY_EMPLOYEES_DATAPOINT_ID)) {
+        employeesQuestionId = id;
+      }
+    }
 
-      const { data: survivingId, error: upsertError } = await supabase.rpc('upsert_b8_country_employment_row', {
-        p_report_id: reportId,
-        p_b8_repeatable_instance_id: resolvedInstanceId,
-        p_country_code: normalizedCountry || null,
-        p_employees_numeric: employeesNumeric,
-        p_clear_row: false,
-      });
+    let countryCode = '';
+    let employees = '';
+    const answerQuestionIds = [countryQuestionId, employeesQuestionId].filter(Boolean);
+    if (answerQuestionIds.length > 0) {
+      const { data: answerRows, error: answerError } = await supabase
+        .from('disclosure_answer')
+        .select('question_id,value_text,value_numeric')
+        .eq('report_id', targetReportId)
+        .eq('repeatable_instance_id', instanceId)
+        .in('question_id', answerQuestionIds);
+      if (answerError) throw answerError;
 
-      if (upsertError) throw upsertError;
-
-      const nextInstanceId = survivingId ? String(survivingId) : null;
-      setB8CountryRows((prev) => prev.map((candidate) => (
-        candidate.id === row.id ? { ...candidate, instanceId: nextInstanceId } : candidate
-      )));
-
-      setErrorById((prev) => ({ ...prev, [rowErrorKey]: null, [`b8country:${resolvedInstanceId}`]: null }));
-      await refreshCta();
-    } catch (error: any) {
-      if (resolvedViaCreateThisCall && resolvedInstanceId) {
-        const rollbackInstanceId = resolvedInstanceId;
-        try {
-          const { data: outcome, error: rollbackError } = await supabase.rpc(
-            'delete_b8_country_employment_instance_if_orphaned',
-            { p_report_id: reportId, p_b8_repeatable_instance_id: rollbackInstanceId },
-          );
-
-          if (rollbackError) {
-            // Uncertain: do not guess. Keep the known id and reconcile from DB.
-            setB8CountryRows((prev) => prev.map((candidate) => (
-              candidate.id === row.id ? { ...candidate, instanceId: rollbackInstanceId } : candidate
-            )));
-            void reconcileB8CountryRow(row.id, rollbackInstanceId);
-          } else if (outcome === 'retained') {
-            // A concurrent sibling call wrote real data to this same instance.
-            setB8CountryRows((prev) => prev.map((candidate) => (
-              candidate.id === row.id ? { ...candidate, instanceId: rollbackInstanceId } : candidate
-            )));
-          } else {
-            // 'deleted' or 'not_found' -- the id is dead either way.
-            setB8CountryRows((prev) => prev.map((candidate) => (
-              candidate.id === row.id ? { ...candidate, instanceId: null } : candidate
-            )));
-          }
-        } catch {
-          setB8CountryRows((prev) => prev.map((candidate) => (
-            candidate.id === row.id ? { ...candidate, instanceId: rollbackInstanceId } : candidate
-          )));
-          void reconcileB8CountryRow(row.id, rollbackInstanceId);
+      for (const answer of ((answerRows ?? []) as any[])) {
+        const questionId = String(answer?.question_id ?? '').trim();
+        if (questionId === countryQuestionId) {
+          countryCode = String(answer?.value_text ?? '').trim().toUpperCase();
+        }
+        if (questionId === employeesQuestionId) {
+          employees = answer?.value_numeric == null ? '' : String(answer.value_numeric);
         }
       }
-
-      setErrorById((prev) => ({
-        ...prev,
-        [rowErrorKey]: error?.message ?? 'Failed to save country allocation row.',
-      }));
-    } finally {
-      setSavingById((prev) => ({ ...prev, [rowErrorKey]: false }));
-    }
-  }, [b8CountryRows, ensureB8CountryRowInstanceId, reconcileB8CountryRow, refreshCta, reportId]);
-
-  const deleteB8CountryRow = useCallback(async (rowId: string) => {
-    const inFlightCreate = b8CountryCreatePromiseByRowIdRef.current[rowId];
-    if (inFlightCreate) {
-      await inFlightCreate.catch(() => null);
     }
 
-    const row = b8CountryRows.find((candidate) => candidate.id === rowId);
-    if (!row) return;
-
-    if (row.instanceId && reportId) {
-      const supabase = createSupabaseBrowserClient();
-      const { error: deleteError } = await supabase.rpc('delete_b8_country_employment_instance', {
-        p_report_id: reportId,
-        p_b8_repeatable_instance_id: row.instanceId,
-      });
-      if (deleteError) {
-        setErrorById((prev) => ({ ...prev, [`b8country:${row.id}`]: deleteError.message ?? 'Failed to delete row.' }));
-        return;
-      }
-      await refreshCta();
-    }
-
-    setB8CountryRows((prev) => {
-      const next = prev.filter((candidate) => candidate.id !== rowId);
-      return next.length > 0 ? next : [createEmptyB8CountryRow()];
-    });
-    setB8CountryInputByRowId((prev) => {
-      const next = { ...prev };
-      delete next[rowId];
-      return next;
-    });
-    setErrorById((prev) => ({ ...prev, [`b8country:${row.id}`]: null }));
-  }, [b8CountryRows, createEmptyB8CountryRow, refreshCta, reportId]);
-
-  const addB8CountryRow = useCallback(() => {
-    setB8CountryRows((prev) => {
-      const hasEmptyDraft = prev.some((row) => !row.instanceId && !String(row.countryCode ?? '').trim() && !String(row.employees ?? '').trim());
-      if (hasEmptyDraft) return prev;
-      return [...prev, createEmptyB8CountryRow()];
-    });
-  }, [createEmptyB8CountryRow]);
+    return { countryCode, employees };
+  }, []);
 
   useEffect(() => {
     if (normalizedSectionCode !== 'B8' || !reportId) return;
@@ -3741,7 +3592,9 @@ export default function VsmeSectionClient() {
           const axisCode = axisCodeMatch ? axisCodeMatch[1].toUpperCase() : '';
           const resolvedCountryCode = values.countryCode || axisCode;
           return {
-            id: instanceId,
+            // Phase 2B.1: a fresh UI identity per hydration, independent of
+            // the database instance id (which may change or become null).
+            id: `b8-country-${crypto.randomUUID()}`,
             instanceId,
             countryCode: resolvedCountryCode,
             employees: values.employees,
@@ -3779,7 +3632,7 @@ export default function VsmeSectionClient() {
     return () => {
       cancelled = true;
     };
-  }, [createEmptyB8CountryRow, getB8CountryLabel, normalizedSectionCode, reportId, sectionQuestions]);
+  }, [createEmptyB8CountryRow, getB8CountryLabel, normalizedSectionCode, reportId, sectionQuestions, setB8CountryRows]);
 
   useEffect(() => {
     if (!b7OpenWasteTypeRowId) {
@@ -10266,12 +10119,28 @@ export default function VsmeSectionClient() {
   };
   toggleSensitiveRef.current = toggleSensitive;
 
+  // Phase 2B.1: every Country table mutation (employee commits, country
+  // changes, lazy instance creation, row deletion, table-level N/A / Omit)
+  // runs on ONE ordered chain per report. An operation starts only while its
+  // report is still active; closing the chain (unmount) cancels operations
+  // that have not started.
+  const enqueueB8CountryOperation = useCallback((targetReportId: string, operation: () => Promise<void>): Promise<void> => (
+    numericCommitCoordinator.enqueue(targetReportId, B8_COUNTRY_CHAIN_ID, async () => {
+      if (reportIdRef.current !== targetReportId) return;
+      await operation();
+    }).catch((error: unknown) => {
+      if (!(error instanceof NumericCommitChainClosedError)) console.error('B8 Country operation failed', error);
+    })
+  ), [numericCommitCoordinator]);
+
   const setB8CountryEmploymentTableState = useCallback(async (
     questionId: string,
     nextNa: boolean,
     nextOmitted: boolean,
   ) => {
     if (!reportId) return;
+    const targetReportId = reportId;
+    const isTargetReportActive = () => reportIdRef.current === targetReportId;
 
     if (nextNa || nextOmitted) {
       const targetQuestion = (allQuestions as any[]).find(
@@ -10294,66 +10163,85 @@ export default function VsmeSectionClient() {
     setSavingById((prev) => ({ ...prev, [questionId]: true }));
     setErrorById((prev) => ({ ...prev, [questionId]: null, b8country_table: null }));
 
-    try {
-      const supabase = createSupabaseBrowserClient();
-      const { data: rpcData, error: rpcError } = await supabase.rpc('set_b8_country_employment_table_state', {
-        p_report_id: reportId,
-        p_set_na: nextNa,
-        p_set_omitted: nextOmitted,
-      });
+    // Queued behind every earlier Country operation of this report, so a
+    // pending row write runs (and is refused) in request order.
+    await enqueueB8CountryOperation(targetReportId, async () => {
+      const result = await runB8CountryTableState({
+        write: async () => {
+          const supabase = createSupabaseBrowserClient();
+          const { data: rpcData, error: rpcError } = await supabase.rpc('set_b8_country_employment_table_state', {
+            p_report_id: targetReportId,
+            p_set_na: nextNa,
+            p_set_omitted: nextOmitted,
+          });
 
-      console.log('[B8 DEBUG] set_b8_country_employment_table_state rpc response', {
-        questionId,
-        nextNa,
-        nextOmitted,
-        rpcData,
-        rpcError,
-      });
+          console.log('[B8 DEBUG] set_b8_country_employment_table_state rpc response', {
+            questionId,
+            nextNa,
+            nextOmitted,
+            rpcData,
+            rpcError,
+          });
 
-      if (rpcError) throw rpcError;
+          if (rpcError) throw rpcError;
+          if (!isTargetReportActive()) return;
 
-      setAnswersById((prev) => ({
-        ...prev,
-        [questionId]: {
-          ...(prev[questionId] ?? {}),
-          na: nextNa,
-          omitted_sensitive: nextOmitted,
+          // Confirmed table state for operations queued behind this one.
+          b8CountryTableStateRef.current = { reportId: targetReportId, locked: nextNa || nextOmitted };
+
+          setAnswersById((prev) => ({
+            ...prev,
+            [questionId]: {
+              ...(prev[questionId] ?? {}),
+              na: nextNa,
+              omitted_sensitive: nextOmitted,
+            },
+          }));
+
+          setAllQuestions((prev) => prev.map((q: any) => {
+            if (String(q?.question_id ?? '') !== questionId) return q;
+            const nextJson = { ...((q?.value_jsonb ?? {}) as Record<string, any>) };
+            delete nextJson.na;
+            delete nextJson.omitted_sensitive;
+            if (nextNa) nextJson.na = true;
+            if (nextOmitted) nextJson.omitted_sensitive = true;
+            return {
+              ...q,
+              value_jsonb: Object.keys(nextJson).length > 0 ? nextJson : {},
+            };
+          }));
         },
-      }));
+        refresh: () => refreshCta(targetReportId),
+        // The summary is persisted for the originating report; its local view
+        // update is applied only while that report is still active (the
+        // existing runOmittedSummarySync guard, as in B7 Waste / Materials).
+        syncSummary: () => syncOmittedSensitiveSummary(isTargetReportActive),
+      });
+      if (!isTargetReportActive()) return;
 
-      setAllQuestions((prev) => prev.map((q: any) => {
-        if (String(q?.question_id ?? '') !== questionId) return q;
-        const nextJson = { ...((q?.value_jsonb ?? {}) as Record<string, any>) };
-        delete nextJson.na;
-        delete nextJson.omitted_sensitive;
-        if (nextNa) nextJson.na = true;
-        if (nextOmitted) nextJson.omitted_sensitive = true;
-        return {
-          ...q,
-          value_jsonb: Object.keys(nextJson).length > 0 ? nextJson : {},
-        };
-      }));
+      if (result.kind === 'saved') {
+        // A failed CTA / omitted-summary refresh is "saved, not synchronized".
+        setB8CountrySyncErrorFor(result.syncFailed ? targetReportId : null);
+        setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
+        setOpenQuestionOptionsId((current) => (current === questionId ? null : current));
+        return;
+      }
 
-      await refreshCta();
-      await syncOmittedSensitiveSummary();
-      setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
-      setOpenQuestionOptionsId((current) => (current === questionId ? null : current));
-    } catch (error: any) {
       console.error('[B8 DEBUG] set_b8_country_employment_table_state rpc failed', {
         questionId,
         nextNa,
         nextOmitted,
-        error,
+        error: result.message,
       });
       setErrorById((prev) => ({
         ...prev,
-        [questionId]: error?.message ?? 'Failed to update table state.',
-        b8country_table: error?.message ?? 'Failed to update table state.',
+        [questionId]: result.message,
+        b8country_table: result.message,
       }));
-    } finally {
-      setSavingById((prev) => ({ ...prev, [questionId]: false }));
-    }
-  }, [allQuestions, refreshCta, reportId, syncOmittedSensitiveSummary]);
+    });
+
+    if (isTargetReportActive()) setSavingById((prev) => ({ ...prev, [questionId]: false }));
+  }, [allQuestions, enqueueB8CountryOperation, refreshCta, reportId, syncOmittedSensitiveSummary]);
 
   const resolveB8CountryTableCarrierQuestionId = useCallback(async () => {
     const target = B8_COUNTRY_TABLE_CARRIER_DATAPOINT_ID;
@@ -11042,22 +10930,278 @@ export default function VsmeSectionClient() {
       ? Math.abs((totalEmployeesNumeric as number) - (turnoverConsistencyComparableValue as number)) < 1e-9
       : null;
 
-    const allocatedEmployees = b8CountryRows.reduce((sum, row) => {
-      const parsed = Number(String(row.employees ?? '').trim());
-      return Number.isFinite(parsed) ? (sum + parsed) : sum;
-    }, 0);
+    // Phase 2B.1: exact allocation of ACCEPTED rows with both a country and an
+    // employee count (drafts, invalid drafts, countryless partial rows and
+    // deleted rows never count); one calculation for desktop and below xl.
+    const b8CountryAllocation = computeB8CountryAllocation(b8CountryRows, totalEmployeesNumeric);
+    const allocationState = b8CountryAllocation.state;
+    const allocationMessage = b8CountryAllocationMessage(b8CountryAllocation);
 
-    const allocationDelta = totalEmployeesNumeric !== null
-      ? (totalEmployeesNumeric - allocatedEmployees)
-      : null;
+    // --- Phase 2B.1 B8 Country: ordered persistence -------------------------
+    // One report-scoped chain (enqueueB8CountryOperation) for employee
+    // commits, country changes, lazy creation and row deletion (and the
+    // table-level N/A / Omit in setB8CountryEmploymentTableState). Each
+    // operation reads the latest ACCEPTED row by its stable UI id when it
+    // RUNS: upsert_b8_country_employment_row writes the country AND the
+    // employee count, so the counterpart always comes from the accepted row,
+    // never from a draft. Settlements of another report are discarded.
+    // Confirmed table state of THIS report for queued operations (a state of
+    // another report is unknown and blocks writes).
+    b8CountryTableStateRef.current = {
+      reportId: reportId ?? null,
+      locked: countryTableCarrierState === 'na' || countryTableCarrierState === 'omitted',
+    };
+    const isB8CountryReportActive = (targetReportId: string) => reportIdRef.current === targetReportId;
+    const b8CountryTableLockedFor = (targetReportId: string) => (
+      b8CountryTableStateRef.current.reportId !== targetReportId || b8CountryTableStateRef.current.locked
+    );
+    const latestB8CountryRow = (rowId: string) => b8CountryRowsRef.current.find((candidate) => candidate.id === rowId) ?? null;
+    const b8CountryEmployeesDraftId = (rowId: string) => `b8country:${rowId}:employees`;
+    const b8CountryRowErrorKey = (rowId: string) => `b8country:${rowId}`;
+    const b8CountryDisplayText = (code: string) => (code ? `${getB8CountryLabel(code)} (${code})` : '');
+    const b8CountryRowIoFor = (targetReportId: string): B8CountryRowIo => {
+      const supabase = createSupabaseBrowserClient();
+      return {
+        create: async () => {
+          const { data: createdId, error: createError } = await supabase.rpc('create_b8_country_employment_instance', {
+            p_report_id: targetReportId,
+            p_country_code: null,
+          });
+          if (createError) throw createError;
+          return String(createdId ?? '').trim() || null;
+        },
+        upsert: async (instanceId, countryCode, employees) => {
+          const { data: survivingId, error: upsertError } = await supabase.rpc('upsert_b8_country_employment_row', {
+            p_report_id: targetReportId,
+            p_b8_repeatable_instance_id: instanceId,
+            p_country_code: countryCode,
+            p_employees_numeric: employees,
+            p_clear_row: false,
+          });
+          if (upsertError) throw upsertError;
+          return survivingId ? String(survivingId) : null;
+        },
+        deleteIfOrphaned: async (instanceId) => {
+          const { data: outcome, error: rollbackError } = await supabase.rpc(
+            'delete_b8_country_employment_instance_if_orphaned',
+            { p_report_id: targetReportId, p_b8_repeatable_instance_id: instanceId },
+          );
+          if (rollbackError) throw rollbackError;
+          return String(outcome ?? '');
+        },
+        readBack: (instanceId) => readBackB8CountryRow(targetReportId, instanceId),
+        refresh: () => refreshCta(targetReportId),
+      };
+    };
+    // The selector shows the accepted country unless a request of the row is pending.
+    const settleB8CountrySelectorText = (rowId: string) => {
+      if (rowId in b8CountryPendingCodeRef.current) return;
+      const row = latestB8CountryRow(rowId);
+      if (!row) return;
+      setB8CountryInputByRowId((prev) => ({ ...prev, [rowId]: b8CountryDisplayText(row.countryCode) }));
+    };
+    // A confirmed (or reconciled) row state becomes the accepted row, also
+    // when a newer draft of the row already exists. An employee commit reports
+    // its own synchronization failure on the field (shared settlement), so it
+    // only clears the table-level marker.
+    const applyB8CountryWriteResult = (
+      targetReportId: string,
+      rowId: string,
+      result: B8CountryWriteResult,
+      syncFeedback: 'table' | 'field' = 'table',
+    ) => {
+      if (!isB8CountryReportActive(targetReportId)) return;
+      const patch = result.kind === 'saved' || result.kind === 'local' || result.kind === 'not_saved' ? result.patch : null;
+      if (patch) {
+        setB8CountryRows((prev) => prev.map((candidate) => (candidate.id === rowId ? { ...candidate, ...patch } : candidate)));
+        if (patch.countryCode !== undefined) settleB8CountrySelectorText(rowId);
+      }
+      if (result.kind === 'saved') {
+        if (!result.syncFailed) setB8CountrySyncErrorFor(null);
+        else if (syncFeedback === 'table') setB8CountrySyncErrorFor(targetReportId);
+      }
+    };
+    const dropB8CountryDraft = (key: string) => {
+      setNumericDraftByKey((prev) => {
+        if (!(key in prev)) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    };
 
-    const allocationState = allocationDelta === null
-      ? 'missing'
-      : allocationDelta === 0
-        ? 'match'
-        : allocationDelta > 0
-          ? 'under'
-          : 'over';
+    // Number of employees: blur / Enter commit of the shared numeric draft.
+    // Focus and blur without an edit commits nothing; invalid input keeps its
+    // draft and feedback and writes, creates and refreshes nothing.
+    const commitB8CountryEmployees = (rowId: string, rawText: string) => {
+      if (!reportId) return;
+      const targetReportId = reportId;
+      const draftId = b8CountryEmployeesDraftId(rowId);
+      const key = NumericCommitCoordinator.key(targetReportId, draftId);
+      if (!(key in numericDraftByKey)) return;
+      const row = latestB8CountryRow(rowId);
+      if (!row) return;
+      const resolution = resolveB8CountryEmployeesCommit(rawText, row.employees);
+      if (resolution.kind === 'invalid') {
+        setNumericFeedback(key, { kind: 'invalid', message: resolution.message });
+        return;
+      }
+      let settledResult: B8CountryWriteResult | null = null;
+      const { done } = numericCommitCoordinator.commit({
+        reportId: targetReportId,
+        questionId: draftId,
+        chainQuestionId: B8_COUNTRY_CHAIN_ID,
+        rawText,
+        acceptedText: row.employees,
+        policy: B8_COUNTRY_EMPLOYEES_POLICY,
+        directAdmission: false,
+        isReportActive: isB8CountryReportActive,
+        write: async (canonical) => {
+          const result = await runB8CountryEmployeesCommit({
+            row: latestB8CountryRow(rowId),
+            canonical,
+            tableLocked: b8CountryTableLockedFor(targetReportId),
+            rows: b8CountryRowsRef.current,
+            io: b8CountryRowIoFor(targetReportId),
+          });
+          settledResult = result;
+          applyB8CountryWriteResult(targetReportId, rowId, result, 'field');
+          return b8CountryNumericSaveOutcome(result);
+        },
+      });
+      if (!done) return;
+      setNumericFeedback(key, null);
+      void done.then((result) => {
+        if (!isB8CountryReportActive(targetReportId)) return;
+        const settlement = planNumericCommitSettlement(result);
+        if (settlement.clearDraft) dropB8CountryDraft(key);
+        // A newer draft of this field owns its own feedback.
+        if (!result.latest) return;
+        const settled = settledResult as B8CountryWriteResult | null;
+        if (settlement.feedback === 'sync') setNumericFeedback(key, { kind: 'sync', message: NUMERIC_SYNC_FAILED_MESSAGE });
+        else if (settled && (settled.kind === 'refused' || settled.kind === 'not_saved')) {
+          setNumericFeedback(key, { kind: 'invalid', message: settled.message });
+        }
+      });
+    };
+    // Shared Enter confirmation: the same resolution as the blur commit; a
+    // valid / empty / unchanged value leaves through the real blur.
+    const confirmB8CountryEmployeesOnEnter = (rowId: string, rawText: string): NumericEnterDecision => {
+      if (!reportId || !(NumericCommitCoordinator.key(reportId, b8CountryEmployeesDraftId(rowId)) in numericDraftByKey)) return 'commit';
+      return numericEnterDecision(
+        resolveB8CountryEmployeesCommit(rawText, latestB8CountryRow(rowId)?.employees ?? ''),
+        () => commitB8CountryEmployees(rowId, rawText),
+      );
+    };
+
+    // Country selection / change / clear (the shared selector's commit). An
+    // unchanged country writes nothing; the accepted employee count (never a
+    // draft) is written with it.
+    const requestB8CountryChange = (rowId: string, nextCode: string) => {
+      if (!reportId) return;
+      const targetReportId = reportId;
+      const code = String(nextCode ?? '').trim().toUpperCase();
+      const row = latestB8CountryRow(rowId);
+      if (!row) return;
+      if (!(rowId in b8CountryPendingCodeRef.current) && code === String(row.countryCode ?? '').trim().toUpperCase()) return;
+      const seq = (b8CountryRequestSeqRef.current[rowId] ?? 0) + 1;
+      b8CountryRequestSeqRef.current[rowId] = seq;
+      setB8CountryPendingCode(rowId, code);
+      setErrorById((prev) => ({ ...prev, [b8CountryRowErrorKey(rowId)]: null }));
+      void enqueueB8CountryOperation(targetReportId, async () => {
+        const result = await runB8CountryCountryChange({
+          row: latestB8CountryRow(rowId),
+          countryCode: code,
+          tableLocked: b8CountryTableLockedFor(targetReportId),
+          rows: b8CountryRowsRef.current,
+          io: b8CountryRowIoFor(targetReportId),
+        });
+        if (!isB8CountryReportActive(targetReportId)) return;
+        const isLatestRequest = b8CountryRequestSeqRef.current[rowId] === seq;
+        if (isLatestRequest) setB8CountryPendingCode(rowId, null);
+        applyB8CountryWriteResult(targetReportId, rowId, result);
+        if (!isLatestRequest) return;
+        settleB8CountrySelectorText(rowId);
+        if (result.kind === 'refused' || result.kind === 'not_saved') {
+          setErrorById((prev) => ({ ...prev, [b8CountryRowErrorKey(rowId)]: result.message }));
+        }
+      });
+    };
+
+    // Explicit Delete row, in order: an earlier pending write of the row runs
+    // first; a later operation of the deleted row finds no row and sends nothing.
+    const requestB8CountryRowDelete = (rowId: string) => {
+      if (!reportId) return;
+      const targetReportId = reportId;
+      if (b8CountryDeletingRowIds[rowId]) return;
+      setB8CountryDeletingRowIds((prev) => ({ ...prev, [rowId]: true }));
+      setErrorById((prev) => ({ ...prev, [b8CountryRowErrorKey(rowId)]: null }));
+      void enqueueB8CountryOperation(targetReportId, async () => {
+        const supabase = createSupabaseBrowserClient();
+        const result = await runB8CountryRowDelete({
+          row: latestB8CountryRow(rowId),
+          tableLocked: b8CountryTableLockedFor(targetReportId),
+          io: {
+            deleteInstance: async (instanceId) => {
+              const { error: deleteError } = await supabase.rpc('delete_b8_country_employment_instance', {
+                p_report_id: targetReportId,
+                p_b8_repeatable_instance_id: instanceId,
+              });
+              if (deleteError) throw deleteError;
+            },
+            refresh: () => refreshCta(targetReportId),
+          },
+        });
+        if (!isB8CountryReportActive(targetReportId)) return;
+        setB8CountryDeletingRowIds((prev) => {
+          const next = { ...prev };
+          delete next[rowId];
+          return next;
+        });
+        if (result.kind === 'deleted') {
+          setB8CountryRows((prev) => b8CountryRowsAfterDelete(prev, rowId, createEmptyB8CountryRow));
+          setB8CountryPendingCode(rowId, null);
+          setB8CountryInputByRowId((prev) => {
+            const next = { ...prev };
+            delete next[rowId];
+            return next;
+          });
+          const employeesKey = NumericCommitCoordinator.key(targetReportId, b8CountryEmployeesDraftId(rowId));
+          dropB8CountryDraft(employeesKey);
+          setNumericFeedback(employeesKey, null);
+          setErrorById((prev) => ({ ...prev, [b8CountryRowErrorKey(rowId)]: null }));
+          if (result.persisted) setB8CountrySyncErrorFor(result.syncFailed ? targetReportId : null);
+          return;
+        }
+        if (result.kind === 'refused' || result.kind === 'not_saved') {
+          setErrorById((prev) => ({ ...prev, [b8CountryRowErrorKey(rowId)]: result.message }));
+        }
+      });
+    };
+
+    // Add country: at most one empty local placeholder (nothing persisted,
+    // accepted, requested or drafted).
+    const addB8CountryRow = () => {
+      const hasEmptyPlaceholder = b8CountryRowsRef.current.some((row) => (
+        isB8CountryRowEmpty(row)
+        && !(row.id in b8CountryPendingCodeRef.current)
+        && !(reportId && NumericCommitCoordinator.key(reportId, b8CountryEmployeesDraftId(row.id)) in numericDraftByKey)
+      ));
+      if (hasEmptyPlaceholder) return;
+      setB8CountryRows((prev) => [...prev, createEmptyB8CountryRow()]);
+    };
+
+    // Table-level feedback, also shown while the table is N/A or Omitted.
+    const renderB8CountryTableFeedback = () => (
+      <>
+        {errorById.b8country_table ? (
+          <div className="px-3 pt-1 text-xs text-red-600">{errorById.b8country_table}</div>
+        ) : null}
+        {reportId && b8CountrySyncErrorFor === reportId ? (
+          <div role="status" className="px-3 pt-1 text-xs text-amber-700">{B8_COUNTRY_SYNC_FAILED_MESSAGE}</div>
+        ) : null}
+      </>
+    );
 
     const formatReadOnlyValue = (
       question: any,
@@ -11993,12 +12137,14 @@ export default function VsmeSectionClient() {
               <div className="h-8 flex items-center rounded border border-amber-200 bg-amber-50 px-2.5 text-xs font-medium text-amber-700">
                 {countryTableOmittedDisplayText}
               </div>
+              {renderB8CountryTableFeedback()}
             </div>
           ) : countryTableCarrierState === 'na' ? (
             <div className="px-1 py-2">
               <div className="h-8 flex items-center rounded border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700">
                 {countryTableNaDisplayText}
               </div>
+              {renderB8CountryTableFeedback()}
             </div>
           ) : (
             <>
@@ -12018,16 +12164,18 @@ export default function VsmeSectionClient() {
                   </thead>
                   <tbody>
                     {b8CountryRows.map((row) => {
-                      const rowErrorKey = `b8country:${row.id}`;
-                      const usedCountriesInOtherRows = new Set(
-                        b8CountryRows
-                          .filter((candidate) => candidate.id !== row.id)
-                          .map((candidate) => String(candidate.countryCode ?? '').trim().toUpperCase())
-                          .filter(Boolean),
-                      );
+                      const rowErrorKey = b8CountryRowErrorKey(row.id);
+                      // Phase 2B.1: accepted and requested countries of the other rows.
+                      const pendingCountryCode = b8CountryPendingCodeByRowId[row.id];
+                      const usedCountriesInOtherRows = b8CountryCodesInOtherRows(b8CountryRows, row.id, b8CountryPendingCodeByRowId);
                       const availableCountries = b8CountryOptions.filter((option) => (
-                        option.code === row.countryCode || !usedCountriesInOtherRows.has(option.code)
+                        option.code === row.countryCode || option.code === pendingCountryCode || !usedCountriesInOtherRows.has(option.code)
                       ));
+                      const rowDeleting = b8CountryDeletingRowIds[row.id] === true;
+                      const rowHasCountry = Boolean(row.countryCode || pendingCountryCode);
+                      const employeesDraftId = b8CountryEmployeesDraftId(row.id);
+                      const employeesDraft = getNumericDraft(employeesDraftId);
+                      const employeesFeedback = getNumericFeedback(employeesDraftId);
 
                       return (
                         <tr key={row.id}>
@@ -12037,16 +12185,12 @@ export default function VsmeSectionClient() {
                                 fieldKey: row.id,
                                 currentCode: row.countryCode,
                                 availableOptions: availableCountries,
-                                disabled: countryTableLocked,
+                                disabled: countryTableLocked || rowDeleting,
                                 inputClassName: 'h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] xl:h-9 xl:rounded-md xl:text-sm',
                                 errorKey: rowErrorKey,
                                 validateResolvedCode: (resolvedCode) => (usedCountriesInOtherRows.has(resolvedCode) ? 'This country is already added.' : null),
                                 onCommitCode: (nextCode) => {
-                                  const updatedRow: B8CountryRow = { ...row, countryCode: nextCode };
-                                  setB8CountryRows((prev) => prev.map((candidate) => (
-                                    candidate.id === row.id ? updatedRow : candidate
-                                  )));
-                                  void persistB8CountryRow(updatedRow);
+                                  requestB8CountryChange(row.id, nextCode);
                                 },
                               })}
                             </div>
@@ -12054,35 +12198,33 @@ export default function VsmeSectionClient() {
 
                           <td className="px-3 py-2 border-b border-gray-200 align-top">
                             <div className="relative group">
+                              {/* Phase 2B.1: accepted value or its draft (shared numeric
+                                  draft, lossless blurred display, shared Enter confirmation). */}
                               <FormattedNumberInput
+                                inputMode="decimal"
                                 min={0}
-                                step="1"
-                                value={row.employees}
-                                onChange={(e) => {
-                                  const next = e.target.value;
-                                  setB8CountryRows((prev) => prev.map((candidate) => (
-                                    candidate.id === row.id ? { ...candidate, employees: next } : candidate
-                                  )));
-                                }}
-                                onBlur={(e) => {
-                                  const updatedRow: B8CountryRow = { ...row, employees: e.target.value };
-                                  setB8CountryRows((prev) => prev.map((candidate) => (
-                                    candidate.id === row.id ? updatedRow : candidate
-                                  )));
-                                  void persistB8CountryRow(updatedRow);
-                                }}
+                                step="any"
+                                value={employeesDraft !== undefined ? employeesDraft : row.employees}
+                                onChange={(e) => editNumericDraft(employeesDraftId, e.target.value)}
+                                onBlur={(e) => commitB8CountryEmployees(row.id, e.target.value)}
+                                enterConfirm={(raw) => confirmB8CountryEmployeesOnEnter(row.id, raw)}
+                                losslessDisplay
+                                formatWhenBlurred={employeesFeedback?.kind !== 'invalid'}
+                                aria-label="Number of employees"
+                                {...numericInputA11yProps(employeesDraftId)}
                                 className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] xl:h-9 xl:rounded-md xl:text-sm xl:tabular-nums"
                                 placeholder="0"
-                                disabled={countryTableLocked || !row.countryCode}
+                                disabled={countryTableLocked || !rowHasCountry || rowDeleting}
                               />
-                              {(!countryTableLocked && !row.countryCode) ? (
+                              {(!countryTableLocked && !rowHasCountry) ? (
                                 <div className="pointer-events-none absolute bottom-full left-0 z-10 mb-1 hidden whitespace-nowrap rounded bg-gray-900 px-2 py-1 text-xs text-white group-hover:block">
                                   Select a country first.
                                 </div>
                               ) : null}
                             </div>
+                            {renderNumericFeedback(employeesDraftId)}
                             {errorById[rowErrorKey] ? (
-                              <div className="mt-1 text-[11px] text-red-600">{errorById[rowErrorKey]}</div>
+                              <div role="alert" className="mt-1 text-[11px] text-red-600">{errorById[rowErrorKey]}</div>
                             ) : null}
                           </td>
 
@@ -12092,12 +12234,12 @@ export default function VsmeSectionClient() {
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    void deleteB8CountryRow(row.id);
+                                    requestB8CountryRowDelete(row.id);
                                   }}
                                   aria-label="Delete row"
                                   title="Delete row"
                                   className="cursor-pointer whitespace-nowrap rounded border border-red-200 px-1.5 py-1 text-xs font-medium leading-none text-red-600 transition-colors duration-150 hover:bg-red-50 xl:inline-flex xl:h-7 xl:w-7 xl:items-center xl:justify-center xl:rounded-md xl:border-transparent xl:p-0 xl:text-gray-500 xl:hover:text-red-600"
-                                  disabled={countryTableLocked}
+                                  disabled={countryTableLocked || rowDeleting}
                                 >
                                   {/* Same single button, handler and visibility rule at
                                       every breakpoint: text below xl, trash icon at xl
@@ -12141,31 +12283,18 @@ export default function VsmeSectionClient() {
 
               <div className="xl:hidden">
               <div className="px-3 pt-1 text-xs text-gray-600">
-                Allocated employees: {formatNumericDisplay(allocatedEmployees)}
+                Allocated employees: {formatB8CountryExactValue(b8CountryAllocation.allocated)}
               </div>
               <div className="px-3 text-xs text-gray-600">
-                Total employees reported in B1: {totalEmployeesNumeric === null ? '—' : formatNumericDisplay(totalEmployeesNumeric)}
+                Total employees reported in B1: {formatB8CountryExactValue(b8CountryAllocation.total)}
               </div>
 
-              {allocationState === 'match' ? (
-                <div className="px-3 pt-1 text-xs font-medium text-emerald-700">
-                  Country allocation matches the total number of employees reported in Section B1.
-                </div>
-              ) : allocationState === 'under' ? (
-                <div className="px-3 pt-1 text-xs font-medium text-amber-700">
-                  {allocationDelta === 1
-                    ? '1 employee still needs to be allocated.'
-                    : `${formatNumericDisplay(allocationDelta)} employees still need to be allocated.`}
-                </div>
-              ) : allocationState === 'over' ? (
-                <div className="px-3 pt-1 text-xs font-medium text-amber-700">
-                  Country allocation exceeds the total number of employees in Section B1 by {formatNumericDisplay(Math.abs(allocationDelta ?? 0))} employees.
-                </div>
-              ) : (
-                <div className="px-3 pt-1 text-xs font-medium text-gray-600">
-                  Employee count in Section B1 is missing. Complete B1 to validate the country allocation.
-                </div>
-              )}
+              <div className={[
+                'px-3 pt-1 text-xs font-medium',
+                allocationState === 'match' ? 'text-emerald-700' : allocationState === 'missing' ? 'text-gray-600' : 'text-amber-700',
+              ].join(' ')}>
+                {allocationMessage}
+              </div>
               </div>
 
               {/* B8 desktop (xl): compact allocation summary -- the same values,
@@ -12174,26 +12303,18 @@ export default function VsmeSectionClient() {
                 <div className="grid grid-cols-2 gap-3">
                   <div className="rounded-md bg-[#F3F5F7] px-3 py-2">
                     <div className="text-[12px] leading-4 text-gray-500">Allocated employees</div>
-                    <div className="mt-0.5 text-sm font-semibold tabular-nums text-gray-900">{formatNumericDisplay(allocatedEmployees)}</div>
+                    <div className="mt-0.5 text-sm font-semibold tabular-nums text-gray-900">{formatB8CountryExactValue(b8CountryAllocation.allocated)}</div>
                   </div>
                   <div className="rounded-md bg-[#F3F5F7] px-3 py-2">
                     <div className="text-[12px] leading-4 text-gray-500">Employee count reported in B1</div>
-                    <div className="mt-0.5 text-sm font-semibold tabular-nums text-gray-900">{totalEmployeesNumeric === null ? '—' : formatNumericDisplay(totalEmployeesNumeric)}</div>
+                    <div className="mt-0.5 text-sm font-semibold tabular-nums text-gray-900">{formatB8CountryExactValue(b8CountryAllocation.total)}</div>
                   </div>
                 </div>
                 <div className={[
                   'mt-1.5 text-xs font-medium leading-5',
                   allocationState === 'match' ? 'text-emerald-700' : allocationState === 'missing' ? 'text-gray-600' : 'text-amber-700',
                 ].join(' ')}>
-                  {allocationState === 'match'
-                    ? 'Country allocation matches the total number of employees reported in Section B1.'
-                    : allocationState === 'under'
-                      ? (allocationDelta === 1
-                        ? '1 employee still needs to be allocated.'
-                        : `${formatNumericDisplay(allocationDelta)} employees still need to be allocated.`)
-                      : allocationState === 'over'
-                        ? `Country allocation exceeds the total number of employees in Section B1 by ${formatNumericDisplay(Math.abs(allocationDelta ?? 0))} employees.`
-                        : 'Employee count in Section B1 is missing. Complete B1 to validate the country allocation.'}
+                  {allocationMessage}
                 </div>
               </div>
 
@@ -12207,9 +12328,7 @@ export default function VsmeSectionClient() {
                 </div>
               ) : null}
 
-              {errorById.b8country_table ? (
-                <div className="px-3 pt-1 text-xs text-red-600">{errorById.b8country_table}</div>
-              ) : null}
+              {renderB8CountryTableFeedback()}
             </>
           )}
         </div>
