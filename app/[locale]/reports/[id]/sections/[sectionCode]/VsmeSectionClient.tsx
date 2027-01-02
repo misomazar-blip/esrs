@@ -10,7 +10,7 @@ import WasteTypeSearchSelect from '@/components/WasteTypeSearchSelect';
 import NaceSearchSelect from '@/components/NaceSearchSelect';
 import PollutantSearchSelect from '@/components/PollutantSearchSelect';
 import FormattedNumberInput from '@/components/FormattedNumberInput';
-import { formatNumericDisplay } from '@/lib/formatNumericDisplay';
+import { formatLosslessNumericInputDisplay, formatNumericDisplay } from '@/lib/formatNumericDisplay';
 import { parseNumericInput } from '@/lib/parseNumericInput';
 import { toExactJsonNumber } from '@/lib/exactNumericTransport';
 import {
@@ -55,6 +55,19 @@ import {
   runB8CountryTableState,
 } from '@/lib/vsme/b8CountryNumeric';
 import type { B8CountryAcceptedRow, B8CountryRowIo, B8CountryRowValues, B8CountryWriteResult } from '@/lib/vsme/b8CountryNumeric';
+import {
+  B8_TURNOVER_NUMERIC_POLICY,
+  b8TurnoverAcceptedInputs,
+  b8TurnoverConsistency,
+  b8TurnoverDraftId,
+  b8TurnoverNumericSaveOutcome,
+  beginB8TurnoverSaving,
+  calculateB8Turnover,
+  isB8TurnoverSaving,
+  resolveB8TurnoverInputCommit,
+  runB8TurnoverCommit,
+} from '@/lib/vsme/b8TurnoverNumeric';
+import type { B8TurnoverCommitResult, B8TurnoverField } from '@/lib/vsme/b8TurnoverNumeric';
 import {
   B7_UNIT_CHANGE_FAILED_MESSAGE,
   B7_UNIT_CONFLICT_MESSAGE,
@@ -1348,12 +1361,6 @@ type B8CountryOption = {
   searchText: string;
 };
 
-type B8TurnoverDraft = {
-  left: string;
-  beginning: string;
-  end: string;
-};
-
 type B10PayGapDraft = {
   male: string;
   female: string;
@@ -2563,7 +2570,14 @@ export default function VsmeSectionClient() {
   const [b8OpenCountryRowId, setB8OpenCountryRowId] = useState<string | null>(null);
   const [b8TypedCountryRowId, setB8TypedCountryRowId] = useState<string | null>(null);
   const [b8CountryCarrierResolvedQuestionId, setB8CountryCarrierResolvedQuestionId] = useState<string>('');
-  const [b8TurnoverDraftByQuestionId, setB8TurnoverDraftByQuestionId] = useState<Record<string, B8TurnoverDraft>>({});
+  // Phase 2C: EmployeeTurnoverRate answers whose write succeeded but whose
+  // authoritative read-back failed (report::question): the official value is
+  // not shown as confirmed until a later successful synchronization.
+  const [b8TurnoverUnconfirmedByKey, setB8TurnoverUnconfirmedByKey] = useState<Record<string, boolean>>({});
+  // Phase 2C.1: EmployeeTurnoverRate saving state, scoped by report and
+  // question (report-keyed operation counts; see beginB8TurnoverSaving)
+  // instead of the question-keyed savingById, which other reports share.
+  const [b8TurnoverSavingCounts, setB8TurnoverSavingCounts] = useState<OperationCounts>({});
   const [b10PayGapDraftByQuestionId, setB10PayGapDraftByQuestionId] = useState<Record<string, B10PayGapDraft>>({});
   const [b10CollectiveCoverageDraftByQuestionId, setB10CollectiveCoverageDraftByQuestionId] = useState<Record<string, B10CollectiveCoverageDraft>>({});
   const b8CountryInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
@@ -2903,7 +2917,7 @@ export default function VsmeSectionClient() {
     setB8OpenCountryRowId(null);
     setB8TypedCountryRowId(null);
     setB8CountryDropdownPos(null);
-    setB8TurnoverDraftByQuestionId({});
+    setB8TurnoverUnconfirmedByKey({});
     setB10PayGapDraftByQuestionId({});
     setB10CollectiveCoverageDraftByQuestionId({});
   }, [normalizedSectionCode, reportId, setB8CountryRows]);
@@ -2911,45 +2925,6 @@ export default function VsmeSectionClient() {
   useEffect(() => {
     setB9HoursPerFteDraft('');
   }, [normalizedSectionCode, reportId]);
-
-  useEffect(() => {
-    if (normalizedSectionCode !== 'B8') return;
-
-    const turnoverQuestion = (allQuestions as any[]).find((q: any) => (
-      (
-        normalizeDatapointId((q as any)?.vsme_datapoint_id) === B8_EMPLOYEE_TURNOVER_RATE_DATAPOINT_ID
-        || normalizeDatapointId((q as any)?.code) === B8_EMPLOYEE_TURNOVER_RATE_DATAPOINT_ID
-      )
-      && String((q as any)?.section_code ?? '').toUpperCase() === 'B8'
-    )) ?? (allQuestions as any[]).find((q: any) => (
-      normalizeDatapointId((q as any)?.vsme_datapoint_id) === B8_EMPLOYEE_TURNOVER_RATE_DATAPOINT_ID
-      || normalizeDatapointId((q as any)?.code) === B8_EMPLOYEE_TURNOVER_RATE_DATAPOINT_ID
-    ));
-
-    const questionId = String((turnoverQuestion as any)?.question_id ?? '').trim();
-    if (!questionId) return;
-
-    const inputs = (turnoverQuestion as any)?.value_jsonb?.inputs as Record<string, unknown> | undefined;
-    if (!inputs || typeof inputs !== 'object') return;
-
-    const toDraft = (value: unknown) => {
-      if (value === null || value === undefined || value === '') return '';
-      const parsed = Number(value);
-      return Number.isFinite(parsed) ? String(parsed) : '';
-    };
-
-    setB8TurnoverDraftByQuestionId((prev) => {
-      if (prev[questionId]) return prev;
-      return {
-        ...prev,
-        [questionId]: {
-          left: toDraft((inputs as any)?.left),
-          beginning: toDraft((inputs as any)?.beginning),
-          end: toDraft((inputs as any)?.end),
-        },
-      };
-    });
-  }, [allQuestions, normalizedSectionCode]);
 
   useEffect(() => {
     if (normalizedSectionCode !== 'B10') return;
@@ -9580,6 +9555,12 @@ export default function VsmeSectionClient() {
   // question chain, except B8 Male / Female / Other, which share the Gender
   // chain with their numeric commits (Phase 2A).
   const numericChainKeyFor = (questionId: string): string => b8WorkforceChainKeyFor(questionId);
+  // Phase 2C.1: the B8 EmployeeTurnoverRate question (report-scoped saving state).
+  const isB8EmployeeTurnoverQuestionId = (questionId: string): boolean => {
+    const question = allQuestions.find((candidate) => String(candidate?.question_id ?? '') === questionId);
+    return normalizeDatapointId(question?.vsme_datapoint_id) === B8_EMPLOYEE_TURNOVER_RATE_DATAPOINT_ID
+      || normalizeDatapointId(question?.code) === B8_EMPLOYEE_TURNOVER_RATE_DATAPOINT_ID;
+  };
 
   const toggleNA = async (questionId: string, nextNa: boolean, admittedToNumericChain = false) => {
     if (!reportId) return;
@@ -9978,8 +9959,14 @@ export default function VsmeSectionClient() {
       }
     }
 
+    // Phase 2C.1: EmployeeTurnoverRate only -- its saving state is
+    // report-scoped and released when this run settles, also after
+    // navigation (every other question keeps the existing savingById flag).
+    const releaseTurnoverSaving = reportId && isB8EmployeeTurnoverQuestionId(questionId)
+      ? beginB8TurnoverSaving(setB8TurnoverSavingCounts, reportId, questionId)
+      : null;
     ui(() => {
-      setSavingById((prev) => ({ ...prev, [questionId]: true }));
+      if (!releaseTurnoverSaving) setSavingById((prev) => ({ ...prev, [questionId]: true }));
       setErrorById((prev) => ({ ...prev, [questionId]: null }));
     });
 
@@ -10098,7 +10085,7 @@ export default function VsmeSectionClient() {
           [questionId]: nextSensitive && clearNaOnMark,
         }));
         setOpenQuestionOptionsId((current) => (current === questionId ? null : current));
-        setSavingById((prev) => ({ ...prev, [questionId]: false }));
+        if (!releaseTurnoverSaving) setSavingById((prev) => ({ ...prev, [questionId]: false }));
         setSavedAtById((prev) => ({ ...prev, [questionId]: Date.now() }));
         setTimeout(() => {
           setSavedAtById((prev) => {
@@ -10112,9 +10099,11 @@ export default function VsmeSectionClient() {
     } catch (e: any) {
       ui(() => {
         setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
-        setSavingById((prev) => ({ ...prev, [questionId]: false }));
+        if (!releaseTurnoverSaving) setSavingById((prev) => ({ ...prev, [questionId]: false }));
         setErrorById((prev) => ({ ...prev, [questionId]: e?.message ?? 'Update failed' }));
       });
+    } finally {
+      releaseTurnoverSaving?.();
     }
   };
   toggleSensitiveRef.current = toggleSensitive;
@@ -10894,41 +10883,26 @@ export default function VsmeSectionClient() {
         ? 'End of reporting period (EOP)'
         : employeeBasisMethodDisplay;
     const turnoverThresholdText = 'Employee turnover rate is required if your undertaking employs 50 or more employees, based on the employee basis and counting method selected in Section B1. If you employ fewer than 50 employees on that basis, you may mark this disclosure as Not applicable.';
-    const turnoverDraftFromPersisted = (() => {
-      const inputs = (turnoverQuestion as any)?.value_jsonb?.inputs as Record<string, unknown> | undefined;
-      const toDraftValue = (value: unknown) => {
-        if (value === null || value === undefined || value === '') return '';
-        const parsed = Number(value);
-        return Number.isFinite(parsed) ? String(parsed) : '';
-      };
-      return {
-        beginning: toDraftValue((inputs as any)?.beginning),
-        end: toDraftValue((inputs as any)?.end),
-        left: toDraftValue((inputs as any)?.left),
-      };
-    })();
-    const turnoverDraft = turnoverQuestionId
-      ? (b8TurnoverDraftByQuestionId[turnoverQuestionId] ?? turnoverDraftFromPersisted)
+    // Phase 2C: accepted helper inputs and the persisted official value only
+    // (drafts never reach them); the shared calculation for Average
+    // employees and the hints; the exact workforce consistency check. The
+    // question's N/A / Omit share the ordered chain of its input commits.
+    if (reportId && turnoverQuestionId) numericCommitCoordinator.registerMigratedField(reportId, turnoverQuestionId);
+    const turnoverAcceptedInputs = turnoverQuestionId
+      ? b8TurnoverAcceptedInputsFor(turnoverQuestion, turnoverQuestionId)
       : { beginning: '', end: '', left: '' };
-    const turnoverBeginning = parseB8TurnoverDraftNumber(turnoverDraft.beginning);
-    const turnoverEnd = parseB8TurnoverDraftNumber(turnoverDraft.end);
-    const turnoverLeft = parseB8TurnoverDraftNumber(turnoverDraft.left);
-    const turnoverHasAllInputs = turnoverBeginning !== null && turnoverEnd !== null && turnoverLeft !== null;
-    const turnoverAverageEmployees = turnoverHasAllInputs ? ((turnoverBeginning + turnoverEnd) / 2) : null;
-    const turnoverRate = turnoverAverageEmployees !== null && turnoverAverageEmployees > 0
-      ? ((turnoverLeft as number) / turnoverAverageEmployees) * 100
-      : null;
-    const turnoverConsistencyComparableValue = employeeBasisMethodType === 'end'
-      ? turnoverEnd
-      : employeeBasisMethodType === 'average'
-        ? turnoverAverageEmployees
-        : null;
-    const showTurnoverConsistencyCheck = totalEmployeesNumeric !== null
-      && turnoverHasAllInputs;
-    const turnoverConsistencyMatches = showTurnoverConsistencyCheck
-      && turnoverConsistencyComparableValue !== null
-      ? Math.abs((totalEmployeesNumeric as number) - (turnoverConsistencyComparableValue as number)) < 1e-9
-      : null;
+    const turnoverCalculation = calculateB8Turnover(turnoverAcceptedInputs);
+    const turnoverHasAllInputs = turnoverCalculation.hasAllInputs;
+    const turnoverAverageEmployees = turnoverCalculation.average;
+    const turnoverRate = turnoverQuestionId ? b8TurnoverOfficialValueFor(turnoverQuestion, turnoverQuestionId) : null;
+    const turnoverConsistency = b8TurnoverConsistency({
+      method: employeeBasisMethodType,
+      b1Total: totalEmployeesNumeric,
+      inputs: turnoverAcceptedInputs,
+    });
+    const showTurnoverConsistencyCheck = turnoverConsistency.visible;
+    const turnoverConsistencyComparableValue = turnoverConsistency.visible ? turnoverConsistency.comparable : null;
+    const turnoverConsistencyMatches = turnoverConsistency.visible && turnoverConsistency.state === 'match';
 
     // Phase 2B.1: exact allocation of ACCEPTED rows with both a country and an
     // employee count (drafts, invalid drafts, countryless partial rows and
@@ -12385,84 +12359,42 @@ export default function VsmeSectionClient() {
                       <tr>
                         <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Employees at the beginning of the reporting period</td>
                         <td className="px-3 py-2 border-b border-gray-200">
+                          {/* Phase 2C: shared migrated numeric input (accepted value or
+                              its draft; commit on blur / Enter through the chain). */}
                           <FormattedNumberInput
-                            min={0}
-                            step="1"
-                            value={turnoverDraft.beginning}
-                            onChange={(e) => {
-                              const next = e.target.value;
-                              if (next.trim().startsWith('-')) return;
-                              setB8TurnoverDraftByQuestionId((prev) => ({
-                                ...prev,
-                                [turnoverQuestionId]: {
-                                  ...(prev[turnoverQuestionId] ?? turnoverDraftFromPersisted),
-                                  beginning: next,
-                                },
-                              }));
-                              setErrorById((prev) => ({ ...prev, [turnoverQuestionId]: null }));
-                            }}
-                            onBlur={() => {
-                              void persistB8TurnoverDerivedAnswer(turnoverQuestion, turnoverQuestionId);
-                            }}
+                            {...b8TurnoverInputProps(turnoverQuestion, turnoverQuestionId, 'beginning')}
                             className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] xl:h-9 xl:rounded-md xl:text-sm xl:tabular-nums"
                             placeholder="0"
                           />
+                          {renderNumericFeedback(b8TurnoverDraftId(turnoverQuestionId, 'beginning'))}
                         </td>
                       </tr>
 
                       <tr>
                         <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Employees at the end of the reporting period</td>
                         <td className="px-3 py-2 border-b border-gray-200">
+                          {/* Phase 2C: shared migrated numeric input (accepted value or
+                              its draft; commit on blur / Enter through the chain). */}
                           <FormattedNumberInput
-                            min={0}
-                            step="1"
-                            value={turnoverDraft.end}
-                            onChange={(e) => {
-                              const next = e.target.value;
-                              if (next.trim().startsWith('-')) return;
-                              setB8TurnoverDraftByQuestionId((prev) => ({
-                                ...prev,
-                                [turnoverQuestionId]: {
-                                  ...(prev[turnoverQuestionId] ?? turnoverDraftFromPersisted),
-                                  end: next,
-                                },
-                              }));
-                              setErrorById((prev) => ({ ...prev, [turnoverQuestionId]: null }));
-                            }}
-                            onBlur={() => {
-                              void persistB8TurnoverDerivedAnswer(turnoverQuestion, turnoverQuestionId);
-                            }}
+                            {...b8TurnoverInputProps(turnoverQuestion, turnoverQuestionId, 'end')}
                             className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] xl:h-9 xl:rounded-md xl:text-sm xl:tabular-nums"
                             placeholder="0"
                           />
+                          {renderNumericFeedback(b8TurnoverDraftId(turnoverQuestionId, 'end'))}
                         </td>
                       </tr>
 
                       <tr>
                         <td className="px-3 py-2 border-b border-gray-200 text-sm font-medium text-gray-800">Employees who left during the reporting period</td>
                         <td className="px-3 py-2 border-b border-gray-200">
+                          {/* Phase 2C: shared migrated numeric input (accepted value or
+                              its draft; commit on blur / Enter through the chain). */}
                           <FormattedNumberInput
-                            min={0}
-                            step="1"
-                            value={turnoverDraft.left}
-                            onChange={(e) => {
-                              const next = e.target.value;
-                              if (next.trim().startsWith('-')) return;
-                              setB8TurnoverDraftByQuestionId((prev) => ({
-                                ...prev,
-                                [turnoverQuestionId]: {
-                                  ...(prev[turnoverQuestionId] ?? turnoverDraftFromPersisted),
-                                  left: next,
-                                },
-                              }));
-                              setErrorById((prev) => ({ ...prev, [turnoverQuestionId]: null }));
-                            }}
-                            onBlur={() => {
-                              void persistB8TurnoverDerivedAnswer(turnoverQuestion, turnoverQuestionId);
-                            }}
+                            {...b8TurnoverInputProps(turnoverQuestion, turnoverQuestionId, 'left')}
                             className="h-8 w-full rounded border border-gray-300 bg-white px-2.5 py-1 text-xs text-gray-900 focus:outline-none focus:border-[#1D6340] focus:shadow-[0_0_0_3px_#E3F0E8] xl:h-9 xl:rounded-md xl:text-sm xl:tabular-nums"
                             placeholder="0"
                           />
+                          {renderNumericFeedback(b8TurnoverDraftId(turnoverQuestionId, 'left'))}
                         </td>
                       </tr>
                       {/* B8 desktop (xl): read-only supporting value -- the existing
@@ -12501,8 +12433,8 @@ export default function VsmeSectionClient() {
                             <div className="font-medium">Consistency check</div>
                             <div className="mt-0.5 font-medium">⚠ Review: Section B8 is not consistent with Section B1.</div>
                             <div className="mt-0.5 text-amber-700/90">
-                              <div>Section B1 employee count: {totalEmployeesNumeric === null ? '—' : formatNumericDisplay(totalEmployeesNumeric)}</div>
-                              <div>Section B8 employee count: {turnoverConsistencyComparableValue === null ? '—' : formatNumericDisplay(turnoverConsistencyComparableValue)}</div>
+                              <div>Section B1 employee count: {totalEmployeesNumeric === null ? '—' : formatLosslessNumericInputDisplay(totalEmployeesNumeric)}</div>
+                              <div>Section B8 employee count: {turnoverConsistencyComparableValue === null ? '—' : formatLosslessNumericInputDisplay(turnoverConsistencyComparableValue)}</div>
                             </div>
                           </div>
                         )}
@@ -12537,9 +12469,9 @@ export default function VsmeSectionClient() {
                         <div>The workforce figures used to calculate the turnover rate do not match the employee count reported in Section B1.</div>
                         <div className="mt-1 grid grid-cols-[minmax(0,1fr)_auto] gap-x-4">
                           <div>Employee count reported in B1</div>
-                          <div className="text-right font-medium tabular-nums">{totalEmployeesNumeric === null ? '—' : formatNumericDisplay(totalEmployeesNumeric)}</div>
+                          <div className="text-right font-medium tabular-nums">{totalEmployeesNumeric === null ? '—' : formatLosslessNumericInputDisplay(totalEmployeesNumeric)}</div>
                           <div>{employeeBasisMethodType === 'end' ? 'Employees at the end of the reporting period' : 'Average employees calculated in B8'}</div>
-                          <div className="text-right font-medium tabular-nums">{formatNumericDisplay(turnoverConsistencyComparableValue)}</div>
+                          <div className="text-right font-medium tabular-nums">{formatLosslessNumericInputDisplay(turnoverConsistencyComparableValue)}</div>
                         </div>
                       </div>
                     )
@@ -15359,114 +15291,209 @@ export default function VsmeSectionClient() {
   };
   // ...existing code...
 
-  const parseB8TurnoverDraftNumber = useCallback((rawValue: unknown): number | null => {
-    const raw = String(rawValue ?? '').trim();
-    if (!raw) return null;
-    const parsed = Number(raw);
-    if (!Number.isFinite(parsed) || parsed < 0) return null;
-    return parsed;
-  }, []);
-
-  const persistB8TurnoverDerivedAnswer = useCallback(async (question: any, questionId: string) => {
-    if (!reportId || !questionId) return;
-
-    const draft = b8TurnoverDraftByQuestionId[questionId] ?? { left: '', beginning: '', end: '' };
-    const left = parseB8TurnoverDraftNumber(draft.left);
-    const beginning = parseB8TurnoverDraftNumber(draft.beginning);
-    const end = parseB8TurnoverDraftNumber(draft.end);
-
-    // EmployeeTurnoverRate is Answered only when all three helper inputs are
-    // present; otherwise value_numeric must be NULL (Missing), but whichever
-    // helper values ARE present must still be persisted so they survive a
-    // refresh and so clearing one input never discards the other two.
-    const hasAllInputs = left !== null && beginning !== null && end !== null;
-    const turnoverRate = hasAllInputs
-      ? (() => {
-          const averageEmployees = ((beginning as number) + (end as number)) / 2;
-          return averageEmployees > 0 ? (((left as number) / averageEmployees) * 100) : null;
-        })()
-      : null;
-
-    const nextInputs: Record<string, number> = {};
-    if (beginning !== null) nextInputs.beginning = beginning;
-    if (end !== null) nextInputs.end = end;
-    if (left !== null) nextInputs.left = left;
-
-    const existingJson = (((question as any)?.value_jsonb ?? {}) as Record<string, any>) || {};
-    const nextValueJsonb: Record<string, any> = { ...existingJson };
-
-    if (Object.keys(nextInputs).length > 0) {
-      nextValueJsonb.inputs = nextInputs;
-    } else {
-      delete nextValueJsonb.inputs;
-    }
-
-    // Editing/committing a helper input is always the user answering this
-    // disclosure directly, complete or not -- na/omitted_sensitive must never
-    // survive it (otherwise a stale "na" from before the edit started can
-    // make an incomplete/Missing state read back as N/A instead of Missing).
-    delete nextValueJsonb.na;
-    delete nextValueJsonb.omitted_sensitive;
-
-    if (hasAllInputs) {
-      nextValueJsonb.source = 'system';
-      nextValueJsonb.derived = true;
-    } else {
-      // Incomplete (including fully blank) helper state must not leave a
-      // stale derived/source flag behind -- there is no valid answer to
-      // attribute them to.
-      delete nextValueJsonb.source;
-      delete nextValueJsonb.derived;
-    }
-
-    setSavingById((prev) => ({ ...prev, [questionId]: true }));
-    setErrorById((prev) => ({ ...prev, [questionId]: null }));
-
-    try {
-      await persistFlatDisclosureAnswer({
-        report_id: reportId,
-        question_id: questionId,
-        value_text: null,
-        value_date: null,
-        value_boolean: null,
-        value_numeric: turnoverRate,
-        value_jsonb: nextValueJsonb,
-      });
-
+  // --- Phase 2C B8 Employee Turnover Rate: helper inputs -----------------------
+  // Accepted values: the persisted EmployeeTurnoverRate answer (allQuestions:
+  // value_numeric = official rate, value_jsonb.inputs = helper inputs).
+  // Drafts: the shared numeric drafts, one identity per helper input
+  // (b8TurnoverDraftId) scoped to the real report and question. Commits and
+  // clears run on the question's ordered chain, shared with its N/A / Omit
+  // actions (registered migrated field, see the two renderers); each commit
+  // re-reads the persisted answer when it RUNS and changes one input only.
+  // Used by renderB8CustomBlock and by the generic B8 fallback renderer.
+  const b8TurnoverAnswerFor = (question: any, questionId: string): any => (
+    (allQuestions as any[]).find((candidate: any) => String(candidate?.question_id ?? '') === questionId) ?? question
+  );
+  const b8TurnoverAcceptedInputsFor = (question: any, questionId: string) => (
+    b8TurnoverAcceptedInputs(b8TurnoverAnswerFor(question, questionId)?.value_jsonb)
+  );
+  // The persisted official value (never a client calculation); null while an
+  // accepted write's read-back is unconfirmed.
+  const b8TurnoverOfficialValueFor = (question: any, questionId: string): number | null => {
+    if (reportId && b8TurnoverUnconfirmedByKey[NumericCommitCoordinator.key(reportId, questionId)]) return null;
+    const local = answersById[questionId];
+    const rawValue = hasOwn(local, 'value_numeric') ? local?.value_numeric : b8TurnoverAnswerFor(question, questionId)?.value_numeric;
+    if (rawValue === null || rawValue === undefined || String(rawValue).trim() === '') return null;
+    const parsed = Number(rawValue);
+    return Number.isFinite(parsed) ? parsed : null;
+  };
+  const dropB8TurnoverDraft = (key: string) => {
+    setNumericDraftByKey((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+  // A confirmed write updates the accepted answer from the authoritative
+  // read-back; without one, only the written (exact) inputs are accepted and
+  // the official value stays unconfirmed.
+  const applyB8TurnoverSaved = (
+    targetReportId: string,
+    questionId: string,
+    result: Extract<B8TurnoverCommitResult, { kind: 'saved' }>,
+  ) => {
+    if (reportIdRef.current !== targetReportId) return;
+    const unconfirmedKey = NumericCommitCoordinator.key(targetReportId, questionId);
+    const confirmed = result.confirmed;
+    if (confirmed) {
+      const valueNumeric = confirmed.valueNumeric !== null && Number.isFinite(confirmed.valueNumeric) ? confirmed.valueNumeric : null;
+      const valueJsonb = (confirmed.valueJsonb ?? {}) as Record<string, any>;
+      setAllQuestions((prev) => prev.map((entry: any) => {
+        if (String(entry?.question_id ?? '') !== questionId) return entry;
+        return { ...entry, value_numeric: valueNumeric, value_text: null, value_date: null, value_boolean: null, value_jsonb: valueJsonb };
+      }));
       setAnswersById((prev) => ({
         ...prev,
         [questionId]: {
           ...(prev[questionId] ?? {}),
-          value_numeric: turnoverRate === null ? '' : String(turnoverRate),
-          na: false,
-          omitted_sensitive: false,
-          ...(hasAllInputs ? { source: 'system' } : {}),
+          value_numeric: valueNumeric === null ? '' : String(valueNumeric),
+          na: valueJsonb.na === true,
+          omitted_sensitive: valueJsonb.omitted_sensitive === true,
+          ...(result.hasAllInputs ? { source: 'system' } : {}),
         },
       }));
-
+      setB8TurnoverUnconfirmedByKey((prev) => {
+        if (!prev[unconfirmedKey]) return prev;
+        const next = { ...prev };
+        delete next[unconfirmedKey];
+        return next;
+      });
+    } else {
       setAllQuestions((prev) => prev.map((entry: any) => {
         if (String(entry?.question_id ?? '') !== questionId) return entry;
-        return {
-          ...entry,
-          value_numeric: turnoverRate,
-          value_text: null,
-          value_date: null,
-          value_boolean: null,
-          value_jsonb: nextValueJsonb,
-        };
+        return { ...entry, value_jsonb: result.written.valueJsonb };
       }));
-
-      await refreshCta();
-      setSavedAtById((prev) => ({ ...prev, [questionId]: Date.now() }));
-    } catch (persistError: any) {
-      setErrorById((prev) => ({
+      setAnswersById((prev) => ({
         ...prev,
-        [questionId]: persistError?.message ?? 'Failed to save turnover rate.',
+        [questionId]: { ...(prev[questionId] ?? {}), na: false, omitted_sensitive: false },
       }));
-    } finally {
-      setSavingById((prev) => ({ ...prev, [questionId]: false }));
+      setB8TurnoverUnconfirmedByKey((prev) => ({ ...prev, [unconfirmedKey]: true }));
     }
-  }, [b8TurnoverDraftByQuestionId, parseB8TurnoverDraftNumber, persistFlatDisclosureAnswer, refreshCta, reportId]);
+    setSavedAtById((prev) => ({ ...prev, [questionId]: Date.now() }));
+  };
+  // Blur / Enter commit of one helper input. Focus and blur without an edit
+  // commits nothing; invalid input keeps its draft and feedback and writes,
+  // calculates and refreshes nothing.
+  const commitB8TurnoverInput = (question: any, questionId: string, field: B8TurnoverField, rawText: string) => {
+    if (!reportId || !questionId) return;
+    const targetReportId = reportId;
+    const isTargetReportActive = (candidateReportId: string) => reportIdRef.current === candidateReportId;
+    const draftId = b8TurnoverDraftId(questionId, field);
+    const key = NumericCommitCoordinator.key(targetReportId, draftId);
+    if (!(key in numericDraftByKey)) return;
+    const acceptedText = b8TurnoverAcceptedInputsFor(question, questionId)[field];
+    const resolution = resolveB8TurnoverInputCommit(rawText, acceptedText);
+    if (resolution.kind === 'invalid') {
+      setNumericFeedback(key, { kind: 'invalid', message: resolution.message });
+      return;
+    }
+    let settledResult: B8TurnoverCommitResult | null = null;
+    const { done } = numericCommitCoordinator.commit({
+      reportId: targetReportId,
+      questionId: draftId,
+      chainQuestionId: numericChainKeyFor(questionId),
+      rawText,
+      acceptedText,
+      policy: B8_TURNOVER_NUMERIC_POLICY,
+      directAdmission: false,
+      isReportActive: isTargetReportActive,
+      write: async (canonical) => {
+        const supabase = createSupabaseBrowserClient();
+        const readPersisted = async () => {
+          const { data, error } = await supabase
+            .from('disclosure_answer')
+            .select('value_numeric,value_jsonb')
+            .eq('report_id', targetReportId)
+            .eq('question_id', questionId)
+            .is('repeatable_instance_id', null)
+            .maybeSingle();
+          if (error) throw error;
+          if (!data) return null;
+          const persistedNumeric = (data as any).value_numeric;
+          const numeric = persistedNumeric === null || persistedNumeric === undefined || persistedNumeric === '' ? null : Number(persistedNumeric);
+          return {
+            valueNumeric: numeric !== null && Number.isFinite(numeric) ? numeric : null,
+            valueJsonb: ((data as any).value_jsonb ?? null) as Record<string, unknown> | null,
+          };
+        };
+        // Phase 2C.1: report-scoped saving state, released when this commit
+        // settles (also after navigation; never clears a newer operation's).
+        const releaseSaving = beginB8TurnoverSaving(setB8TurnoverSavingCounts, targetReportId, questionId);
+        let result: B8TurnoverCommitResult;
+        try {
+          result = await runB8TurnoverCommit({
+            field,
+            canonical,
+            io: {
+              read: readPersisted,
+              write: (valueNumeric, valueJsonb) => persistFlatDisclosureAnswer({
+                report_id: targetReportId,
+                question_id: questionId,
+                value_text: null,
+                value_date: null,
+                value_boolean: null,
+                value_numeric: valueNumeric,
+                value_jsonb: valueJsonb,
+              }),
+              refresh: () => refreshCta(targetReportId),
+            },
+          });
+        } finally {
+          releaseSaving();
+        }
+        settledResult = result;
+        if (isTargetReportActive(targetReportId) && result.kind === 'saved') applyB8TurnoverSaved(targetReportId, questionId, result);
+        return b8TurnoverNumericSaveOutcome(result);
+      },
+    });
+    if (!done) return;
+    setNumericFeedback(key, null);
+    void done.then((result) => {
+      if (!isTargetReportActive(targetReportId)) return;
+      const settlement = planNumericCommitSettlement(result);
+      if (settlement.clearDraft) dropB8TurnoverDraft(key);
+      // A newer draft of this input owns its own feedback.
+      if (!result.latest) return;
+      const settled = settledResult as B8TurnoverCommitResult | null;
+      if (settlement.feedback === 'sync') setNumericFeedback(key, { kind: 'sync', message: NUMERIC_SYNC_FAILED_MESSAGE });
+      else if (settled && (settled.kind === 'refused' || settled.kind === 'not_saved')) {
+        setNumericFeedback(key, { kind: 'invalid', message: settled.message });
+      }
+    });
+  };
+  // Shared Enter confirmation: the same resolution as the blur commit.
+  const confirmB8TurnoverInputOnEnter = (question: any, questionId: string, field: B8TurnoverField, rawText: string): NumericEnterDecision => {
+    if (!reportId || !(NumericCommitCoordinator.key(reportId, b8TurnoverDraftId(questionId, field)) in numericDraftByKey)) return 'commit';
+    return numericEnterDecision(
+      resolveB8TurnoverInputCommit(rawText, b8TurnoverAcceptedInputsFor(question, questionId)[field]),
+      () => commitB8TurnoverInput(question, questionId, field, rawText),
+    );
+  };
+  const B8_TURNOVER_INPUT_LABELS: Record<B8TurnoverField, string> = {
+    beginning: 'Employees at the beginning of the reporting period',
+    end: 'Employees at the end of the reporting period',
+    left: 'Employees who left during the reporting period',
+  };
+  // Shared FormattedNumberInput props of one helper input (accepted value or
+  // its draft, lossless blurred display, shared Enter confirmation, a11y).
+  const b8TurnoverInputProps = (question: any, questionId: string, field: B8TurnoverField) => {
+    const draftId = b8TurnoverDraftId(questionId, field);
+    const draft = getNumericDraft(draftId);
+    const feedback = getNumericFeedback(draftId);
+    return {
+      inputMode: 'decimal' as const,
+      min: 0,
+      step: 'any',
+      value: draft !== undefined ? draft : b8TurnoverAcceptedInputsFor(question, questionId)[field],
+      onChange: (e: { target: { value: string } }) => editNumericDraft(draftId, e.target.value),
+      onBlur: (e: { target: { value: string } }) => commitB8TurnoverInput(question, questionId, field, e.target.value),
+      enterConfirm: (rawText: string) => confirmB8TurnoverInputOnEnter(question, questionId, field, rawText),
+      losslessDisplay: true,
+      formatWhenBlurred: feedback?.kind !== 'invalid',
+      'aria-label': B8_TURNOVER_INPUT_LABELS[field],
+      ...numericInputA11yProps(draftId),
+    };
+  };
 
   const parseB10PayGapDraftNumber = useCallback((rawValue: unknown): number | null => {
     const raw = String(rawValue ?? '').trim();
@@ -16956,7 +16983,10 @@ export default function VsmeSectionClient() {
       : (isB1CompanySizeCard ? 'mt-1.5 xl:mt-1' : 'mt-1.5');
     const answerStatePolicy = getAnswerStatePolicy(q);
     const showNaRemovedInfo = naRemovedInfoById[questionId] === true;
-    const isSaving = savingById[questionId] === true;
+    // Phase 2C.1: EmployeeTurnoverRate reads its report-scoped saving state.
+    const isSaving = isB8TurnoverQuestion
+      ? isB8TurnoverSaving(b8TurnoverSavingCounts, reportId, questionId)
+      : savingById[questionId] === true;
     const saveError = errorById[questionId];
     // P3A.1 migrated numeric input of this card: unsaved draft and feedback.
     const numericDraft = getNumericDraft(questionId);
@@ -17204,112 +17234,48 @@ export default function VsmeSectionClient() {
       />
     );
 
-    const b8TurnoverDraftFromPersisted = (() => {
-      const inputs = (q as any)?.value_jsonb?.inputs as Record<string, unknown> | undefined;
-      const toDraftValue = (value: unknown) => {
-        if (value === null || value === undefined || value === '') return '';
-        const parsed = Number(value);
-        return Number.isFinite(parsed) ? String(parsed) : '';
-      };
-      return {
-        left: toDraftValue((inputs as any)?.left),
-        beginning: toDraftValue((inputs as any)?.beginning),
-        end: toDraftValue((inputs as any)?.end),
-      };
-    })();
-    const b8TurnoverDraft = isB8TurnoverQuestion
-      ? (b8TurnoverDraftByQuestionId[questionId] ?? b8TurnoverDraftFromPersisted)
-      : { left: '', beginning: '', end: '' };
-    const b8TurnoverLeft = parseB8TurnoverDraftNumber(b8TurnoverDraft.left);
-    const b8TurnoverBeginning = parseB8TurnoverDraftNumber(b8TurnoverDraft.beginning);
-    const b8TurnoverEnd = parseB8TurnoverDraftNumber(b8TurnoverDraft.end);
-    const b8TurnoverHasAllInputs = b8TurnoverLeft !== null && b8TurnoverBeginning !== null && b8TurnoverEnd !== null;
-    const b8TurnoverAverage = b8TurnoverHasAllInputs ? ((b8TurnoverBeginning + b8TurnoverEnd) / 2) : null;
-    const b8TurnoverRate = (b8TurnoverAverage !== null && b8TurnoverAverage > 0)
-      ? ((b8TurnoverLeft as number) / b8TurnoverAverage) * 100
-      : null;
+    // Phase 2C: the generic B8 fallback uses the same accepted values, drafts,
+    // ordered commit path and calculation as renderB8CustomBlock (no parallel
+    // parsing, draft-based calculation or persistence).
+    if (isB8TurnoverQuestion && reportId) numericCommitCoordinator.registerMigratedField(reportId, questionId);
+    const b8TurnoverCalculation = isB8TurnoverQuestion ? calculateB8Turnover(b8TurnoverAcceptedInputsFor(q, questionId)) : null;
+    const b8TurnoverHasAllInputs = b8TurnoverCalculation?.hasAllInputs === true;
+    const b8TurnoverAverage = b8TurnoverCalculation?.average ?? null;
+    const b8TurnoverRate = isB8TurnoverQuestion ? b8TurnoverOfficialValueFor(q, questionId) : null;
 
     const renderB8TurnoverDerivedInputs = () => (
       <div className="space-y-2">
         <div className="grid gap-2">
           <label className="text-xs font-medium text-gray-700">Employees who left during the reporting period</label>
           <FormattedNumberInput
-            min={0}
-            step="1"
-            value={b8TurnoverDraft.left}
-            onChange={(e) => {
-              const next = e.target.value;
-              if (next.trim().startsWith('-')) return;
-              setB8TurnoverDraftByQuestionId((prev) => ({
-                ...prev,
-                [questionId]: {
-                  ...(prev[questionId] ?? b8TurnoverDraftFromPersisted),
-                  left: next,
-                },
-              }));
-              setErrorById((prev) => ({ ...prev, [questionId]: null }));
-            }}
-            onBlur={() => {
-              void persistB8TurnoverDerivedAnswer(q, questionId);
-            }}
+            {...b8TurnoverInputProps(q, questionId, 'left')}
             className={numberInputClass}
             placeholder="0"
             disabled={isReadOnly}
           />
+          {renderNumericFeedback(b8TurnoverDraftId(questionId, 'left'))}
         </div>
 
         <div className="grid gap-2">
           <label className="text-xs font-medium text-gray-700">Employees at the beginning of the reporting period</label>
           <FormattedNumberInput
-            min={0}
-            step="1"
-            value={b8TurnoverDraft.beginning}
-            onChange={(e) => {
-              const next = e.target.value;
-              if (next.trim().startsWith('-')) return;
-              setB8TurnoverDraftByQuestionId((prev) => ({
-                ...prev,
-                [questionId]: {
-                  ...(prev[questionId] ?? b8TurnoverDraftFromPersisted),
-                  beginning: next,
-                },
-              }));
-              setErrorById((prev) => ({ ...prev, [questionId]: null }));
-            }}
-            onBlur={() => {
-              void persistB8TurnoverDerivedAnswer(q, questionId);
-            }}
+            {...b8TurnoverInputProps(q, questionId, 'beginning')}
             className={numberInputClass}
             placeholder="0"
             disabled={isReadOnly}
           />
+          {renderNumericFeedback(b8TurnoverDraftId(questionId, 'beginning'))}
         </div>
 
         <div className="grid gap-2">
           <label className="text-xs font-medium text-gray-700">Employees at the end of the reporting period</label>
           <FormattedNumberInput
-            min={0}
-            step="1"
-            value={b8TurnoverDraft.end}
-            onChange={(e) => {
-              const next = e.target.value;
-              if (next.trim().startsWith('-')) return;
-              setB8TurnoverDraftByQuestionId((prev) => ({
-                ...prev,
-                [questionId]: {
-                  ...(prev[questionId] ?? b8TurnoverDraftFromPersisted),
-                  end: next,
-                },
-              }));
-              setErrorById((prev) => ({ ...prev, [questionId]: null }));
-            }}
-            onBlur={() => {
-              void persistB8TurnoverDerivedAnswer(q, questionId);
-            }}
+            {...b8TurnoverInputProps(q, questionId, 'end')}
             className={numberInputClass}
             placeholder="0"
             disabled={isReadOnly}
           />
+          {renderNumericFeedback(b8TurnoverDraftId(questionId, 'end'))}
         </div>
 
         <div className="rounded border border-gray-200 bg-gray-50 px-2.5 py-2 text-xs text-gray-700">
