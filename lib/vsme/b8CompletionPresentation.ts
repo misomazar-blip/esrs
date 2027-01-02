@@ -20,8 +20,13 @@
  */
 import type { CtaCompletionAnswerState } from './ctaCompletionProjection';
 
-/** Dependency group: operations of any member can change every member's state. */
-export type B8StatusIconGroup = 'contract' | 'gender' | 'turnover';
+/**
+ * Dependency group: operations of any member can change every member's state.
+ * 'country' (Phase 3B.2) is the Country table: every Country mutation
+ * (employee commits, country changes, instance creation / cleanup, row
+ * deletion, table-level N/A / Omit) -- it has no question-level datapoint.
+ */
+export type B8StatusIconGroup = 'contract' | 'gender' | 'turnover' | 'country';
 
 /** The seven icon datapoints (normalized ids) and their dependency groups. */
 export const B8_STATUS_ICON_DATAPOINTS: Readonly<Record<string, B8StatusIconGroup>> = Object.freeze({
@@ -86,4 +91,29 @@ export const b8StatusIcon = (input: {
   if (authoritative === 'answered' && !accepted.valueShown) return null;
   if (authoritative === 'missing' && accepted.valueShown) return null;
   return authoritative;
+};
+
+// --- Phase 3B.2: the Country table icon --------------------------------------------
+
+/** What the Country card currently shows: the table, or the table-level N/A / Omitted message. */
+export type B8CountryTablePresentation = 'table' | 'na' | 'omitted';
+
+/**
+ * The Country heading icon: the published synthetic state ('b8_country'), or
+ * null. `suppressed` covers a pending Country operation, incomplete / failed
+ * hydration and unsynchronized outcomes. The presentation is a consistency
+ * guard only: an N/A / Omitted state must match the message shown; with the
+ * ordinary table shown, the published Answered / Missing is used as is (the
+ * complete-row rule is never re-derived here).
+ */
+export const b8CountryStatusIcon = (input: {
+  authoritative: CtaCompletionAnswerState | null;
+  presentation: B8CountryTablePresentation;
+  suppressed: boolean;
+}): CtaCompletionAnswerState | null => {
+  const { authoritative, presentation } = input;
+  if (input.suppressed || authoritative === null) return null;
+  if (authoritative === 'na') return presentation === 'na' ? authoritative : null;
+  if (authoritative === 'omitted') return presentation === 'omitted' ? authoritative : null;
+  return presentation === 'table' ? authoritative : null;
 };

@@ -312,10 +312,12 @@ test('client: xl-only fixed 16px slots with a 6px gap; icons on the seven rows o
   // Total employees rows keep an empty slot; the turnover card has its one icon.
   assert.equal(clientSource.split("{renderB8RowLabel('Total employees', null)}").length - 1, 2);
   assert.equal(clientSource.split('{renderB8StatusIconSlot(turnoverStatusIcon)}').length - 1, 1);
-  // Exactly two slot uses (row labels, turnover card) and eight labelled rows:
-  // no icon on helper inputs, Average employees, Country, allocation or
-  // consistency feedback, and no aggregate / heading icon.
-  assert.equal(clientSource.split('renderB8StatusIconSlot(').length - 1, 2);
+  // Exactly three slot uses (row labels, turnover card and -- Phase 3B.2 --
+  // the Country heading) and eight labelled rows: no icon on helper inputs,
+  // Average employees, Country rows, allocation or consistency feedback, and
+  // no Contract / Gender aggregate or heading icon.
+  assert.equal(clientSource.split('renderB8StatusIconSlot(').length - 1, 3);
+  assert.equal(clientSource.split('{renderB8StatusIconSlot(countryStatusIcon)}').length - 1, 1);
   assert.equal(clientSource.split('renderB8RowLabel(').length - 1, 8);
   assert.equal(clientSource.split('<QuestionStatusIcon status={status} size={16} />').length - 1, 2);
 });
@@ -329,7 +331,7 @@ test('client: operations of the icon groups are tracked (commits, clears, N/A, O
 
 // --- Phase 3A.1: turnover N/A / Omit icon suppression through the real admission path ---
 
-type Group = 'contract' | 'gender' | 'turnover';
+type Group = import('./b8CompletionPresentation').B8StatusIconGroup;
 type CatalogueQuestion = { question_id: string; vsme_datapoint_id: string };
 
 /**

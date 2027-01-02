@@ -49,6 +49,7 @@ import {
   computeB8CountryAllocation,
   formatB8CountryExactValue,
   isB8CountryEmployeesInputAvailable,
+  isB8CountryRowDeletable,
   isB8CountryRowEmpty,
   isB8CountryTableSaving,
   resolveB8CountryEmployeesCommit,
@@ -73,6 +74,7 @@ import {
 import type { B8TurnoverCommitResult, B8TurnoverField } from '@/lib/vsme/b8TurnoverNumeric';
 import {
   b8CanonicalQuestionId,
+  b8CountryStatusIcon,
   b8StatusIcon,
   b8StatusIconChainId,
   b8StatusIconGroupFor,
@@ -255,15 +257,18 @@ import {
 import type { B7WasteCatalogue, B7WasteOmittedBranches, B7WasteReportMarkers, B7WasteRowOmitRequest, B7WasteUnconfirmed } from '@/lib/vsme/b7WasteConfidentiality';
 import {
   ctaCompletionSectionsFrom,
+  ctaSyntheticCompletionSectionsFrom,
   derivedTotalPresentationFromDisplay,
   derivedTotalPresentationFromSafeState,
   derivedTotalStatusIcon,
   initialCtaCompletionProjection,
   normalizeCtaCompletionAnswerStates,
+  normalizeCtaSyntheticCompletionAnswerStates,
   operationCountKey,
   operationCountsAfter,
   reduceCtaCompletionProjection,
   resolveCtaCompletionAnswerState,
+  resolveCtaSyntheticCompletionAnswerState,
 } from '@/lib/vsme/ctaCompletionProjection';
 import type {
   CtaCompletionAnswerState,
@@ -1916,11 +1921,23 @@ export default function VsmeSectionClient() {
           }
         : null,
     );
+    // Phase 3B.2: synthetic states (exact supported keys only), validated
+    // separately so malformed synthetic data never affects the question maps;
+    // published in the same event (one lifecycle, one request).
+    const syntheticSections = ctaSyntheticCompletionSectionsFrom(Array.isArray(rawSections)
+      ? rawSections.map((section) => ({
+          section_code: String(section?.section_code ?? ''),
+          ...((states) => (states ? { synthetic_completion_answer_states: states } : {}))(
+            normalizeCtaSyntheticCompletionAnswerStates(section?.section_code, section?.synthetic_completion_answer_states),
+          ),
+        }))
+      : []);
     dispatchCtaCompletionProjection({
       type: 'publish',
       reportId: targetReportId,
       seq,
       sections: ctaCompletionSectionsFrom(normalizedSections),
+      syntheticSections,
     });
     return settle(true);
   }, [dispatchCtaCompletionProjection]);
@@ -2586,6 +2603,11 @@ export default function VsmeSectionClient() {
   const b8CountryRequestSeqRef = useRef<Record<string, number>>({});
   const [b8CountryDeletingRowIds, setB8CountryDeletingRowIds] = useState<Record<string, boolean>>({});
   const [b8CountrySyncErrorFor, setB8CountrySyncErrorFor] = useState<string | null>(null);
+  // Phase 3B.2 (presentation only): the report whose Country rows were
+  // hydrated successfully (b8CountryRowsHydratedRef is also set on failure)
+  // and whose table-level N/A / Omitted state was loaded successfully.
+  const [b8CountryRowsHydratedFor, setB8CountryRowsHydratedFor] = useState<string | null>(null);
+  const [b8CountryTableStateLoadedFor, setB8CountryTableStateLoadedFor] = useState<string | null>(null);
   // Phase 2B.2: table-level N/A / Omit saving state, scoped by report and the
   // Country table (report-keyed operation counts; see
   // beginB8CountryTableSaving) instead of the question-keyed savingById,
@@ -2941,6 +2963,8 @@ export default function VsmeSectionClient() {
     b8CountryRequestSeqRef.current = {};
     setB8CountryDeletingRowIds({});
     setB8CountrySyncErrorFor(null);
+    setB8CountryRowsHydratedFor(null);
+    setB8CountryTableStateLoadedFor(null);
     setB8OpenCountryRowId(null);
     setB8TypedCountryRowId(null);
     setB8CountryDropdownPos(null);
@@ -3558,6 +3582,7 @@ export default function VsmeSectionClient() {
             setB8CountryInputByRowId({ [emptyRow.id]: '' });
             setB8CountryLoading(false);
             b8CountryRowsHydratedRef.current = true;
+            setB8CountryRowsHydratedFor(reportId);
           }
           return;
         }
@@ -3618,6 +3643,7 @@ export default function VsmeSectionClient() {
           }, {}));
           setB8CountryLoading(false);
           b8CountryRowsHydratedRef.current = true;
+          setB8CountryRowsHydratedFor(reportId);
         }
       } catch (error: any) {
         if (!cancelled) {
@@ -10163,14 +10189,17 @@ export default function VsmeSectionClient() {
   // runs on ONE ordered chain per report. An operation starts only while its
   // report is still active; closing the chain (unmount) cancels operations
   // that have not started.
+  // Phase 3B.2: tracked (presentation only) from admission until settlement --
+  // also when skipped for an inactive report or cancelled by a closed chain --
+  // so the Country status icon stays suppressed meanwhile.
   const enqueueB8CountryOperation = useCallback((targetReportId: string, operation: () => Promise<void>): Promise<void> => (
-    numericCommitCoordinator.enqueue(targetReportId, B8_COUNTRY_CHAIN_ID, async () => {
+    trackB8IconOperation(targetReportId, 'country', numericCommitCoordinator.enqueue(targetReportId, B8_COUNTRY_CHAIN_ID, async () => {
       if (reportIdRef.current !== targetReportId) return;
       await operation();
     }).catch((error: unknown) => {
       if (!(error instanceof NumericCommitChainClosedError)) console.error('B8 Country operation failed', error);
-    })
-  ), [numericCommitCoordinator]);
+    }))
+  ), [numericCommitCoordinator, trackB8IconOperation]);
 
   const setB8CountryEmploymentTableState = useCallback(async (
     questionId: string,
@@ -10387,6 +10416,7 @@ export default function VsmeSectionClient() {
             value_jsonb: Object.keys(nextJson).length > 0 ? nextJson : {},
           };
         }));
+        setB8CountryTableStateLoadedFor(reportId);
       } catch (error: any) {
         if (cancelled) return;
         setErrorById((prev) => ({
@@ -11099,6 +11129,9 @@ export default function VsmeSectionClient() {
         },
       });
       if (!done) return;
+      // Phase 3B.2: the employee commit (not admitted through
+      // enqueueB8CountryOperation, so counted once) suppresses the Country icon.
+      void trackB8IconOperation(targetReportId, 'country', done);
       setNumericFeedback(key, null);
       void done.then((result) => {
         if (!isB8CountryReportActive(targetReportId)) return;
@@ -11231,6 +11264,26 @@ export default function VsmeSectionClient() {
         ) : null}
       </>
     );
+
+    // --- B8 Phase 3B.2: authoritative Country status icon (xl and above) ----
+    // The state is the published synthetic 'b8_country' state (never derived
+    // from rows, counts, allocation or counters). Suppressed while the table
+    // or its table-level state is not (successfully) loaded for this report, a
+    // Country operation is queued or running, a Country save is not
+    // synchronized, or an N/A / Omitted state disagrees with the message shown.
+    const b8CountryIconReady = Boolean(reportId)
+      && !b8CountryLoading
+      && b8CountryRowsHydratedFor === reportId
+      && b8CountryTableStateLoadedFor === reportId;
+    const b8CountryOperationsPending = Boolean(reportId)
+      && (b8IconOperationCounts[operationCountKey(String(reportId), b8StatusIconChainId('country'))] ?? 0) > 0;
+    const b8CountryUnsynchronized = Boolean(reportId && b8CountrySyncErrorFor === reportId)
+      || b8CountryRows.some((row) => getNumericFeedback(b8CountryEmployeesDraftId(row.id))?.kind === 'sync');
+    const countryStatusIcon = b8CountryStatusIcon({
+      authoritative: resolveCtaSyntheticCompletionAnswerState(ctaCompletionProjection, reportId, 'B8', 'b8_country'),
+      presentation: countryTableCarrierState === 'na' ? 'na' : countryTableCarrierState === 'omitted' ? 'omitted' : 'table',
+      suppressed: !b8CountryIconReady || b8CountryOperationsPending || b8CountryUnsynchronized,
+    });
 
     const formatReadOnlyValue = (
       question: any,
@@ -12116,7 +12169,11 @@ export default function VsmeSectionClient() {
               Below xl the existing heading, N/A toggle and table options menu
               are kept. */}
           <div className="border-b border-[#DFE5E1] px-1 pb-2 text-[16px] leading-[24px] xl:text-[15px] xl:leading-[22px] font-medium text-[#19201C] xl:flex xl:items-center xl:justify-between xl:gap-4 xl:pb-[10px] xl:pl-2 xl:pr-1">
-            <span className="xl:min-w-0">Workforce by country of employment</span>
+            {/* Phase 3B.2: fixed 16px slot and 6px gap at xl (kept when suppressed). */}
+            <span className="xl:flex xl:min-w-0 xl:items-center xl:gap-1.5">
+              {renderB8StatusIconSlot(countryStatusIcon)}
+              <span className="xl:min-w-0">Workforce by country of employment</span>
+            </span>
             <div className="relative hidden shrink-0 xl:flex xl:items-center xl:gap-5" data-question-options-root>
               {renderCountryTableSensitiveConfirm()}
               {(getAnswerStatePolicy(countryTableCarrierQuestion).allowNa || getAnswerStatePolicy(countryTableCarrierQuestion).allowOmit) ? (
@@ -12331,7 +12388,14 @@ export default function VsmeSectionClient() {
 
                           <td className="px-3 py-2 border-b border-gray-200 align-top">
                             <div className="flex h-8 items-center justify-end gap-1">
-                              {b8CountryRows.length > 1 ? (
+                              {/* Phase 3B.3: also the last row when it holds anything
+                                  (the only empty placeholder has no Delete). */}
+                              {isB8CountryRowDeletable({
+                                rowCount: b8CountryRows.length,
+                                row,
+                                pendingCountryCode,
+                                employeesDraft,
+                              }) ? (
                                 <button
                                   type="button"
                                   onClick={() => {

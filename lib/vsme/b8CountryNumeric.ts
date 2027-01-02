@@ -165,6 +165,25 @@ export const isB8CountryEmployeesInputAvailable = (
   || String(row.employees ?? '').trim() !== ''
 );
 
+/**
+ * Phase 3B.3: visibility of a row's Delete control. With several rows, as
+ * before (always). With a single row, whenever it holds anything: a persisted
+ * instance or accepted country / employee count (zero included), a pending
+ * country request or a non-empty employee draft. Only the single completely
+ * empty local placeholder has no Delete control.
+ */
+export const isB8CountryRowDeletable = (input: {
+  rowCount: number;
+  row: B8CountryAcceptedRow;
+  pendingCountryCode?: string | null;
+  employeesDraft?: string | null;
+}): boolean => (
+  input.rowCount > 1
+  || !isB8CountryRowEmpty(input.row)
+  || normalizeCountryCode(input.pendingCountryCode) !== ''
+  || String(input.employeesDraft ?? '').trim() !== ''
+);
+
 /** Rows after a confirmed deletion; an emptied table keeps one fresh placeholder. */
 export const b8CountryRowsAfterDelete = (
   rows: readonly B8CountryAcceptedRow[],

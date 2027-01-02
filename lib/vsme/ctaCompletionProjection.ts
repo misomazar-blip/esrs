@@ -83,6 +83,66 @@ export const ctaCompletionSectionsFrom = (
 };
 
 /**
+ * B8 Phase 3B.2: section_code -> exact synthetic item keys a section may
+ * publish in `synthetic_completion_answer_states` (get_vsme_ctas_for_report_v2,
+ * Phase 3B.1). Synthetic items carry no question id; every other key is
+ * unsupported and dropped.
+ */
+const SUPPORTED_SYNTHETIC_KEYS: Readonly<Record<string, ReadonlySet<string>>> = Object.freeze({
+  B8: new Set(['b8_country']),
+});
+
+/** synthetic key -> authoritative state. Null prototype, frozen. */
+export type CtaSyntheticCompletionAnswerStates = Readonly<Record<string, CtaCompletionAnswerState>>;
+
+/**
+ * Validates one section's `synthetic_completion_answer_states`, separately
+ * from (and never affecting) its question-level map. A value that is not a
+ * plain JSON object yields `undefined`; inside a valid object only the exact
+ * supported keys of that section with a valid state are kept.
+ */
+export const normalizeCtaSyntheticCompletionAnswerStates = (
+  sectionCode: unknown,
+  raw: unknown,
+): CtaSyntheticCompletionAnswerStates | undefined => {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const prototype = Object.getPrototypeOf(raw);
+  if (prototype !== Object.prototype && prototype !== null) return undefined;
+  const supported = SUPPORTED_SYNTHETIC_KEYS[String(sectionCode ?? '').trim().toUpperCase()];
+  const states: Record<string, CtaCompletionAnswerState> = Object.create(null);
+  for (const [key, rawState] of Object.entries(raw as Record<string, unknown>)) {
+    if (!supported || !supported.has(key)) continue;
+    if (typeof rawState !== 'string' || !VALID_STATES.has(rawState)) continue;
+    states[key] = rawState as CtaCompletionAnswerState;
+  }
+  return Object.freeze(states);
+};
+
+/** section_code (upper case) -> its validated synthetic states; sections without a valid map are absent. */
+export type CtaSyntheticCompletionSections = Readonly<Record<string, CtaSyntheticCompletionAnswerStates>>;
+
+/** Same duplicate-section rejection as ctaCompletionSectionsFrom. */
+export const ctaSyntheticCompletionSectionsFrom = (
+  sections: ReadonlyArray<{ section_code?: unknown; synthetic_completion_answer_states?: CtaSyntheticCompletionAnswerStates }>,
+): CtaSyntheticCompletionSections => {
+  const codeOf = (section: { section_code?: unknown }) => String(section?.section_code ?? '').trim().toUpperCase();
+  const occurrences = new Map<string, number>();
+  for (const section of sections) {
+    const code = codeOf(section);
+    if (code) occurrences.set(code, (occurrences.get(code) ?? 0) + 1);
+  }
+  const result: Record<string, CtaSyntheticCompletionAnswerStates> = Object.create(null);
+  for (const section of sections) {
+    const code = codeOf(section);
+    if (!code || occurrences.get(code) !== 1) continue;
+    if (section.synthetic_completion_answer_states) result[code] = section.synthetic_completion_answer_states;
+  }
+  return Object.freeze(result);
+};
+
+const NO_SYNTHETIC_SECTIONS: CtaSyntheticCompletionSections = Object.freeze(Object.create(null));
+
+/**
  * The projection the icons may consume, for the report it was published
  * for. `pendingSeq` is the newest admitted, unresolved refreshCta request of
  * that report; `settledSeq` the newest request that published or failed;
@@ -91,6 +151,8 @@ export const ctaCompletionSectionsFrom = (
 export type CtaCompletionProjectionState = {
   reportId: string | null;
   sections: CtaCompletionSections | null;
+  /** Phase 3B.2: synthetic states, published atomically with `sections`. */
+  syntheticSections: CtaSyntheticCompletionSections | null;
   pendingSeq: number | null;
   settledSeq: number | null;
   failed: boolean;
@@ -99,6 +161,7 @@ export type CtaCompletionProjectionState = {
 export const initialCtaCompletionProjection = (reportId: string | null = null): CtaCompletionProjectionState => ({
   reportId,
   sections: null,
+  syntheticSections: null,
   pendingSeq: null,
   settledSeq: null,
   failed: false,
@@ -114,7 +177,14 @@ export type CtaCompletionProjectionEvent =
    * report. Accepted only when `seq` is the pending request admitted in
    * the current view (CTA.3a).
    */
-  | { type: 'publish'; reportId: string; seq: number; sections: CtaCompletionSections }
+  | {
+    type: 'publish';
+    reportId: string;
+    seq: number;
+    sections: CtaCompletionSections;
+    /** Phase 3B.2: omitted (older RPC / caller) -> no synthetic state. */
+    syntheticSections?: CtaSyntheticCompletionSections;
+  }
   /** Request `seq` failed (RPC error or thrown); same acceptance rule as publish. */
   | { type: 'fail'; reportId: string; seq: number };
 
@@ -142,7 +212,14 @@ export const reduceCtaCompletionProjection = (
   if (state.reportId !== event.reportId) return state;
   if (state.pendingSeq === null || event.seq !== state.pendingSeq) return state;
   if (event.type === 'publish') {
-    return { reportId: state.reportId, sections: event.sections, pendingSeq: null, settledSeq: event.seq, failed: false };
+    return {
+      reportId: state.reportId,
+      sections: event.sections,
+      syntheticSections: event.syntheticSections ?? NO_SYNTHETIC_SECTIONS,
+      pendingSeq: null,
+      settledSeq: event.seq,
+      failed: false,
+    };
   }
   return { ...state, pendingSeq: null, settledSeq: event.seq, failed: true };
 };
@@ -165,6 +242,25 @@ export const resolveCtaCompletionAnswerState = (
   const key = normalizeQuestionKey(questionId);
   if (!states || !key) return null;
   return Object.prototype.hasOwnProperty.call(states, key) ? states[key] : null;
+};
+
+/**
+ * Phase 3B.2: the published state of one synthetic item (exact key), or
+ * `null` under exactly the same conditions as resolveCtaCompletionAnswerState
+ * (another report, nothing published, a refresh in flight, the newest refresh
+ * failed) or when the section / key is absent.
+ */
+export const resolveCtaSyntheticCompletionAnswerState = (
+  projection: CtaCompletionProjectionState,
+  reportId: string | null | undefined,
+  sectionCode: string,
+  syntheticKey: string,
+): CtaCompletionAnswerState | null => {
+  if (!reportId || projection.reportId !== reportId) return null;
+  if (!projection.sections || !projection.syntheticSections || projection.pendingSeq !== null || projection.failed) return null;
+  const states = projection.syntheticSections[String(sectionCode ?? '').trim().toUpperCase()];
+  if (!states || typeof syntheticKey !== 'string') return null;
+  return Object.prototype.hasOwnProperty.call(states, syntheticKey) ? states[syntheticKey] : null;
 };
 
 /**

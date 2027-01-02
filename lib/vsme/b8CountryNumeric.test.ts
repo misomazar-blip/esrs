@@ -69,6 +69,7 @@ const {
   computeB8CountryAllocation,
   formatB8CountryExactValue,
   isB8CountryEmployeesInputAvailable,
+  isB8CountryRowDeletable,
   isB8CountryRowEmpty,
   isB8CountryTableSaving,
   resolveB8CountryEmployeesCommit,
@@ -1096,4 +1097,88 @@ test('3A client: the employee input keeps the table-state and deletion condition
   assert.match(clientSource, /disabled=\{countryTableLocked \|\| !employeesInputAvailable \|\| rowDeleting\}/);
   assert.match(clientSource, /\{\(!countryTableLocked && !employeesInputAvailable\) \? \(\n\s*<div[^>]*>\n\s*Select a country first\./);
   assert.doesNotMatch(clientSource, /rowHasCountry/);
+});
+
+// --- Phase 3B.3: deleting the last Country row ----------------------------------------
+
+test('3B.3: Delete visibility -- several rows unchanged; a single row whenever it holds anything', () => {
+  const deletable = (r: Row, rowCount = 1, pendingCountryCode?: string, employeesDraft?: string) => (
+    isB8CountryRowDeletable({ rowCount, row: r, pendingCountryCode, employeesDraft })
+  );
+  // Several rows: always (existing behaviour), also for empty placeholders.
+  assert.equal(deletable(row('ui-1', null, '', ''), 2), true);
+  assert.equal(deletable(row('ui-1', 'inst', 'SK', '4'), 3), true);
+  // Single row with persisted / accepted data (zero included) or a partial row.
+  assert.equal(deletable(row('ui-1', 'inst', 'SK', '12.5')), true);
+  assert.equal(deletable(row('ui-1', 'inst', 'SK', '0')), true);
+  assert.equal(deletable(row('ui-1', 'inst', '', '30.3')), true);
+  assert.equal(deletable(row('ui-1', 'inst', 'SK', '')), true);
+  assert.equal(deletable(row('ui-1', 'inst', '', '')), true);
+  // Single unpersisted row with a pending country or a non-empty draft.
+  assert.equal(deletable(row('ui-1', null, '', ''), 1, 'CZ'), true);
+  assert.equal(deletable(row('ui-1', null, '', ''), 1, undefined, '7'), true);
+  assert.equal(deletable(row('ui-1', null, '', ''), 1, undefined, '1,2.3'), true);
+  // The only completely empty local placeholder: hidden.
+  assert.equal(deletable(row('ui-1', null, '', '')), false);
+  assert.equal(deletable(row('ui-1', null, '', ''), 1, '  ', '   '), false);
+});
+
+test('3B.3: deleting the last populated row (zero count) leaves one fresh empty placeholder', async () => {
+  const t = makeTable([row('ui-1', 'inst-a', 'SK', '0')]);
+  t.db.seed('inst-a', 'SK', 0);
+  assert.equal(isB8CountryRowDeletable({ rowCount: 1, row: t.state.rows[0] }), true);
+  await t.deleteRow('ui-1');
+  assert.deepEqual(t.db.calls, ['delete:inst-a', 'refresh']);
+  assert.equal(t.db.instances.size, 0);
+  assert.equal(t.state.rows.length, 1);
+  const placeholder = t.state.rows[0];
+  assert.notEqual(placeholder.id, 'ui-1');
+  assert.deepEqual(placeholder, row(placeholder.id, null, '', ''));
+  assert.equal(isB8CountryRowDeletable({ rowCount: 1, row: placeholder }), false);
+});
+
+test('3B.3: deleting the last partial row removes its instance through the existing path', async () => {
+  const t = makeTable([row('ui-1', 'inst-a', '', '30.3')]);
+  t.db.seed('inst-a', null, 30.3);
+  await t.deleteRow('ui-1');
+  assert.deepEqual(t.db.rpcCalls(), ['delete:inst-a']);
+  assert.equal(t.state.rows.length, 1);
+  assert.notEqual(t.state.rows[0].id, 'ui-1');
+  assert.ok(isB8CountryRowEmpty(t.state.rows[0]));
+});
+
+test('3B.3: deleting the last row holding only a numeric draft sends no RPC and drops the draft', async () => {
+  const t = makeTable([row('ui-1', null, '', '')]);
+  t.editEmployees('ui-1', '7');
+  assert.equal(isB8CountryRowDeletable({ rowCount: 1, row: t.state.rows[0], employeesDraft: t.state.drafts[t.draftKey('report-a', 'ui-1')] }), true);
+  await t.deleteRow('ui-1');
+  assert.deepEqual(t.db.calls, []);
+  assert.equal(t.state.drafts[t.draftKey('report-a', 'ui-1')], undefined);
+  assert.equal(t.state.rows.length, 1);
+  assert.notEqual(t.state.rows[0].id, 'ui-1');
+});
+
+test('3B.3: deleting the last row with a pending country runs after it, in order, and removes the created instance', async () => {
+  const t = makeTable([row('ui-1', null, '', '')]);
+  const gate = deferred();
+  t.db.upsertGate = gate;
+  const change = t.changeCountry('ui-1', 'CZ');
+  const deletion = t.deleteRow('ui-1');
+  t.db.upsertGate = null;
+  gate.release();
+  await Promise.all([change, deletion]);
+  assert.deepEqual(t.db.rpcCalls(), ['create', 'upsert:inst-1:CZ:null', 'delete:inst-1']);
+  assert.equal(t.db.instances.size, 0);
+  assert.equal(t.state.rows.length, 1);
+  assert.notEqual(t.state.rows[0].id, 'ui-1');
+  assert.ok(isB8CountryRowEmpty(t.state.rows[0]));
+});
+
+test('3B.3 client: the existing Delete control, handler and conditions, with the new visibility rule', () => {
+  assert.doesNotMatch(clientSource, /b8CountryRows\.length > 1 \?/);
+  assert.match(clientSource, /\{isB8CountryRowDeletable\(\{\n\s*rowCount: b8CountryRows\.length,\n\s*row,\n\s*pendingCountryCode,\n\s*employeesDraft,\n\s*\}\) \? \(\n\s*<button\n\s*type="button"\n\s*onClick=\{\(\) => \{\n\s*requestB8CountryRowDelete\(row\.id\);/);
+  assert.match(clientSource, /aria-label="Delete row"\n\s*title="Delete row"/);
+  assert.match(clientSource, /disabled=\{countryTableLocked \|\| rowDeleting\}/);
+  assert.match(clientSource, /<span className="xl:hidden">Delete row<\/span>/);
+  assert.match(clientSource, /setB8CountryRows\(\(prev\) => b8CountryRowsAfterDelete\(prev, rowId, createEmptyB8CountryRow\)\);/);
 });
