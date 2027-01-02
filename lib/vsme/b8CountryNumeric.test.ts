@@ -64,10 +64,12 @@ const {
   b8CountryEmployeesParam,
   b8CountryNumericSaveOutcome,
   b8CountryRowsAfterDelete,
+  beginB8CountryTableSaving,
   checkB8CountryEmployeesStorage,
   computeB8CountryAllocation,
   formatB8CountryExactValue,
   isB8CountryRowEmpty,
+  isB8CountryTableSaving,
   resolveB8CountryEmployeesCommit,
   runB8CountryCountryChange,
   runB8CountryEmployeesCommit,
@@ -853,4 +855,180 @@ test('protected contracts: Country SQL and completion artifacts unchanged', () =
   assert.equal(sha('../../database/fix_b8_country_repeatable_instance_lifecycle.sql'), '45c3b066a795a595f7d51d96a80649bcd2432b1412e7f5252960420a2b5eb4a0');
   assert.equal(sha('../../database/fix_b8_country_decimal_employee_counts.sql'), '56471e836b98cdbaf52daadb572db61b02d91d7663f19259c9f52156148dcfa8');
   assert.equal(sha('../../database/fix_b8_country_decimal_employee_counts_dryrun.sql'), '2c8dee014c55f7c32b822a1335132b72833f88a5b442bbf48957e09533e37e42');
+});
+
+// --- Phase 2B.2: report-scoped table-level saving state --------------------------------
+
+/**
+ * setB8CountryEmploymentTableState in miniature: the saving state begun when
+ * the action is requested (before it is queued), the action admitted to the
+ * Country chain (skipped when its report is no longer active, cancelled when
+ * the chain closes), the existing write / CTA refresh / omitted-summary
+ * sequence, and the release in finally.
+ */
+const makeTableStateHarness = () => {
+  const coordinator = new NumericCommitCoordinator();
+  const state = { activeReportId: 'report-a', counts: {} as Readonly<Record<string, number>> };
+  const calls: string[] = [];
+  const update = (next: (prev: Readonly<Record<string, number>>) => Readonly<Record<string, number>>) => {
+    state.counts = next(state.counts);
+  };
+  const saving = (reportId: string | null) => isB8CountryTableSaving(state.counts, reportId);
+  const enqueue = (reportId: string, operation: () => Promise<void>) => coordinator.enqueue(reportId, B8_COUNTRY_CHAIN_ID, async () => {
+    if (state.activeReportId !== reportId) return;
+    await operation();
+  }).catch((error: unknown) => {
+    if (!(error instanceof NumericCommitChainClosedError)) throw error;
+  });
+  const requestTableState = async (
+    reportId: string,
+    label: string,
+    io: { gate?: Deferred; writeFails?: boolean; refreshOk?: boolean; summaryOk?: boolean } = {},
+  ) => {
+    const release = beginB8CountryTableSaving(update, reportId);
+    try {
+      await enqueue(reportId, async () => {
+        const result = await runB8CountryTableState({
+          write: async () => {
+            calls.push(`write:${reportId}:${label}`);
+            if (io.gate) await io.gate.promise;
+            if (io.writeFails) throw new Error('rpc failed');
+          },
+          refresh: async () => { calls.push('refresh'); return io.refreshOk ?? true; },
+          syncSummary: async () => { calls.push('summary'); return io.summaryOk ?? true; },
+        });
+        calls.push(`result:${result.kind}${result.kind === 'saved' && result.syncFailed ? ':sync_failed' : ''}`);
+      });
+    } finally {
+      release();
+    }
+  };
+  return { coordinator, state, calls, saving, enqueue, requestTableState };
+};
+
+for (const action of ['na', 'omit', 'unomit'] as const) {
+  test(`2B.2: ${action} in report A, navigate to report B, A settles -- B never disabled, A not stale`, async () => {
+    const h = makeTableStateHarness();
+    const gate = deferred();
+    const pending = h.requestTableState('report-a', action, { gate });
+    await Promise.resolve();
+    assert.equal(h.saving('report-a'), true);
+    h.state.activeReportId = 'report-b';
+    assert.equal(h.saving('report-b'), false);
+    gate.release();
+    await pending;
+    assert.equal(h.saving('report-b'), false);
+    h.state.activeReportId = 'report-a';
+    assert.equal(h.saving('report-a'), false);
+    assert.deepEqual(h.state.counts, {});
+    assert.deepEqual(h.calls, [`write:report-a:${action}`, 'refresh', 'summary', 'result:saved']);
+  });
+}
+
+test('2B.2: a table-state action queued behind a row write is saving from admission until settlement', async () => {
+  const h = makeTableStateHarness();
+  const rowGate = deferred();
+  const rowWrite = h.enqueue('report-a', async () => { h.calls.push('row-write'); await rowGate.promise; });
+  const pending = h.requestTableState('report-a', 'na');
+  await Promise.resolve();
+  assert.equal(h.saving('report-a'), true);
+  assert.deepEqual(h.calls, ['row-write']);
+  rowGate.release();
+  await Promise.all([rowWrite, pending]);
+  assert.equal(h.saving('report-a'), false);
+  assert.deepEqual(h.calls, ['row-write', 'write:report-a:na', 'refresh', 'summary', 'result:saved']);
+});
+
+test('2B.2: navigation before a queued action starts releases it without running it', async () => {
+  const h = makeTableStateHarness();
+  const rowGate = deferred();
+  const rowWrite = h.enqueue('report-a', async () => { await rowGate.promise; });
+  const pending = h.requestTableState('report-a', 'omit');
+  await Promise.resolve();
+  h.state.activeReportId = 'report-b';
+  rowGate.release();
+  await Promise.all([rowWrite, pending]);
+  assert.deepEqual(h.calls, []);
+  assert.equal(h.saving('report-a'), false);
+  assert.equal(h.saving('report-b'), false);
+});
+
+test('2B.2: unmount (closed chain) releases a queued action without running it', async () => {
+  const h = makeTableStateHarness();
+  const rowGate = deferred();
+  const rowWrite = h.enqueue('report-a', async () => { await rowGate.promise; });
+  const pending = h.requestTableState('report-a', 'na');
+  await Promise.resolve();
+  assert.equal(h.saving('report-a'), true);
+  h.coordinator.close();
+  await pending;
+  assert.equal(h.saving('report-a'), false);
+  rowGate.release();
+  await rowWrite;
+  assert.deepEqual(h.calls, []);
+});
+
+test('2B.2: success, failed write and failed synchronization all finalize the saving state, no retry', async () => {
+  const cases = [
+    { name: 'saved', io: {}, expected: ['write:report-a:x', 'refresh', 'summary', 'result:saved'] },
+    { name: 'write failed', io: { writeFails: true }, expected: ['write:report-a:x', 'result:not_saved'] },
+    { name: 'cta failed', io: { refreshOk: false }, expected: ['write:report-a:x', 'refresh', 'summary', 'result:saved:sync_failed'] },
+    { name: 'summary failed', io: { summaryOk: false }, expected: ['write:report-a:x', 'refresh', 'summary', 'result:saved:sync_failed'] },
+  ];
+  for (const testCase of cases) {
+    const h = makeTableStateHarness();
+    const gate = deferred();
+    const pending = h.requestTableState('report-a', 'x', { ...testCase.io, gate });
+    await Promise.resolve();
+    assert.equal(h.saving('report-a'), true, testCase.name);
+    gate.release();
+    await pending;
+    assert.equal(h.saving('report-a'), false, testCase.name);
+    assert.deepEqual(h.calls, testCase.expected, testCase.name);
+  }
+});
+
+test('2B.2: an older action never clears a newer one; release is idempotent and report-scoped', async () => {
+  let counts: Readonly<Record<string, number>> = {};
+  const update = (next: (prev: Readonly<Record<string, number>>) => Readonly<Record<string, number>>) => { counts = next(counts); };
+  const older = beginB8CountryTableSaving(update, 'report-a');
+  const newer = beginB8CountryTableSaving(update, 'report-a');
+  const other = beginB8CountryTableSaving(update, 'report-b');
+  older();
+  older();
+  assert.equal(isB8CountryTableSaving(counts, 'report-a'), true);
+  newer();
+  assert.equal(isB8CountryTableSaving(counts, 'report-a'), false);
+  assert.equal(isB8CountryTableSaving(counts, 'report-b'), true);
+  other();
+  assert.deepEqual(counts, {});
+  assert.equal(isB8CountryTableSaving(counts, null), false);
+  // Two queued actions of one report: the first settling keeps the second's state.
+  const h = makeTableStateHarness();
+  const firstGate = deferred();
+  const secondGate = deferred();
+  const first = h.requestTableState('report-a', 'na', { gate: firstGate });
+  const second = h.requestTableState('report-a', 'omit', { gate: secondGate });
+  firstGate.release();
+  await first;
+  assert.equal(h.saving('report-a'), true);
+  secondGate.release();
+  await second;
+  assert.equal(h.saving('report-a'), false);
+});
+
+test('2B.2 client: one report-scoped projection for every Country N/A / Omit control', () => {
+  assert.doesNotMatch(clientSource, /savingById\[effectiveCountryTableCarrierQuestionId\]/);
+  assert.match(clientSource, /const countryTableSaving = isB8CountryTableSaving\(b8CountryTableSavingCounts, reportId\);/);
+  // xl N/A + Omit switches, below-xl N/A toggle and options button, and the debug projections.
+  assert.equal(clientSource.split('disabled={countryTableIsSensitive || countryTableSaving}').length - 1, 2);
+  assert.equal(clientSource.split('disabled={countryTableSaving}').length - 1, 2);
+  assert.equal(clientSource.split('toggleDisabled: (countryTableIsSensitive || countryTableSaving),').length - 1, 1);
+  assert.equal(clientSource.split('menuDisabled: countryTableSaving,').length - 1, 2);
+  const producer = clientSource.slice(
+    clientSource.indexOf('const setB8CountryEmploymentTableState = useCallback('),
+    clientSource.indexOf('const resolveB8CountryTableCarrierQuestionId = useCallback('),
+  );
+  assert.doesNotMatch(producer, /setSavingById/);
+  assert.match(producer, /const releaseTableSaving = beginB8CountryTableSaving\(setB8CountryTableSavingCounts, targetReportId\);[\s\S]*?try \{\n\s*\/\/ Queued behind[\s\S]*?await enqueueB8CountryOperation\(targetReportId,[\s\S]*?\} finally \{\n\s*releaseTableSaving\(\);\n\s*\}/);
 });

@@ -34,6 +34,8 @@ import { normalizeDecimalString, toExactJsonNumber } from '../exactNumericTransp
 import { formatLosslessNumericInputDisplay } from '../formatNumericDisplay';
 import { NUMERIC_INPUT_PRECISION_MESSAGE, resolveNumericAnswerCommit } from '../numericAnswerCommit';
 import type { NumericAnswerCommit, NumericSaveOutcome } from '../numericAnswerCommit';
+import { operationCountKey, operationCountsAfter } from './ctaCompletionProjection';
+import type { OperationCounts } from './ctaCompletionProjection';
 
 // --- Policy and messages ------------------------------------------------------
 
@@ -386,6 +388,36 @@ export const runB8CountryTableState = async (io: {
   const summarySynced = await refreshed(io.syncSummary);
   return { kind: 'saved', syncFailed: !(ctaRefreshed && summarySynced) };
 };
+
+// --- Table-level saving state (Phase 2B.2) ----------------------------------------
+
+/**
+ * Saving state of a table-level N/A / Omit action, scoped by the originating
+ * report and the Country table (B8_COUNTRY_CHAIN_ID) with the existing
+ * report-keyed operation counts. Begun when the action is requested (before
+ * it is queued) and released exactly once when it settles -- also when its
+ * report is no longer active, the queued operation is skipped or the chain
+ * closes -- so another report never inherits it, the originating report
+ * never keeps a stale one, and an older action never clears a newer one.
+ */
+export const beginB8CountryTableSaving = (
+  update: (next: (prev: OperationCounts) => OperationCounts) => void,
+  reportId: string,
+): (() => void) => {
+  const key = operationCountKey(reportId, B8_COUNTRY_CHAIN_ID);
+  update((prev) => operationCountsAfter(prev, key, 1));
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    update((prev) => operationCountsAfter(prev, key, -1));
+  };
+};
+
+/** True while a table-level N/A / Omit action of this report is queued or running. */
+export const isB8CountryTableSaving = (counts: OperationCounts, reportId: string | null | undefined): boolean => (
+  Boolean(reportId) && (counts[operationCountKey(String(reportId), B8_COUNTRY_CHAIN_ID)] ?? 0) > 0
+);
 
 // --- Allocation summary -----------------------------------------------------------
 

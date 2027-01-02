@@ -45,9 +45,11 @@ import {
   b8CountryCodesInOtherRows,
   b8CountryNumericSaveOutcome,
   b8CountryRowsAfterDelete,
+  beginB8CountryTableSaving,
   computeB8CountryAllocation,
   formatB8CountryExactValue,
   isB8CountryRowEmpty,
+  isB8CountryTableSaving,
   resolveB8CountryEmployeesCommit,
   runB8CountryCountryChange,
   runB8CountryEmployeesCommit,
@@ -2564,6 +2566,11 @@ export default function VsmeSectionClient() {
   const b8CountryRequestSeqRef = useRef<Record<string, number>>({});
   const [b8CountryDeletingRowIds, setB8CountryDeletingRowIds] = useState<Record<string, boolean>>({});
   const [b8CountrySyncErrorFor, setB8CountrySyncErrorFor] = useState<string | null>(null);
+  // Phase 2B.2: table-level N/A / Omit saving state, scoped by report and the
+  // Country table (report-keyed operation counts; see
+  // beginB8CountryTableSaving) instead of the question-keyed savingById,
+  // which other reports share for the same carrier question.
+  const [b8CountryTableSavingCounts, setB8CountryTableSavingCounts] = useState<OperationCounts>({});
   const b8CountryTableStateRef = useRef<{ reportId: string | null; locked: boolean }>({ reportId: null, locked: false });
   const [b8CountryLoading, setB8CountryLoading] = useState(false);
   const [b8CountryInputByRowId, setB8CountryInputByRowId] = useState<Record<string, string>>({});
@@ -10149,87 +10156,92 @@ export default function VsmeSectionClient() {
       nextOmitted,
     });
 
-    setSavingById((prev) => ({ ...prev, [questionId]: true }));
+    // Phase 2B.2: report-scoped saving state from the request until the
+    // action settles (queued, running, synchronizing); released in finally,
+    // also after navigation, a skipped operation or a closed chain.
+    const releaseTableSaving = beginB8CountryTableSaving(setB8CountryTableSavingCounts, targetReportId);
     setErrorById((prev) => ({ ...prev, [questionId]: null, b8country_table: null }));
 
-    // Queued behind every earlier Country operation of this report, so a
-    // pending row write runs (and is refused) in request order.
-    await enqueueB8CountryOperation(targetReportId, async () => {
-      const result = await runB8CountryTableState({
-        write: async () => {
-          const supabase = createSupabaseBrowserClient();
-          const { data: rpcData, error: rpcError } = await supabase.rpc('set_b8_country_employment_table_state', {
-            p_report_id: targetReportId,
-            p_set_na: nextNa,
-            p_set_omitted: nextOmitted,
-          });
+    try {
+      // Queued behind every earlier Country operation of this report, so a
+      // pending row write runs (and is refused) in request order.
+      await enqueueB8CountryOperation(targetReportId, async () => {
+        const result = await runB8CountryTableState({
+          write: async () => {
+            const supabase = createSupabaseBrowserClient();
+            const { data: rpcData, error: rpcError } = await supabase.rpc('set_b8_country_employment_table_state', {
+              p_report_id: targetReportId,
+              p_set_na: nextNa,
+              p_set_omitted: nextOmitted,
+            });
 
-          console.log('[B8 DEBUG] set_b8_country_employment_table_state rpc response', {
-            questionId,
-            nextNa,
-            nextOmitted,
-            rpcData,
-            rpcError,
-          });
+            console.log('[B8 DEBUG] set_b8_country_employment_table_state rpc response', {
+              questionId,
+              nextNa,
+              nextOmitted,
+              rpcData,
+              rpcError,
+            });
 
-          if (rpcError) throw rpcError;
-          if (!isTargetReportActive()) return;
+            if (rpcError) throw rpcError;
+            if (!isTargetReportActive()) return;
 
-          // Confirmed table state for operations queued behind this one.
-          b8CountryTableStateRef.current = { reportId: targetReportId, locked: nextNa || nextOmitted };
+            // Confirmed table state for operations queued behind this one.
+            b8CountryTableStateRef.current = { reportId: targetReportId, locked: nextNa || nextOmitted };
 
-          setAnswersById((prev) => ({
-            ...prev,
-            [questionId]: {
-              ...(prev[questionId] ?? {}),
-              na: nextNa,
-              omitted_sensitive: nextOmitted,
-            },
-          }));
+            setAnswersById((prev) => ({
+              ...prev,
+              [questionId]: {
+                ...(prev[questionId] ?? {}),
+                na: nextNa,
+                omitted_sensitive: nextOmitted,
+              },
+            }));
 
-          setAllQuestions((prev) => prev.map((q: any) => {
-            if (String(q?.question_id ?? '') !== questionId) return q;
-            const nextJson = { ...((q?.value_jsonb ?? {}) as Record<string, any>) };
-            delete nextJson.na;
-            delete nextJson.omitted_sensitive;
-            if (nextNa) nextJson.na = true;
-            if (nextOmitted) nextJson.omitted_sensitive = true;
-            return {
-              ...q,
-              value_jsonb: Object.keys(nextJson).length > 0 ? nextJson : {},
-            };
-          }));
-        },
-        refresh: () => refreshCta(targetReportId),
-        // The summary is persisted for the originating report; its local view
-        // update is applied only while that report is still active (the
-        // existing runOmittedSummarySync guard, as in B7 Waste / Materials).
-        syncSummary: () => syncOmittedSensitiveSummary(isTargetReportActive),
+            setAllQuestions((prev) => prev.map((q: any) => {
+              if (String(q?.question_id ?? '') !== questionId) return q;
+              const nextJson = { ...((q?.value_jsonb ?? {}) as Record<string, any>) };
+              delete nextJson.na;
+              delete nextJson.omitted_sensitive;
+              if (nextNa) nextJson.na = true;
+              if (nextOmitted) nextJson.omitted_sensitive = true;
+              return {
+                ...q,
+                value_jsonb: Object.keys(nextJson).length > 0 ? nextJson : {},
+              };
+            }));
+          },
+          refresh: () => refreshCta(targetReportId),
+          // The summary is persisted for the originating report; its local view
+          // update is applied only while that report is still active (the
+          // existing runOmittedSummarySync guard, as in B7 Waste / Materials).
+          syncSummary: () => syncOmittedSensitiveSummary(isTargetReportActive),
+        });
+        if (!isTargetReportActive()) return;
+
+        if (result.kind === 'saved') {
+          // A failed CTA / omitted-summary refresh is "saved, not synchronized".
+          setB8CountrySyncErrorFor(result.syncFailed ? targetReportId : null);
+          setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
+          setOpenQuestionOptionsId((current) => (current === questionId ? null : current));
+          return;
+        }
+
+        console.error('[B8 DEBUG] set_b8_country_employment_table_state rpc failed', {
+          questionId,
+          nextNa,
+          nextOmitted,
+          error: result.message,
+        });
+        setErrorById((prev) => ({
+          ...prev,
+          [questionId]: result.message,
+          b8country_table: result.message,
+        }));
       });
-      if (!isTargetReportActive()) return;
-
-      if (result.kind === 'saved') {
-        // A failed CTA / omitted-summary refresh is "saved, not synchronized".
-        setB8CountrySyncErrorFor(result.syncFailed ? targetReportId : null);
-        setPendingSensitiveConfirmById((prev) => ({ ...prev, [questionId]: false }));
-        setOpenQuestionOptionsId((current) => (current === questionId ? null : current));
-        return;
-      }
-
-      console.error('[B8 DEBUG] set_b8_country_employment_table_state rpc failed', {
-        questionId,
-        nextNa,
-        nextOmitted,
-        error: result.message,
-      });
-      setErrorById((prev) => ({
-        ...prev,
-        [questionId]: result.message,
-        b8country_table: result.message,
-      }));
-    });
-
-    if (isTargetReportActive()) setSavingById((prev) => ({ ...prev, [questionId]: false }));
+    } finally {
+      releaseTableSaving();
+    }
   }, [allQuestions, enqueueB8CountryOperation, refreshCta, reportId, syncOmittedSensitiveSummary]);
 
   const resolveB8CountryTableCarrierQuestionId = useCallback(async () => {
@@ -11629,9 +11641,9 @@ export default function VsmeSectionClient() {
         await setB8CountryEmploymentTableState(resolvedQuestionId, false, true);
       })();
     };
-    const countryTableSaving = effectiveCountryTableCarrierQuestionId
-      ? savingById[effectiveCountryTableCarrierQuestionId] === true
-      : false;
+    // Phase 2B.2: one report-scoped table-saving projection for every Country
+    // N/A / Omit control (xl switches, below-xl toggle and options menu).
+    const countryTableSaving = isB8CountryTableSaving(b8CountryTableSavingCounts, reportId);
     const renderCountryTableSensitiveConfirm = () => (
       <>
         {showCountryTableSensitiveConfirm ? (
@@ -12035,8 +12047,8 @@ export default function VsmeSectionClient() {
                   countryTableIsSensitive,
                   countryTableCarrierState,
                   countryTableLocked,
-                  toggleDisabled: (countryTableIsSensitive || (effectiveCountryTableCarrierQuestionId ? savingById[effectiveCountryTableCarrierQuestionId] === true : false)),
-                  menuDisabled: (effectiveCountryTableCarrierQuestionId ? savingById[effectiveCountryTableCarrierQuestionId] === true : false),
+                  toggleDisabled: (countryTableIsSensitive || countryTableSaving),
+                  menuDisabled: countryTableSaving,
                 });
               }}
             >
@@ -12045,7 +12057,7 @@ export default function VsmeSectionClient() {
               <NaToggle
                 allowed={getAnswerStatePolicy(countryTableCarrierQuestion).allowNa}
                 checked={countryTableIsNa}
-                disabled={countryTableIsSensitive || (effectiveCountryTableCarrierQuestionId ? savingById[effectiveCountryTableCarrierQuestionId] === true : false)}
+                disabled={countryTableIsSensitive || countryTableSaving}
                 onChange={(nextChecked) => {
                   handleCountryTableNaChange(nextChecked);
                 }}
@@ -12054,7 +12066,7 @@ export default function VsmeSectionClient() {
               <div className="relative shrink-0" data-question-options-root>
                 <button
                   type="button"
-                  disabled={effectiveCountryTableCarrierQuestionId ? savingById[effectiveCountryTableCarrierQuestionId] === true : false}
+                  disabled={countryTableSaving}
                   onClick={() => {
                     void (async () => {
                       const resolvedQuestionId = effectiveCountryTableCarrierQuestionId || (await resolveB8CountryTableCarrierQuestionId());
@@ -12063,7 +12075,7 @@ export default function VsmeSectionClient() {
                         effectiveCountryTableCarrierQuestionId,
                         resolvedQuestionId,
                         isOpen: countryTableOptionsMenuOpen,
-                        menuDisabled: (effectiveCountryTableCarrierQuestionId ? savingById[effectiveCountryTableCarrierQuestionId] === true : false),
+                        menuDisabled: countryTableSaving,
                       });
                       if (!resolvedQuestionId) {
                         console.warn('[B8 DEBUG] options menu ignored: missing countryTableCarrierQuestionId');
