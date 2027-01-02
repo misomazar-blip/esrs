@@ -61,6 +61,14 @@ const {
 } = projectionMod;
 const { b8CountryStatusIcon, b8StatusIconChainId } = presentation;
 const { B8_COUNTRY_CHAIN_ID, runB8CountryCountryChange, runB8CountryRowDelete, runB8CountryTableState } = countryMod;
+const {
+  b8CountryRecoveryKey,
+  b8CountryRecoveryMarkersAfterDelete,
+  b8CountryRecoveryMarkersAfterWrite,
+  hasB8CountryRecoveryMarker,
+  runB8CountryEmployeesCommit,
+  runB8CountryRowWrite,
+} = countryMod;
 const { NumericCommitChainClosedError, NumericCommitCoordinator } = commitMod;
 
 const Q = '11111111-1111-4111-8111-111111111111';
@@ -308,6 +316,151 @@ test('3B.3: deleting the last row refreshes the CTA and keeps the Country icon s
   assert.equal(b8CountryStatusIcon({ authoritative: country(projectionAfter), presentation: 'table', suppressed: client.pending() }), 'missing');
 });
 
+// --- Phase 3B.4: unresolved row recovery ---------------------------------------------
+
+type RowIo = import('./b8CountryNumeric').B8CountryRowIo;
+type AcceptedRow = import('./b8CountryNumeric').B8CountryAcceptedRow;
+type WriteResult = import('./b8CountryNumeric').B8CountryWriteResult;
+type Markers = import('./b8CountryNumeric').B8CountryRecoveryMarkers;
+
+/** Row-write I/O: the upsert fails; cleanup / read-back as configured. */
+const failingIo = (cleanup: string | Error, readBack: { countryCode: string; employees: string } | 'gone' | Error, options: { createFails?: boolean } = {}): RowIo => ({
+  create: async () => { if (options.createFails) throw new Error('create failed'); return 'inst-new'; },
+  upsert: async () => { throw new Error('upsert failed'); },
+  deleteIfOrphaned: async () => { if (cleanup instanceof Error) throw cleanup; return cleanup; },
+  readBack: async () => { if (readBack instanceof Error) throw readBack; return readBack; },
+  refresh: async () => true,
+});
+const okIo = (refreshOk = true): RowIo => ({
+  create: async () => 'inst-ok', upsert: async (instanceId) => instanceId, deleteIfOrphaned: async () => 'deleted',
+  readBack: async () => 'gone', refresh: async () => refreshOk,
+});
+const blank = (id: string): AcceptedRow => ({ id, instanceId: null, countryCode: '', employees: '' });
+
+test('3B.4: the real runner marks only unresolved / unsynchronized recoveries', async () => {
+  const write = (io: RowIo, row: AcceptedRow = blank('ui-1')) => runB8CountryRowWrite({ row, next: { countryCode: 'SK', employees: '3' }, tableLocked: false, rows: [row], io });
+  const recoveryOf = (result: WriteResult) => (result.kind === 'not_saved' ? result.recovery ?? null : `kind:${result.kind}`);
+  // Failed upsert, failed cleanup, failed read-back: unknown persisted state.
+  assert.equal(recoveryOf(await write(failingIo(new Error('x'), new Error('y')))), 'unresolved');
+  // Recovered data (read back) or a retained instance, without a CTA refresh.
+  assert.equal(recoveryOf(await write(failingIo(new Error('x'), { countryCode: 'SK', employees: '3' }))), 'unsynchronized');
+  assert.equal(recoveryOf(await write(failingIo('retained', 'gone'))), 'unsynchronized');
+  // Known outcomes: nothing persisted / known cleanup -- no marker.
+  assert.equal(recoveryOf(await write(failingIo(new Error('x'), 'gone'))), null);
+  assert.equal(recoveryOf(await write(failingIo('deleted', 'gone'))), null);
+  assert.equal(recoveryOf(await write(failingIo('not_found', 'gone'))), null);
+  assert.equal(recoveryOf(await write(failingIo('deleted', 'gone', { createFails: true }))), null);
+  assert.equal(recoveryOf(await write(failingIo('deleted', 'gone'), { id: 'ui-1', instanceId: 'inst-a', countryCode: 'SK', employees: '1' })), null);
+  // Ordinary refused / unchanged / local inputs never carry recovery information.
+  const other: AcceptedRow = { id: 'ui-2', instanceId: 'inst-b', countryCode: 'SK', employees: '1' };
+  assert.equal(recoveryOf(await runB8CountryRowWrite({ row: blank('ui-1'), next: { countryCode: 'SK', employees: '' }, tableLocked: false, rows: [blank('ui-1'), other], io: okIo() })), 'kind:refused');
+  assert.equal(recoveryOf(await runB8CountryRowWrite({ row: other, next: { countryCode: 'SK', employees: '1' }, tableLocked: false, rows: [other], io: okIo() })), 'kind:unchanged');
+  assert.equal(recoveryOf(await runB8CountryRowWrite({ row: blank('ui-1'), next: { countryCode: '', employees: '' }, tableLocked: false, rows: [blank('ui-1')], io: okIo() })), 'kind:unchanged');
+  assert.equal(recoveryOf(await runB8CountryEmployeesCommit({ row: blank('ui-1'), canonical: '4', tableLocked: false, rows: [blank('ui-1')], io: okIo() })), 'kind:refused');
+  assert.equal(recoveryOf(await write(okIo(), blank('ui-1'))), 'kind:saved');
+});
+
+/** Client settlement in miniature: the real runner on the real chain, then applyB8CountryWriteResult's marker update. */
+const makeRecoveryClient = () => {
+  const client = makeCountryClient();
+  const view = { rows: [blank('ui-1'), { id: 'ui-2', instanceId: 'inst-b', countryCode: 'CZ', employees: '2' }] as AcceptedRow[], markers: {} as Markers };
+  const write = (rowId: string, next: { countryCode: string; employees: string }, io: RowIo) => {
+    const reportId = client.state.activeReportId;
+    return client.enqueue(reportId, async () => {
+      const row = view.rows.find((candidate) => candidate.id === rowId) ?? null;
+      const result = await runB8CountryRowWrite({ row, next, tableLocked: false, rows: view.rows, io });
+      if (client.state.activeReportId !== reportId) return; // applyB8CountryWriteResult: inactive report -> nothing
+      const rowPresent = view.rows.some((candidate) => candidate.id === rowId);
+      view.markers = b8CountryRecoveryMarkersAfterWrite({ markers: view.markers, reportId, rowId, rowPresent, result });
+    });
+  };
+  const icon = (projection: Projection) => b8CountryStatusIcon({
+    authoritative: country(projection, client.state.activeReportId),
+    presentation: 'table',
+    suppressed: client.pending() || hasB8CountryRecoveryMarker(view.markers, client.state.activeReportId, view.rows),
+  });
+  return { client, view, write, icon };
+};
+
+test('3B.4: after an unresolved recovery settles, the previous Answered / Missing icon stays suppressed', async () => {
+  for (const previous of ['answered', 'missing'] as const) {
+    const { client, view, write, icon } = makeRecoveryClient();
+    const projection = publishFromRaw(admitted('report-a'), 'report-a', 1, [b8Section({ b8_country: previous })]);
+    assert.equal(icon(projection), previous);
+    await write('ui-1', { countryCode: 'SK', employees: '3' }, failingIo(new Error('x'), new Error('y')));
+    await Promise.resolve();
+    assert.equal(client.pending(), false);
+    assert.deepEqual(view.markers, { [b8CountryRecoveryKey('report-a', 'ui-1')]: true });
+    assert.equal(icon(projection), null, previous);
+  }
+});
+
+test('3B.4: known successful cleanup and ordinary failures leave no suppression', async () => {
+  const { view, write, icon } = makeRecoveryClient();
+  const projection = publishFromRaw(admitted('report-a'), 'report-a', 1, [b8Section({ b8_country: 'answered' })]);
+  await write('ui-1', { countryCode: 'SK', employees: '3' }, failingIo('deleted', 'gone'));
+  await write('ui-2', { countryCode: 'CZ', employees: '9' }, failingIo('deleted', 'gone'));
+  await Promise.resolve();
+  assert.deepEqual(view.markers, {});
+  assert.equal(icon(projection), 'answered');
+});
+
+test('3B.4: an unrelated row, or a save without synchronization, never clears the marker; the row\'s own synchronized save does', async () => {
+  const { view, write, icon } = makeRecoveryClient();
+  await write('ui-1', { countryCode: 'SK', employees: '3' }, failingIo('retained', 'gone'));
+  assert.equal(Object.keys(view.markers).length, 1);
+  // Unrelated successful row operation.
+  await write('ui-2', { countryCode: 'CZ', employees: '5' }, okIo());
+  assert.equal(Object.keys(view.markers).length, 1);
+  // The same row saved, but the CTA refresh failed.
+  view.rows = view.rows.map((row) => (row.id === 'ui-1' ? { ...row, instanceId: 'inst-new' } : row));
+  await write('ui-1', { countryCode: 'SK', employees: '4' }, okIo(false));
+  assert.equal(Object.keys(view.markers).length, 1);
+  // The same row's confirmed, synchronized write.
+  await write('ui-1', { countryCode: 'SK', employees: '6' }, okIo());
+  await Promise.resolve();
+  assert.deepEqual(view.markers, {});
+  const republished = publishFromRaw(admitted('report-a', 2), 'report-a', 2, [b8Section({ b8_country: 'answered' })]);
+  assert.equal(icon(republished), 'answered');
+});
+
+test('3B.4: confirmed deletion of the marked row clears it; another row\'s deletion does not', () => {
+  const markers: Markers = { [b8CountryRecoveryKey('report-a', 'ui-1')]: true };
+  const deleted = { kind: 'deleted' as const, persisted: true, syncFailed: false };
+  assert.deepEqual(b8CountryRecoveryMarkersAfterDelete({ markers, reportId: 'report-a', rowId: 'ui-2', result: deleted }), markers);
+  assert.deepEqual(b8CountryRecoveryMarkersAfterDelete({ markers, reportId: 'report-a', rowId: 'ui-1', result: { kind: 'not_saved', message: 'x' } }), markers);
+  assert.deepEqual(b8CountryRecoveryMarkersAfterDelete({ markers, reportId: 'report-a', rowId: 'ui-1', result: deleted }), {});
+});
+
+test('3B.4: navigation -- stale settlements never mark; markers never leak across reports; rehydration restores the icon', async () => {
+  const { client, view, write, icon } = makeRecoveryClient();
+  const gate = deferred();
+  const stale = write('ui-1', { countryCode: 'SK', employees: '3' }, {
+    ...failingIo(new Error('x'), new Error('y')),
+    upsert: async () => { await gate.promise; throw new Error('upsert failed'); },
+  });
+  // Navigate away while the write runs: its settlement applies to no view.
+  client.state.activeReportId = 'report-b';
+  gate.release();
+  await stale;
+  assert.deepEqual(view.markers, {});
+  // A row removed from the view (rehydrated with new ids) is never marked.
+  assert.deepEqual(b8CountryRecoveryMarkersAfterWrite({
+    markers: {}, reportId: 'report-a', rowId: 'ui-old', rowPresent: false,
+    result: { kind: 'not_saved', message: 'x', patch: null, recovery: 'unresolved' },
+  }), {});
+  // A marker of report A never suppresses report B.
+  const markersA: Markers = { [b8CountryRecoveryKey('report-a', 'ui-1')]: true };
+  assert.equal(hasB8CountryRecoveryMarker(markersA, 'report-b', view.rows), false);
+  assert.equal(hasB8CountryRecoveryMarker(markersA, 'report-a', view.rows), true);
+  // Rehydration (navigation resets the markers; rows get fresh ids) with a current projection.
+  client.state.activeReportId = 'report-a';
+  view.markers = {};
+  view.rows = [{ id: 'ui-fresh', instanceId: 'inst-new', countryCode: 'SK', employees: '3' }];
+  const current = publishFromRaw(admitted('report-a', 5), 'report-a', 5, [b8Section({ b8_country: 'answered' })]);
+  assert.equal(icon(current), 'answered');
+});
+
 // --- Static guards --------------------------------------------------------------------
 
 const clientSource = fs.readFileSync(
@@ -337,6 +490,17 @@ test('client: readiness only on successful hydration / table-state load, report-
   const failure = clientSource.slice(clientSource.lastIndexOf('} catch (error: any) {', failureMessage), failureMessage + 200);
   assert.doesNotMatch(failure, /setB8CountryRowsHydratedFor/);
   assert.match(clientSource, /setB8CountryTableStateLoadedFor\(reportId\);\n\s*\} catch \(error: any\) \{\n\s*if \(cancelled\) return;/);
+});
+
+test('3B.4 client: recovery markers from actual outcomes, reset on navigation, in the icon suppression', () => {
+  assert.match(clientSource, /const \[b8CountryRecoveryMarkers, setB8CountryRecoveryMarkers\] = useState<B8CountryRecoveryMarkers>\(\{\}\);/);
+  assert.match(clientSource, /setB8CountryTableStateLoadedFor\(null\);\n\s*setB8CountryRecoveryMarkers\(\{\}\);/);
+  assert.match(clientSource, /const rowPresent = b8CountryRowsRef\.current\.some\(\(candidate\) => candidate\.id === rowId\);\n\s*setB8CountryRecoveryMarkers\(\(prev\) => b8CountryRecoveryMarkersAfterWrite\(\{\n\s*markers: prev, reportId: targetReportId, rowId, rowPresent, result,/);
+  assert.match(clientSource, /setB8CountryRecoveryMarkers\(\(prev\) => b8CountryRecoveryMarkersAfterDelete\(\{\n\s*markers: prev, reportId: targetReportId, rowId, result,/);
+  assert.match(clientSource, /\|\| hasB8CountryRecoveryMarker\(b8CountryRecoveryMarkers, reportId, b8CountryRows\);/);
+  // The marker update sits after the inactive-report guard of applyB8CountryWriteResult.
+  const apply = clientSource.slice(clientSource.indexOf('const applyB8CountryWriteResult = ('), clientSource.indexOf('const dropB8CountryDraft = ('));
+  assert.ok(apply.indexOf('if (!isB8CountryReportActive(targetReportId)) return;') < apply.indexOf('b8CountryRecoveryMarkersAfterWrite'));
 });
 
 test('client: one Country heading icon from the synthetic state, with every suppression input', () => {

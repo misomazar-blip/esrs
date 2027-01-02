@@ -44,10 +44,13 @@ import {
   b8CountryAllocationMessage,
   b8CountryCodesInOtherRows,
   b8CountryNumericSaveOutcome,
+  b8CountryRecoveryMarkersAfterDelete,
+  b8CountryRecoveryMarkersAfterWrite,
   b8CountryRowsAfterDelete,
   beginB8CountryTableSaving,
   computeB8CountryAllocation,
   formatB8CountryExactValue,
+  hasB8CountryRecoveryMarker,
   isB8CountryEmployeesInputAvailable,
   isB8CountryRowDeletable,
   isB8CountryRowEmpty,
@@ -58,7 +61,7 @@ import {
   runB8CountryRowDelete,
   runB8CountryTableState,
 } from '@/lib/vsme/b8CountryNumeric';
-import type { B8CountryAcceptedRow, B8CountryRowIo, B8CountryRowValues, B8CountryWriteResult } from '@/lib/vsme/b8CountryNumeric';
+import type { B8CountryAcceptedRow, B8CountryRecoveryMarkers, B8CountryRowIo, B8CountryRowValues, B8CountryWriteResult } from '@/lib/vsme/b8CountryNumeric';
 import {
   B8_TURNOVER_NUMERIC_POLICY,
   b8TurnoverAcceptedInputs,
@@ -2608,6 +2611,9 @@ export default function VsmeSectionClient() {
   // and whose table-level N/A / Omitted state was loaded successfully.
   const [b8CountryRowsHydratedFor, setB8CountryRowsHydratedFor] = useState<string | null>(null);
   const [b8CountryTableStateLoadedFor, setB8CountryTableStateLoadedFor] = useState<string | null>(null);
+  // Phase 3B.4 (presentation only): rows whose last write left an unresolved
+  // or unsynchronized recovery (report::row), suppressing the Country icon.
+  const [b8CountryRecoveryMarkers, setB8CountryRecoveryMarkers] = useState<B8CountryRecoveryMarkers>({});
   // Phase 2B.2: table-level N/A / Omit saving state, scoped by report and the
   // Country table (report-keyed operation counts; see
   // beginB8CountryTableSaving) instead of the question-keyed savingById,
@@ -2965,6 +2971,7 @@ export default function VsmeSectionClient() {
     setB8CountrySyncErrorFor(null);
     setB8CountryRowsHydratedFor(null);
     setB8CountryTableStateLoadedFor(null);
+    setB8CountryRecoveryMarkers({});
     setB8OpenCountryRowId(null);
     setB8TypedCountryRowId(null);
     setB8CountryDropdownPos(null);
@@ -11079,6 +11086,12 @@ export default function VsmeSectionClient() {
         if (!result.syncFailed) setB8CountrySyncErrorFor(null);
         else if (syncFeedback === 'table') setB8CountrySyncErrorFor(targetReportId);
       }
+      // Phase 3B.4: an unresolved / unsynchronized recovery marks this row (if
+      // still shown); only this row's confirmed, synchronized write clears it.
+      const rowPresent = b8CountryRowsRef.current.some((candidate) => candidate.id === rowId);
+      setB8CountryRecoveryMarkers((prev) => b8CountryRecoveryMarkersAfterWrite({
+        markers: prev, reportId: targetReportId, rowId, rowPresent, result,
+      }));
     };
     const dropB8CountryDraft = (key: string) => {
       setNumericDraftByKey((prev) => {
@@ -11233,6 +11246,9 @@ export default function VsmeSectionClient() {
           setNumericFeedback(employeesKey, null);
           setErrorById((prev) => ({ ...prev, [b8CountryRowErrorKey(rowId)]: null }));
           if (result.persisted) setB8CountrySyncErrorFor(result.syncFailed ? targetReportId : null);
+          setB8CountryRecoveryMarkers((prev) => b8CountryRecoveryMarkersAfterDelete({
+            markers: prev, reportId: targetReportId, rowId, result,
+          }));
           return;
         }
         if (result.kind === 'refused' || result.kind === 'not_saved') {
@@ -11278,7 +11294,9 @@ export default function VsmeSectionClient() {
     const b8CountryOperationsPending = Boolean(reportId)
       && (b8IconOperationCounts[operationCountKey(String(reportId), b8StatusIconChainId('country'))] ?? 0) > 0;
     const b8CountryUnsynchronized = Boolean(reportId && b8CountrySyncErrorFor === reportId)
-      || b8CountryRows.some((row) => getNumericFeedback(b8CountryEmployeesDraftId(row.id))?.kind === 'sync');
+      || b8CountryRows.some((row) => getNumericFeedback(b8CountryEmployeesDraftId(row.id))?.kind === 'sync')
+      // Phase 3B.4: an unresolved / unsynchronized row recovery.
+      || hasB8CountryRecoveryMarker(b8CountryRecoveryMarkers, reportId, b8CountryRows);
     const countryStatusIcon = b8CountryStatusIcon({
       authoritative: resolveCtaSyntheticCompletionAnswerState(ctaCompletionProjection, reportId, 'B8', 'b8_country'),
       presentation: countryTableCarrierState === 'na' ? 'na' : countryTableCarrierState === 'omitted' ? 'omitted' : 'table',

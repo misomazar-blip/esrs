@@ -236,8 +236,21 @@ export type B8CountryWriteResult =
   /** No persisted instance and nothing to persist: accepted locally only. */
   | { kind: 'local'; patch: B8CountryRowPatch }
   | { kind: 'saved'; patch: B8CountryRowPatch; syncFailed: boolean }
-  /** The write failed; `patch` is the authoritative instance / row state when known. */
-  | { kind: 'not_saved'; message: string; patch: B8CountryRowPatch | null };
+  /**
+   * The write failed; `patch` is the authoritative instance / row state when
+   * known. `recovery` (Phase 3B.4, presentation only) marks a compensating
+   * recovery that left the persisted outcome unresolved or changed persisted
+   * data without a CTA refresh; absent for every known outcome.
+   */
+  | { kind: 'not_saved'; message: string; patch: B8CountryRowPatch | null; recovery?: B8CountryRecoveryOutcome };
+
+/**
+ * Phase 3B.4: recovery outcome of a failed write of a row created by that
+ * write. 'unresolved': cleanup and read-back both failed (persisted state
+ * unknown). 'unsynchronized': the instance holds data (read back, or
+ * retained by the cleanup) that no CTA refresh has confirmed.
+ */
+export type B8CountryRecoveryOutcome = 'unresolved' | 'unsynchronized';
 
 const errorMessageOf = (error: unknown, fallback: string): string => {
   const message = (error as { message?: unknown } | null)?.message;
@@ -308,23 +321,82 @@ export const runB8CountryRowWrite = async (input: {
       // Unknown cleanup outcome: never guess -- reconcile from the database.
       try {
         const truth = await io.readBack(rollbackInstanceId);
+        if (truth === 'gone') return { kind: 'not_saved', message, patch: { instanceId: null, countryCode: '', employees: '' } };
+        // Persisted data exists (e.g. the upsert committed although it reported
+        // a failure) and no CTA refresh confirmed it.
         return {
           kind: 'not_saved',
           message,
-          patch: truth === 'gone'
-            ? { instanceId: null, countryCode: '', employees: '' }
-            : { instanceId: rollbackInstanceId, countryCode: normalizeCountryCode(truth.countryCode), employees: truth.employees },
+          patch: { instanceId: rollbackInstanceId, countryCode: normalizeCountryCode(truth.countryCode), employees: truth.employees },
+          recovery: 'unsynchronized',
         };
       } catch {
         // Best effort: keep the known id, leave the accepted values untouched.
-        return { kind: 'not_saved', message, patch: { instanceId: rollbackInstanceId } };
+        return { kind: 'not_saved', message, patch: { instanceId: rollbackInstanceId }, recovery: 'unresolved' };
       }
     }
-    // 'retained': real data of another writer -- keep the id; otherwise
-    // ('deleted' / 'not_found') the id is dead.
-    return { kind: 'not_saved', message, patch: { instanceId: outcome === 'retained' ? rollbackInstanceId : null } };
+    // 'retained': real data of another writer -- keep the id (no CTA refresh
+    // confirmed it); otherwise ('deleted' / 'not_found') the id is dead and
+    // nothing was persisted.
+    return outcome === 'retained'
+      ? { kind: 'not_saved', message, patch: { instanceId: rollbackInstanceId }, recovery: 'unsynchronized' }
+      : { kind: 'not_saved', message, patch: { instanceId: null } };
   }
 };
+
+/**
+ * Phase 3B.4 (presentation only): rows whose last write left an unresolved or
+ * unsynchronized recovery, keyed `reportId::rowId` (UI row ids are never
+ * reused). A marker is set only for a row still present in the active view
+ * (a stale settlement after navigation is ignored) and cleared only by that
+ * row's own confirmed, synchronized write or its confirmed deletion; every
+ * other outcome -- also of other rows -- leaves it. Navigation resets all
+ * markers (the report is then rehydrated from the database).
+ */
+export type B8CountryRecoveryMarkers = Readonly<Record<string, true>>;
+
+export const b8CountryRecoveryKey = (reportId: string, rowId: string): string => `${reportId}::${rowId}`;
+
+export const b8CountryRecoveryMarkersAfterWrite = (input: {
+  markers: B8CountryRecoveryMarkers;
+  reportId: string;
+  rowId: string;
+  rowPresent: boolean;
+  result: B8CountryWriteResult;
+}): B8CountryRecoveryMarkers => {
+  const key = b8CountryRecoveryKey(input.reportId, input.rowId);
+  const { result } = input;
+  if (result.kind === 'not_saved' && result.recovery) {
+    if (!input.rowPresent || input.markers[key]) return input.markers;
+    return { ...input.markers, [key]: true };
+  }
+  if (result.kind === 'saved' && !result.syncFailed && input.markers[key]) {
+    const next = { ...input.markers };
+    delete next[key];
+    return next;
+  }
+  return input.markers;
+};
+
+export const b8CountryRecoveryMarkersAfterDelete = (input: {
+  markers: B8CountryRecoveryMarkers;
+  reportId: string;
+  rowId: string;
+  result: B8CountryDeleteResult;
+}): B8CountryRecoveryMarkers => {
+  const key = b8CountryRecoveryKey(input.reportId, input.rowId);
+  if (input.result.kind !== 'deleted' || !input.markers[key]) return input.markers;
+  const next = { ...input.markers };
+  delete next[key];
+  return next;
+};
+
+/** True while any CURRENT row of the report carries a recovery marker. */
+export const hasB8CountryRecoveryMarker = (
+  markers: B8CountryRecoveryMarkers,
+  reportId: string | null | undefined,
+  rows: readonly B8CountryAcceptedRow[],
+): boolean => Boolean(reportId) && rows.some((row) => markers[b8CountryRecoveryKey(String(reportId), row.id)] === true);
 
 /** Employee count commit: the latest accepted country is kept. */
 export const runB8CountryEmployeesCommit = async (input: {
