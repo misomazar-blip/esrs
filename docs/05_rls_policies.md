@@ -624,6 +624,7 @@ CTA v2 hardening (CTA.1 / CTA.1a, database/harden_vsme_ctas_v2_access.sql):
 - completion inputs (questions, answers, activation, B4 / B8 synthetic items, continue / suggested) are restricted to the caller's authorized topics
 - EXECUTE revoked from PUBLIC and anon; authenticated, service_role and postgres keep it
 - CTA.2 (completion_answer_states) kept these properties and the ACL unchanged
+- Phase 3B.1 (synthetic_completion_answer_states, database/expose_vsme_cta_v2_synthetic_completion_answer_states.sql) exposes the already authorized B8 Country synthetic completion state through an additive map; it preserves SECURITY INVOKER, the authorization predicates, owner, ACL and existing RLS behavior
 The same principle applies to lookup helper RPCs.
 
 Lookup search RPCs may expose shared lookup metadata,

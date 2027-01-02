@@ -1849,4 +1849,30 @@ The existing authorization helper functions were preserved in this migration. Fu
 
 `database/harden_company_membership_access.sql` retains its original pre-deployment approval warning. The migration was subsequently approved, deployed and verified. The historical SQL file must not be edited merely to update that warning.
 
+48) B8 Workforce – remaining limitations after Phases 1–3B.4
+
+**Client-side ordering**
+
+The B8 numeric chains (Permanent, Gender, Country, Turnover) order operations within one browser session only. They do not provide cross-session serialization or database transactions.
+
+**Ambiguous failed writes**
+
+An apparent failed write can have committed remotely despite a transport error. Within B8, only the Country row-recovery path marks such outcomes (it suppresses the Country status icon); other B8 writes report them as not saved. General application-wide reconciliation of ambiguous writes remains deferred.
+
+**Shared question-keyed UI state**
+
+Some question-keyed UI error, saved-time and confirmation states (errorById, savedAtById, pendingSensitiveConfirmById) remain shared across reports. A systemic review is deferred.
+
+**Legacy value_number on Country rows**
+
+The Country row upsert does not generally clear the legacy value_number column when it updates an existing employee answer. See item 44 for the general legacy numeric storage limitation; no verified live-data defect is claimed.
+
+**B1 Omitted values in internal consistency feedback**
+
+When B1 NumberOfEmployees is Omitted but a numeric value is retained, the internal Country allocation summary and the turnover consistency feedback can still display that value. This is an existing internal confidentiality-presentation risk, not a demonstrated tenant-isolation breach or export defect.
+
+**Country recovery and synchronization suppression**
+
+A suppressed Country status icon (unresolved row recovery or unsynchronized save) may require the affected row to be saved with a successful refresh, deleted, or the report to be reloaded. No general in-page recovery / retry workflow has been added.
+
 END OF DOCUMENT

@@ -2972,9 +2972,9 @@ B8 workforce disclosures must use the same employee basis selected in Section B1
 The selected basis is displayed through a read-only banner showing:
 
 Employee metric (Headcount or FTE)
-Counting method (End of reporting period or Average during reporting period)
+Counting method (End of reporting period (EOP) or Average during reporting period (AOP))
 
-The banner is informational and does not automatically populate workforce disclosures.
+The banner is informational and does not automatically populate workforce disclosures. B1 remains authoritative for the basis.
 
 Contract Type
 
@@ -2985,9 +2985,11 @@ Temporary contract employees
 
 Users provide the number of permanent contract employees.
 
-Temporary contract employees are calculated automatically using the employee count reported in Section B1.
+Temporary contract employees are calculated automatically using the employee count reported in Section B1 (B1 total − Permanent).
 
-If the employee count in B1 is unavailable, derived values are displayed as Not applicable.
+The derived value is persisted by the server: Omitted when B1 or Permanent is Omitted, otherwise N/A when either is N/A, otherwise Missing when an input is missing or Permanent exceeds the B1 total, otherwise calculated (docs/04_answer_contract.md).
+
+Permanent cannot exceed an available Answered B1 total.
 
 Gender
 
@@ -3000,9 +3002,11 @@ Not reported
 
 Users provide Male, Female and Other counts.
 
-Not reported is calculated automatically using the employee count reported in Section B1.
+Not reported is calculated automatically using the employee count reported in Section B1 (B1 total − Male − Female − Other).
 
-If the employee count in B1 is unavailable, derived values are displayed as Not applicable.
+The derived value is persisted by the server with the same precedence (Omitted > N/A > calculated or Missing); missing inputs or a breakdown above the B1 total persist Missing, never a stale value.
+
+A new or worsening excess above the B1 total is refused; an already excessive accepted breakdown may be reduced step by step, and the warning remains until the sum fits.
 
 Country of Employment
 
@@ -3015,8 +3019,13 @@ Duplicate countries are not allowed.
 Country values use canonical country codes.
 Country breakdown is reported only when employees are present in more than one country.
 
-For a single-country workforce, Country is N/A.
+For a single-country workforce, Country may be marked N/A.
+N/A and Omit apply to the whole Country table (never to individual countries); N/A is an explicit choice, not inferred from the rows entered.
+Employee counts may be decimal (non-negative, at most four decimal places).
+The allocation summary compares the exact sum of complete rows with the B1 employee count; it is informational and never blocks saving.
+The last populated or drafted row can be deleted; one empty row remains.
 Users may continue completing the table even if B1 employee count is unavailable.
+Country completion follows the existing CTA rule (at least one saved row with both a country and an employee count, subject to the table state), not allocation equality and not the completeness of every visible row.
 Employee Turnover Rate
 
 The official VSME disclosure is EmployeeTurnoverRate.
@@ -3033,6 +3042,8 @@ Average employees
 Employee turnover rate
 
 The calculated turnover rate is stored as the official disclosure value.
+
+Average employees = (beginning + end) / 2; turnover rate = left / average × 100. A missing input or a non-positive average gives no rate; there is no 100% cap. The displayed rate is the persisted official value; Average employees is display-only.
 Applicability rule:
 
 EmployeeTurnoverRate is required when the undertaking has at least 50 employees according to the B1 employee-count method.
@@ -3052,6 +3063,12 @@ validations
 exports
 
 Its purpose is to help users identify potentially inconsistent workforce reporting across sections.
+
+Comparison: with the AOP counting method, beginning + end is compared with twice the B1 employee count; with EOP, end is compared with the B1 employee count; with an unknown method the check remains undetermined. Comparisons are exact.
+
+The consistency feedback does not independently participate in completion and is not exported.
+
+Country and Turnover do not automatically become Omitted when the B1 employee count is Omitted; the UI shows the existing advisory warning.
 
 25.9 B9 Workforce Health & Safety Product Pattern
 

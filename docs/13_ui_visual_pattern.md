@@ -1200,7 +1200,7 @@ Row and table options menu (⋯):
 A compact options trigger (⋯) is used only for repeatable rows and table-level actions:
 
 row options: Sites, Subsidiaries, B4 pollutants, B5 biodiversity rows, B7 waste and relevant-materials rows
-table options: B8 country-of-employment table
+table options: B8 country-of-employment table (below xl; at xl the Country table uses side-by-side switches in its heading, Section 27.4)
 
 Inside these menus, Omitted is offered as "Mark as sensitive/confidential" / "Unmark as sensitive/confidential". When Omitted is not allowed, a disabled explanatory line is shown instead.
 
@@ -2432,6 +2432,22 @@ Rules:
 - warning state must remain calm and non-destructive
 
 The table may differ in column content but must not introduce a separate visual language.
+
+27.4 B8 Desktop Pattern (xl and above)
+
+Below xl the existing B8 layout is unchanged, except for the approved functional corrections.
+
+- Employee reporting basis: a compact block with the metric, the AOP / EOP counting method and a Change in B1 link.
+- Contract Type and Gender: aligned tables with a 148px value column; derived values in read-only neutral cells; answer-state messages wrap.
+- Answer-state controls: N/A above Omit beside eligible source inputs; a policy-disabled N/A is shown inert where implemented.
+- Totals and helper rows are not independent disclosure questions.
+- Country: N/A and Omit switches side by side in the desktop table heading (a B8-specific exception; below xl the existing table options menu is kept); the existing trash icon, also for deleting the last non-empty or drafted row; allocation summary tiles with non-blocking messages.
+- Turnover: three editable helper rows and Average employees as a fourth read-only row; a separate neutral calculated-value card with the Calculated value label above it and stacked N/A and Omit controls. The methodological explanation stays in Guidance rather than being repeated in the desktop calculated result.
+- Whole-card Guidance activation and highlighting; the derived Temporary contract and Not reported values are keyboard-reachable.
+- Status icons: eight at xl and above (six Contract / Gender datapoint rows, one calculated Turnover disclosure, one Country heading), using the existing QuestionStatusIcon in fixed 16px slots that are kept when an icon is suppressed.
+- Icons show only the authoritative CTA state and are suppressed during an unsafe projection, pending operations, unsynchronized outcomes, incomplete hydration or unresolved recovery. No local status inference; no icon on helper inputs, display-only totals or allocation feedback.
+
+These are B8-specific decisions; they do not define a global answer-state or responsive rule.
 
 28. B9 Workforce Health & Safety Visual Pattern
 

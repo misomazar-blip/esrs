@@ -1063,13 +1063,18 @@ Subsidiaries:
 B8 Workforce:
 
 - Contract Type and Gender use allow_na = false and allow_omit = true
-- Country uses allow_na = true
+- Country uses allow_na = true; N/A and Omit apply to the whole Country table as an explicit table-level state (never inferred from the rows entered)
 - Country breakdown is reported only when employees are present in more than one country
-- for a single-country workforce, Country is N/A
+- a single-country workforce may mark Country N/A
 - EmployeeTurnoverRate is required when the undertaking has at least 50 employees according to the B1 employee-count method
 - below that threshold, N/A is allowed
 - turnover is derived from beginning employees, end employees and employees who left
 - numeric zero is a valid answered value
+- the B1 employee metric (Headcount / FTE) and counting method (AOP / EOP) remain authoritative; B8 shows them read-only
+- Permanent, Male, Female, Other, the Country employee counts and the three turnover helper inputs use the shared numeric architecture (docs/04_answer_contract.md, Section 1A)
+- Temporary contract and Not reported are server-derived (docs/03_rpc_contracts.md, B8 Workforce RPC contracts)
+- Country has its own table-level answer state; EmployeeTurnoverRate has its own disclosure-level answer state (its helper inputs have none)
+- B8 status icons read only the CTA projection: seven question-level items and one synthetic Country item; there is no local completion classification
 
 ---
 
@@ -1115,7 +1120,9 @@ but must reconcile with RPC results.
 
 Authorization (database/harden_vsme_ctas_v2_access.sql): SECURITY INVOKER; the caller must be authenticated and a member of the report's company, otherwise a generic permission denied (42501) is raised. Completion inputs are limited to questions and answers the caller may see (owner / admin, or an explicit company_member_topic_access row with can_view = true; access_type alone grants nothing). EXECUTE is revoked from PUBLIC and anon.
 
-Each section also carries completion_answer_states (database/expose_vsme_cta_v2_completion_answer_states.sql): real, authorized, eligible completion question IDs mapped to answered | missing | na | omitted from the existing answer states. Synthetic items (B4 empty table, B8 Country) are counted but not mapped. The current consumer is the eight B7 derived-total status icons; it is not a state for every rendered question.
+Each section also carries completion_answer_states (database/expose_vsme_cta_v2_completion_answer_states.sql): real, authorized, eligible completion question IDs mapped to answered | missing | na | omitted from the existing answer states. Synthetic items (B4 empty table, B8 Country) are counted but not mapped there.
+
+Each section also carries synthetic_completion_answer_states (database/expose_vsme_cta_v2_synthetic_completion_answer_states.sql): a separate map of exposed synthetic items — currently only b8_country in B8, an empty object in every other emitted section; the B4 empty-table item is counted but not exposed. Both maps are published together by the same CTA request. Current consumers: the eight B7 derived-total status icons and the eight B8 status icons (seven question-level items, one synthetic Country item). Neither map is a state for every rendered question; an absent entry means no icon, never Missing (docs/03_rpc_contracts.md, Section 4).
 
 Current B3 completion exclusions include:
 

@@ -1158,6 +1158,28 @@ after a failed N/A / Omit write the row is read back; if the read-back fails, "T
 "Saved, but the latest progress could not be refreshed..." means the write succeeded and only the refresh failed
 a failed delete keeps the row; after a confirmed delete, actions queued later for that row do not run
 
+6.20.4 B8 Workforce
+
+Symptoms:
+
+a value reverts after reload
+Temporary contract or Not reported is missing or stale
+a Country row cannot be saved, cleared or deleted
+the turnover rate differs from the inputs
+a B8 status icon is missing
+
+Check:
+
+accepted values versus drafts: drafts never reach answersById, derived values or completion; an invalid draft reverts on reload by design
+B1-dependent recalculation: Temporary and Not reported are persisted by the recalculation RPCs after a source or B1 change; an excessive Gender breakdown persists Not reported as Missing (no stale value) until the breakdown fits
+Country: duplicate countries are refused; instances are created lazily; clearing a value deletes that answer and removes an instance left without answers; the last populated or drafted row can be deleted and leaves one fresh placeholder
+Turnover: value_jsonb.inputs holds the helper inputs and value_numeric the official rate; the displayed rate is the authoritative read-back
+icons: question-level items are looked up in completion_answer_states by canonical question id, the Country item in synthetic_completion_answer_states.b8_country
+suppression by design: a report-scoped pending operation of the icon's group, unsuccessful Country hydration or table-state load, a pending or failed CTA refresh, "saved, not synchronized" feedback, a disagreement with the displayed state, or an unresolved Country row recovery
+an unresolved Country recovery marker clears only through the marked row's synchronized save, its deletion or report rehydration
+
+Do not derive a B8 completion state from rows, drafts or counters.
+
 6.21 Repeatable completion mismatch
 
 Symptoms:
@@ -1559,7 +1581,8 @@ a B7 total shows no status icon
 Check (read-only):
 
 the caller's company membership, role and company_member_topic_access rows (can_view); access_type alone does not grant CTA topic access
-the section's completion_answer_states contains the total's question ID (synthetic B4 / B8 items are never mapped)
+the section's completion_answer_states contains the total's question ID (synthetic items are not in this map; B8 Country is exposed in synthetic_completion_answer_states.b8_country, B4 remains unmapped)
+B8 icons: see 6.20.4
 B7 icons are suppressed by design while the CTA request is pending or failed, a table operation is pending, the table is N/A, a sync / recovery error is shown, the value is concealed, or the displayed value and the published state disagree
 - output shows reporting sections, not datapoint IDs
 

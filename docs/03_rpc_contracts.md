@@ -1480,6 +1480,7 @@ Country:
 - `allow_na = true`
 - country breakdown is reported when employees are present in more than one country
 - for a single-country workforce, N/A is allowed
+- N/A and Omit apply to the whole Country table (table-level state on the technical carrier question)
 
 Turnover:
 
@@ -1491,6 +1492,46 @@ Turnover:
 These rules affect B8 completion through the authoritative CTA dataset.
 
 They must not be reimplemented as independent client-side completion logic.
+
+B8 Country synthetic completion item (existing classification, b8_country_projection in get_vsme_ctas_for_report_v2):
+
+- one synthetic completion item in B8, classified in this order: table-level N/A → na; otherwise table-level Omitted → omitted; otherwise answered when at least one saved row has both a non-blank country and a non-null employee count; otherwise missing
+- zero employees is a valid count; a separate incomplete row does not invalidate an already complete row
+- allocation equality with the B1 employee count is not a completion requirement
+- the item exists only when all three Country driver datapoints (CountryOfEmploymentContractAxis, NumberOfEmployeesForCountryOfEmploymentContract, NumberOfEmployeesForCountryOfEmploymentContractTable) resolve and are authorized for the caller
+- the Country driver questions do not become additional ordinary completion items (the axis and table carrier are xbrl_technical; the employee member is explicitly excluded)
+- its state is exposed through synthetic_completion_answer_states.b8_country (see completion_answer_states below); a missing key or an RPC response without the property means no icon, never Missing
+- existing counters, eligibility, continue / suggested logic and real-question states are unchanged by that exposure
+
+B8 Workforce RPC contracts
+
+The functions below are plpgsql, SECURITY INVOKER (caller RLS applies) with search_path = public; their migrations grant EXECUTE to authenticated. This section documents behaviour only; it adds no authorization guarantee beyond RLS and the checks listed.
+
+recalculate_b8_temporary_contract_employees(p_report_id uuid) RETURNS jsonb (database/add_b8_recalculate_temporary_contract_employees.sql):
+
+- persists the derived NumberOfTemporaryContractEmployees answer = B1 NumberOfEmployees − NumberOfPermanentContractEmployees
+- precedence: Omitted (B1 total or Permanent Omitted) > N/A (either N/A) > Missing (an input not answered or NULL, or Permanent above the B1 total) > calculated
+- metadata source = system, derived = true, derived_from = [NumberOfEmployees, NumberOfPermanentContractEmployees]; na / omitted_sensitive follow the resulting state; unrelated value_jsonb keys are kept
+- returns temporary_question_id, state, value_numeric and the inputs used
+
+recalculate_b8_non_reported_gender_employees(p_report_id uuid) RETURNS jsonb (database/add_b8_recalculate_non_reported_gender_employees.sql; excess branch repaired by database/fix_b8_non_reported_gender_missing_on_excess.sql):
+
+- persists the derived NumberOfNonReportedGenderEmployees answer = B1 total − Male − Female − Other
+- precedence: Omitted > N/A (any input) > Missing (any input not answered or NULL) > calculated
+- an excessive breakdown (Male + Female + Other above the B1 total) persists Missing (value_numeric NULL, no na / omitted_sensitive) instead of retaining a stale derived value, and returns state missing with a validation_error; the inputs are unchanged
+- the derived write also clears the legacy typed columns value_integer and value_number
+- metadata source = system, derived = true, derived_from = the four inputs; unrelated keys are kept
+- returns non_reported_question_id, state, value_numeric, the inputs used and, for an excessive breakdown, validation_error
+
+Country of employment (group_code B8_COUNTRY_EMPLOYMENT_TABLE; database/add_b8_country_employment_repeatable_persistence.sql, database/fix_b8_country_repeatable_instance_lifecycle.sql, database/fix_b8_country_decimal_employee_counts.sql):
+
+- create_b8_country_employment_instance(p_report_id uuid, p_country_code text DEFAULT NULL) RETURNS uuid — creates one repeatable instance (canonical country code when given; axis_identifier country:XX when known); the client creates instances lazily on the first real write and passes NULL
+- upsert_b8_country_employment_row(p_report_id uuid, p_b8_repeatable_instance_id uuid, p_country_code text DEFAULT NULL, p_employees_numeric numeric DEFAULT NULL, p_clear_row boolean DEFAULT false) RETURNS uuid — writes the country AND the employee count of one row; canonical country codes only; a country already used by another row of the table is rejected; a NULL country or count deletes that answer and p_clear_row deletes both; employee counts must be non-negative and fit NUMERIC(20,4) without rounding (a value that differs from trunc(value, 4) is rejected; insignificant trailing zeros are valid); returns the surviving instance id, or NULL when the write left the instance without answers (the instance is then deleted in the same transaction)
+- delete_b8_country_employment_instance(p_report_id uuid, p_b8_repeatable_instance_id uuid) RETURNS void — explicit Delete row: deletes all answers of the row and the instance
+- delete_b8_country_employment_instance_if_orphaned(p_report_id uuid, p_b8_repeatable_instance_id uuid) RETURNS text — compensating cleanup only: deletes the instance only while it has no answers; returns deleted | retained | not_found
+- set_b8_country_employment_table_state(p_report_id uuid, p_set_na boolean, p_set_omitted boolean) RETURNS void — table-level N/A / Omit on the NumberOfEmployeesForCountryOfEmploymentContractTable carrier answer (both true is rejected; false / false removes both flags); row answers are preserved
+
+Migration artifacts: database/fix_b8_non_reported_gender_missing_on_excess.sql (LF body md5 2d6cb77207ce3c0123af241276cefd7c), database/fix_b8_country_decimal_employee_counts.sql (23b6be420ad84d38f43856c31dbc2f7f) and database/expose_vsme_cta_v2_synthetic_completion_answer_states.sql (cf0b91ebe0f380c7e1d2ea496d30abc9) are guarded single-transaction migrations, each with a rollback-only dry-run (the same name with _dryrun). The user recorded successful dry-runs, deployment and these live body hashes; this documentation does not independently verify the live database. The historical files keep their original pre-deployment headers.
 
 Additional mapping clarification:
 
@@ -1700,12 +1741,21 @@ completion_answer_states (CTA.2, database/expose_vsme_cta_v2_completion_answer_s
 
 - built from the existing authoritative answer_states of the authorized completion dataset; no new classification or answer read
 - contains only real, authorized, eligible completion questions; technical, inactive, excluded and unauthorized questions (including the excluded B7 raw helper datapoints) never appear
-- synthetic B4 / B8 items keep their counter contribution but are not mapped, so the number of keys may be lower than total
+- synthetic B4 / B8 items keep their counter contribution but are not mapped in this map, so the number of keys may be lower than total
 - a duplicate real question item raises an error instead of being deduplicated
 - section counts, continue and suggested semantics are unchanged
 - B7 branch eligibility remains based on preserved raw value_numeric IS NOT NULL (zero included); N/A / Omitted overlays do not erase a used branch
 
-Current consumer: the eight B7 derived-total status icons (lib/vsme/ctaCompletionProjection.ts). Not every rendered question has a mapped state.
+synthetic_completion_answer_states (B8 Phase 3B.1, database/expose_vsme_cta_v2_synthetic_completion_answer_states.sql; additive, appended last to each section object):
+
+{ "b8_country": "answered" | "missing" | "na" | "omitted" }
+
+- a separate map of exposed synthetic items, so no key can collide with a question id; currently only b8_country in B8, and an empty object in every other emitted section
+- b8_country carries the existing b8_country_projection state (same authorization, row-presence and precedence rules, N/A before Omitted) and is absent whenever that projection is absent
+- the B4 empty-table item is counted but not exposed
+- no new completion item, counter, classification, answer read or failure condition; completion_answer_states, counters, continue and suggested are unchanged
+
+Current consumers (lib/vsme/ctaCompletionProjection.ts): the eight B7 derived-total status icons and the eight B8 status icons (seven question-level items from completion_answer_states, one Country item from synthetic_completion_answer_states). Not every rendered question has a mapped state; a missing key or an older response without the property means no icon, never Missing.
 
 Export readiness must be informative and never blocking.
 

@@ -1395,7 +1395,7 @@ The client presentation fails closed: persisted raw or derived Omitted state pro
 
 Completion projection consumer:
 
-get_vsme_ctas_for_report_v2 publishes completion_answer_states per section; the client uses it only for the eight B7 derived-total status icons and never derives a state locally (docs/03_rpc_contracts.md, Section 4).
+get_vsme_ctas_for_report_v2 publishes two separate maps per section: completion_answer_states (real question IDs) and synthetic_completion_answer_states (exposed synthetic items; currently only b8_country). The client validates them separately and publishes both atomically through the existing report-scoped refreshCta request lifecycle (lib/vsme/ctaCompletionProjection.ts); B8 shares that lifecycle and issues no additional request. Consumers: the eight B7 derived-total status icons and the eight B8 status icons (seven question-level items, one synthetic Country item). The client never derives a state locally; an absent, malformed or unsafe entry suppresses the icon (docs/03_rpc_contracts.md, Section 4).
 
 10. Conditional activation logic
 
@@ -1511,7 +1511,7 @@ Country:
 
 - allow_na = true
 - Country breakdown is reported only when employees are present in more than one country
-- for a single-country workforce, Country is N/A
+- N/A and Omit apply to the whole Country table; a single-country workforce may mark it N/A explicitly (never inferred from the rows entered)
 
 Turnover:
 
@@ -1519,6 +1519,20 @@ Turnover:
 - below that threshold, N/A is allowed
 - turnover is derived from beginning employees, end employees and employees who left
 - numeric zero is a valid answered value
+
+B1 basis: the B1 employee metric and counting method remain authoritative; B8 displays them read-only.
+
+Derived values: Temporary contract and Not reported are server-derived by recalculate_b8_temporary_contract_employees and recalculate_b8_non_reported_gender_employees (docs/03_rpc_contracts.md; docs/04_answer_contract.md). EmployeeTurnoverRate is different: a client-calculated disclosure persisted together with its helper inputs (docs/04_answer_contract.md, B8 Employee Turnover Rate).
+
+Ordered persistence (client-side, lib/numericAnswerCommit.ts NumericCommitCoordinator):
+
+- Permanent: its own question chain (numeric commits and its N/A / Omit)
+- Male, Female and Other: one shared Gender chain, including their N/A / Omit
+- Country: one chain per report and table for employee commits, country changes, lazy instance creation, row deletion and table-level N/A / Omit
+- Turnover: one chain per report and official EmployeeTurnoverRate question for the three helper commits and its N/A / Omit
+- drafts never drive authoritative calculations, derived values or completion; a queued operation evaluates the latest accepted values when it runs
+- UI updates of an operation apply only while its report is active
+- client ordering is not a transaction-level or cross-session guarantee
 
 11. Sections Panel
 

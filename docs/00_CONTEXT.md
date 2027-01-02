@@ -1081,7 +1081,9 @@ Country:
 
 - allow_na = true
 - Country breakdown is reported only when employees are present in more than one country
-- for a single-country workforce, Country is N/A
+- N/A and Omit apply to the entire Country table (one table-level answer state), never to individual countries
+- a single-country workforce may mark the disclosure N/A
+- N/A is an explicit table-level answer state chosen by the user; it is not inferred automatically from the rows currently entered
 
 Turnover:
 

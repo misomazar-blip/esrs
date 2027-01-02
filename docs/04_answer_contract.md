@@ -88,7 +88,9 @@ Implementation:
 - Negative values and the integer restriction are caller options (allowNegative, integer).
   The parser defines no datapoint validation policy; ranges, maximums and scale remain the caller's or the DB/RPC layer's responsibility.
   Current callers keep their pre-existing policies (for example: standard flat numeric answers, B4 Amount and B5 Area allow negatives;
-  B7 Waste quantities and B7 Materials Amount do not). No current caller enables the integer option.
+  B7 Waste quantities, B7 Materials Amount and the B8 Workforce inputs do not). No current caller enables the integer option.
+- resolveNumericAnswerCommit accepts an optional caller policy ({ allowNegative: false }); without it the existing flat-answer policy applies
+  (negatives allowed). The B8 Workforce inputs pass the non-negative policy explicitly; shared defaults are unchanged.
 - Output is a canonical decimal string: optional "-", integer digits without grouping or redundant leading zeros,
   then "." and the fractional digits exactly as typed. No rounding, no precision reduction, no conversion through a JavaScript number.
 
@@ -113,6 +115,7 @@ Implemented behaviour, per supported integration path:
 - If the untouched field text equals the field's accepted (persisted) text, it is accepted without being re-parsed as user input.
 - Standard numeric answers (including the B3 manual total and Energy Breakdown) and B7 Waste / Materials additionally require that text to be an exact JavaScript number serialization.
 - B4 Amount and B5 Area require the hydrated text to be a finite number.
+- The B8 Workforce inputs (Permanent, Gender, Country employee counts, turnover helpers) use the standard rule (exact JavaScript number serialization).
 
 This rule applies only to these integration paths. Newly typed exponent notation is always rejected.
 
@@ -142,7 +145,7 @@ NumericCommitCoordinator is client-side ordering, not a database guarantee.
 - UI updates of an operation apply only while its report is still the active report.
 - B3 recompute sources are admitted directly to the existing report-keyed B3 mutation queue; that queue keeps sole ownership of their ordering.
 - Specialized flows keep their own ordering and persistence contracts. Some reuse the coordinator class with a dedicated ordering key
-  (the B3 Energy chain, the B7 Waste and Relevant Materials table chains); their contracts are documented with those flows.
+  (the B3 Energy chain, the B7 Waste and Relevant Materials table chains, the B8 Gender and Country chains); their contracts are documented with those flows.
 - Not every numeric field uses the same queue, and non-migrated inputs keep their existing save behaviour.
 - Client-side serialization provides no transaction-level or cross-session guarantee.
 
@@ -164,6 +167,20 @@ Applies to inputs that opt in through FormattedNumberInput (UI presentation rule
   A handled Enter prevents form submission. Key repeat is swallowed; IME composition, modified Enter (Shift / Ctrl / Alt / Meta),
   disabled and read-only inputs are left alone; a caller's own onKeyDown runs first and its preventDefault wins.
 
+## B8 Workforce numeric policies
+
+- Permanent, Male, Female, Other and the three turnover helper inputs accept non-negative decimals with exact transport; zero and fractions are valid;
+  no client integer, scale or maximum rule is added.
+- Country employee counts additionally require at most four significant decimal places and at most sixteen integer digits
+  (the existing disclosure_answer.value_numeric NUMERIC(20,4) storage; upsert_b8_country_employment_row enforces the same scale),
+  checked on the canonical decimal string without rounding; insignificant trailing zeros are valid.
+- Exact transport is not a guarantee of unlimited database storage precision: the storage column keeps its own precision and scale for the other B8 paths too.
+- Untouched historical values remain trusted (Trusted persisted values above).
+- Ordering keys: Permanent uses its own question; Male, Female and Other share one Gender chain; Country uses one table chain per report;
+  the turnover helpers use the EmployeeTurnoverRate question. The N/A / Omit actions of these disclosures run on the same chain.
+- Outcomes: write failed (draft and feedback kept, accepted value unchanged); saved and synchronized; saved but not synchronized
+  (a derived recalculation, read-back or CTA refresh failed after a successful write — never reported as a failed write).
+
 ## Migration coverage
 
 Verified call sites (VsmeSectionClient.tsx) using the shared parser, exact transport, losslessDisplay and enterConfirm:
@@ -175,9 +192,12 @@ Verified call sites (VsmeSectionClient.tsx) using the shared parser, exact trans
 - B5 Area
 - B7 Waste Generated quantities
 - B7 Relevant Materials Amount
+- B8 Permanent contract, Male, Female and Other (the standard numeric path with the B8 policy and ordering keys)
+- B8 Country employee counts
+- B8 Employee Turnover Rate helper inputs (beginning, end, left)
 
 Not migrated (examples; existing behaviour unchanged): UI-only inline rows, the B1 Company Information grouped card,
-Site repeatable answers, B8 turnover inputs, B8 country rows and other B8 table inputs, B9 inputs, B10 inputs and other specialized inputs.
+Site repeatable answers, B9 inputs, B10 inputs and other specialized inputs.
 
 Before changing a numeric input, inspect whether its path is migrated. Do not assume the shared contract applies to a non-migrated path,
 and do not extend migration coverage as a side effect of unrelated work.
@@ -2247,6 +2267,37 @@ B7 export confidentiality:
 - a failed or unresolvable lookup conceals the affected totals
 - this concealment computes no replacement value, persists nothing and does not change completion counters
 
+## B8 Contract Type and Gender Derived Values
+
+Temporary contract and Not reported are server-derived datapoints (docs/03_rpc_contracts.md, B8 Workforce RPC contracts):
+
+- Temporary = B1 total − Permanent
+- Not reported = B1 total − Male − Female − Other
+- effective precedence: Omitted > N/A > calculated or Missing
+- missing required inputs, or an excessive breakdown, persist Missing (value_numeric NULL); the repaired Gender excess branch retains no stale derived value
+- source changes and B1 triggers use the existing server recalculation followed by the authoritative refresh; the client never calculates these values
+
+Validation (client commit guard and saveAnswer, evaluated against accepted values only):
+
+- Permanent cannot exceed an available Answered B1 total
+- Gender uses exact decimal arithmetic over comparable accepted values (the B1 total and all three inputs Answered with exact decimals)
+- a new or worsening excess is refused
+- when the accepted Gender breakdown is already excessive, a proposal strictly reducing that excess is admitted
+- the warning remains visible until the accepted sum fits the B1 total
+
+## B8 Country of Employment Persistence
+
+- Each local row has a stable UI identity, independent of the database instance id; the instance is created lazily on the first real write.
+- Accepted values (hydrated or confirmed by a write) are distinct from employee drafts and pending country selections.
+- A country change writes the accepted employee count, never an invalid or uncommitted draft; an employee commit keeps the accepted country.
+- Duplicate countries are prevented in the UI and by the RPC. A partial row (a count without a country) is preserved; clearing a value deletes
+  that answer (NULL clear), and an instance left without answers is deleted. A countryless row with an accepted count can still be cleared.
+- Deleting the last populated or drafted row leaves one fresh empty placeholder; a single empty placeholder offers no Delete.
+- Whole-table N/A / Omit preserves the stored rows.
+- The technical table carrier (NumberOfEmployeesForCountryOfEmploymentContractTable) represents the table-level state only; it is not a standalone
+  user-answerable fact.
+- Allocation uses exact decimal arithmetic over accepted rows with both a country and an employee count; a mismatch with B1 is informational only.
+
 ## B8 Employee Turnover Rate
 
 B8 Employee Turnover Rate uses a hybrid derived-datapoint pattern.
@@ -2354,6 +2405,20 @@ The helper inputs:
 do not participate in completion independently.
 
 Completion authority remains the persisted EmployeeTurnoverRate disclosure answer.
+
+---
+
+### Ordered Helper Commits
+
+- Each queued helper commit reads the persisted answer afresh when it runs and changes only its own input; the next inputs object is never built from drafts.
+- The official value and the helper metadata are written together through the existing flat answer persistence; unrelated value_jsonb metadata is preserved.
+- The formula and the existing provenance rules are unchanged (source / derived only while all three inputs are present).
+- A missing input, or a non-positive average, gives no rate (value_numeric NULL); there is no 100% cap; a non-finite result is refused before persistence.
+- A commit that reaches an N/A or Omitted disclosure is refused; it never silently clears that state.
+- After the write, an authoritative read-back supplies the displayed official rate (the persisted value, including the column's storage precision).
+  If the read-back fails, the written helper inputs are accepted but the unconfirmed official value is not displayed ("saved, not synchronized").
+- N/A and Omit preserve the helper inputs; Average employees remains display-only.
+- The helper inputs and Average employees add no completion or export datapoints.
 
 ## B9 Accident Rate
 

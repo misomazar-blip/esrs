@@ -1025,6 +1025,7 @@ Completion semantics:
 Additional property per section (additive):
 
 - completion_answer_states — real, authorized, eligible completion question IDs mapped to answered | missing | na | omitted (synthetic B4 / B8 items are counted but not mapped; see 03_rpc_contracts.md, Section 4)
+- synthetic_completion_answer_states — a separate map of exposed synthetic completion items (database/expose_vsme_cta_v2_synthetic_completion_answer_states.sql): currently only b8_country in B8; every other emitted section receives an empty object. The B4 empty-table item remains counted by its existing projection but is not exposed. No schema change was introduced.
 
 The function is SECURITY INVOKER and bound to the caller's authorized company and topics (05_rls_policies.md, Section 10).
 
